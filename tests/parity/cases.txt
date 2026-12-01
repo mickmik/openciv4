@@ -1,0 +1,10 @@
+# AI games of the parity bench (tools/parity.sh): map script, size, seed, turns.
+# New games from fixed seeds, so nothing but the install is needed. The first is CONTRIBUTING.md's.
+Fractal      STANDARD  7 100
+Continents   SMALL     3 100
+Pangaea      STANDARD 11 100
+Archipelago  SMALL    21 100
+Inland_Sea   TINY      5 150
+Hemispheres  LARGE    13 100
+Terra        STANDARD 17 100
+Big_and_Small SMALL   29 100
