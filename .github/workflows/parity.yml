@@ -1,0 +1,67 @@
+name: parity
+
+# AI games from fixed seeds on a machine with the game installed: each turn's sync checksum must
+# be the reference's (tools/parity.sh). The runner is self-hosted, labelled civ4, with CIV4 set
+# to the install root in its environment (the runner's .env file). Nothing of the game leaves
+# the machine: no artifact but the checksums, and the games' output is never printed.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-x64:
+    # Pull requests from other repositories would run their code on the runner: not those.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, civ4]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: No game files in the repository
+        run: |
+          found=$(git ls-files | grep -iE '\.(fpk|nif|kf|kfm|dds|tga|bik|wav|mp3|ogg|xml|CivBeyondSwordSave|CivWarlordsSave|CivilizationIVSave)$|(^|/)Cv[^/]*\.py$' || true)
+          if [ -n "$found" ]; then
+            echo "::error::files of the game's kinds are committed:"
+            echo "$found"
+            exit 1
+          fi
+
+      - name: The game install
+        run: |
+          if [ -z "${CIV4:-}" ] || [ ! -d "$CIV4" ]; then
+            echo "::error::CIV4 is not set to the game's install on this runner"
+            exit 1
+          fi
+          # the packages outside the checkout, which the checkout step cleans
+          echo "OC4_EXTERNAL=$RUNNER_TOOL_CACHE/openciv4-external" >> "$GITHUB_ENV"
+
+      - name: Third-party packages and build
+        run: tools/setup-linux.sh --build
+
+      - name: Test
+        run: ctest --test-dir build/linux --output-on-failure
+
+      - name: Parity
+        run: tools/parity.sh --civ4 "$CIV4"
+
+      - name: Checksums
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-checksums
+          # numbers only: "<turn> <checksum>" per game
+          path: build/linux/parity/*/sums
+          if-no-files-found: ignore
+          retention-days: 14

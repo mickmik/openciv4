@@ -5,3 +5,21 @@
 *.user
 /external/
 /mods/
+
+# The game's files never go in (CONTRIBUTING.md): its archives, models, animations, textures,
+# sounds, movies, XML, saves, and its Python (the Cv*.py of Assets/Python; openciv4's own are oc4*.py)
+*.fpk
+*.nif
+*.kf
+*.kfm
+*.dds
+*.tga
+*.bik
+*.wav
+*.mp3
+*.ogg
+*.xml
+*.CivBeyondSwordSave
+*.CivWarlordsSave
+*.CivilizationIVSave
+Cv*.py
