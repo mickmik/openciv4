@@ -1807,7 +1807,15 @@ namespace
 				mods.push_back({ line.substr(0, a), utf8ToPath(line.substr(a + 1, b - a - 1)), utf8ToPath(line.substr(b + 1)) });
 		}
 		std::error_code ec;
+#ifdef _WIN32
 		std::erase_if(mods, [&](const KnownMod& m) { return !fs::exists(m.exe, ec); });
+#else
+		// (the one game core is linked into the program: any of them plays any mod alike, and an
+		// AppImage's is somewhere else each time it runs)
+		for (KnownMod& m : mods)
+			if (!fs::exists(m.exe, ec))
+				m.exe = thisProgram();
+#endif
 		return mods;
 	}
 
@@ -1829,6 +1837,48 @@ namespace
 			if (_stricmp(m.folder.c_str(), folder.c_str()) == 0)
 				return m;
 		return std::nullopt;
+	}
+
+	// The mods to offer, as the original's menu does: those played here and those of the Mods
+	// folder (with their Assets), "the game without one" first, then by name; with the program to
+	// play each, and why one cannot be played here ("": it can).
+	struct ModChoice
+	{
+		KnownMod mod;
+		std::string whyNot;
+	};
+
+	std::vector<ModChoice> modChoices(const fs::path& btsDir, const std::string& playing)
+	{
+		std::vector<ModChoice> mods;
+		const auto known = [&](const std::string& folder) {
+			return std::ranges::any_of(mods, [&](const ModChoice& m) { return _stricmp(m.mod.folder.c_str(), folder.c_str()) == 0; });
+		};
+		for (const KnownMod& m : readKnownMods())
+			if (!known(m.folder))
+				mods.push_back({ m, "" });
+		std::error_code ec;
+		for (const auto& e : fs::directory_iterator(btsDir / "Mods", ec))
+		{
+			const std::string folder = "Mods\\" + utf8Path(e.path().filename()) + "\\";
+			if (std::error_code ignored; e.is_directory(ignored) && fs::is_directory(e.path() / "Assets", ignored) && !known(folder))
+				mods.push_back({ { folder, fs::path("Mods") / e.path().filename(), thisProgram() }, "" });
+		}
+		std::erase_if(mods, [&](const ModChoice& m) { return _stricmp(m.mod.folder.c_str(), playing.c_str()) == 0; });
+#ifndef _WIN32
+		for (ModChoice& m : mods)
+		{
+			if (m.mod.mod.empty())
+				continue;
+			for (const auto& e : fs::directory_iterator(btsDir / m.mod.mod / "Assets", ec))
+				if (lowerAscii(utf8Path(e.path().filename())) == "cvgamecoredll.dll")
+					m.whyNot = "its own game core (CvGameCoreDLL.dll) does not run on Linux yet.";
+		}
+#endif
+		std::ranges::sort(mods, [](const ModChoice& a, const ModChoice& b) {
+			return a.mod.folder.empty() != b.mod.folder.empty() ? a.mod.folder.empty() : lowerAscii(a.mod.folder) < lowerAscii(b.mod.folder);
+		});
+		return mods;
 	}
 
 	void startAgain(const fs::path& startDir, const fs::path& program, const std::vector<std::wstring>& args)
@@ -1887,7 +1937,7 @@ namespace
 	// game to play, before there is one. Its leading "{Name}" keys click its widgets, a few a
 	// second; with --view-seconds it gives up after that long (and saves --screenshot).
 	std::optional<host::MenuChoice> runMenu(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title,
-		const std::vector<std::string>& mapScripts, const std::vector<std::string>& mods, std::string& keys, const std::string& message)
+		const std::vector<std::string>& mapScripts, const std::vector<std::pair<std::string, std::string>>& mods, std::string& keys, const std::string& message)
 	{
 		using Clock = std::chrono::steady_clock;
 		window.setPlaying(true); // (the keys are the menu's)
@@ -2138,6 +2188,7 @@ int wmain(int argc, wchar_t** argv)
 			if (!modFolder.ends_with('\\'))
 				modFolder += '\\';
 			dllModFolder = installed ? modFolder : modDir->string() + '\\';
+			std::ranges::replace(modFolder, '/', '\\'); // (as saves name it, "Mods/Name" given on Linux too)
 			// (without it a mod's game core reads the game's own XML, not its mod's, and fails)
 			if (std::error_code ec; !fs::is_directory(*modDir / "Assets", ec))
 				throw std::runtime_error("the mod is not there: " + modDir->string() + " (no Assets folder); pass --mod <its folder>");
@@ -2302,11 +2353,10 @@ int wmain(int argc, wchar_t** argv)
 				}
 				const std::string title = modDir ? utf8Path(modDir->filename()) : "Civilization IV: Beyond the Sword";
 				rememberMod({ modFolder, opt.mod.value_or(fs::path()), thisProgram() });
-				const std::vector<KnownMod> mods = readKnownMods();
-				std::vector<std::string> otherMods;
-				for (const KnownMod& m : mods)
-					if (m.folder != modFolder)
-						otherMods.push_back(m.folder);
+				const std::vector<ModChoice> mods = modChoices(btsDir, modFolder);
+				std::vector<std::pair<std::string, std::string>> otherMods;
+				for (const ModChoice& m : mods)
+					otherMods.emplace_back(m.mod.folder, m.whyNot);
 				// (a save that cannot be played here: the menu again, saying why)
 				std::string message;
 				Options menuOpt = opt;
@@ -2361,9 +2411,9 @@ int wmain(int argc, wchar_t** argv)
 					}
 					if (choice->kind == host::MenuChoice::Kind::Mod)
 					{
-						for (const KnownMod& m : mods)
-							if (m.folder == choice->mod)
-								startAgain(opt, m, { L"--menu" });
+						for (const ModChoice& m : mods)
+							if (m.mod.folder == choice->mod && m.whyNot.empty())
+								startAgain(opt, m.mod, { L"--menu" });
 						return 0;
 					}
 					try

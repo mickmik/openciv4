@@ -745,7 +745,7 @@ if _walls:
 	}
 
 	bool Screens::startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
-		const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::string>& mods,
+		const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::pair<std::string, std::string>>& mods,
 		const std::string& message, const std::string& page)
 	{
 		try
@@ -757,8 +757,8 @@ if _walls:
 				maps.append(py::bytes(m));
 			for (const auto& [folder, label] : saveFolders)
 				folders.append(py::make_tuple(py::bytes(utf8Path(folder)), py::bytes(label)));
-			for (const std::string& m : mods)
-				others.append(py::bytes(m));
+			for (const auto& [folder, whyNot] : mods)
+				others.append(py::make_tuple(py::bytes(folder), py::bytes(whyNot)));
 			menu.attr("show")(py::bytes(title), maps, folders, py::bytes(message), py::bytes(page), others);
 			m_mainId = menu.attr("MENU").cast<int>();
 			m_active = m_menu = true;
