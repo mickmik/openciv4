@@ -7,6 +7,7 @@
 #include "CvGameCoreDLL.h"
 #include "CvEventReporter.h"
 #include "CvFractal.h"
+#include "CvGameCoreUtils.h"
 #include "CvRandom.h"
 
 #include <pybind11/pybind11.h>
@@ -85,6 +86,23 @@ namespace oc4::host
 				py::arg("fracYExp") = yExp)
 			.def("getHeight", &CvFractal::getHeight)
 			.def("getHeightFromPercent", &CvFractal::getHeightFromPercent);
+
+		// shuffleList(num, rand, list): fills the list in place with a shuffle of 0..num-1, drawn
+		// from rand (a CyRandom such as gc.getGame().getMapRand()) by the game core's shuffleArray.
+		// CvUtil.shuffle and map scripts call it.
+		cpe.def("shuffleList", [](int num, CvRandom& rand, py::list values) {
+			if (num <= 0)
+				return;
+			std::vector<int> order(static_cast<size_t>(num));
+			shuffleArray(order.data(), num, rand);
+			for (int i = 0; i < num; ++i)
+			{
+				if (i < static_cast<int>(py::len(values)))
+					values[static_cast<size_t>(i)] = order[static_cast<size_t>(i)];
+				else
+					values.append(order[static_cast<size_t>(i)]);
+			}
+		});
 
 		// Host services for oc4engine.py.
 		auto host = py::reinterpret_borrow<py::module_>(PyImport_AddModule("oc4host"));

@@ -72,6 +72,14 @@ namespace oc4::host
 			return type;
 		}
 
+		// Whether a game option is on, by its name: a mod's game core may number the options
+		// otherwise (Caveman2Cosmos has its own among them). An option the game lacks is off.
+		bool optionOn(const CvInitCore& ic, const char* name)
+		{
+			const int type = GC.getInfoTypeForString(name);
+			return type >= 0 && ic.getOption(static_cast<GameOptionTypes>(type));
+		}
+
 		// A setting the loaded game may not have under the engine's default name (Realism Invictus has
 		// no GAMESPEED_NORMAL): then the game's own standard one from its GlobalDefines, the setting the
 		// original's setup screen starts from. A name given explicitly must exist.
@@ -159,7 +167,7 @@ namespace oc4::host
 
 		for (const auto& [name, on] : s.options)
 			ic.setOption(static_cast<GameOptionTypes>(infoType(name)), on);
-		if (ic.getOption(GAMEOPTION_ADVANCED_START))
+		if (optionOn(ic, "GAMEOPTION_ADVANCED_START"))
 			ic.setNumAdvancedStartPoints(s.advancedStartPoints >= 0 ? s.advancedStartPoints : 600);
 
 		const int numVictories = GC.getNumVictoryInfos();
@@ -237,7 +245,7 @@ namespace oc4::host
 				throw std::runtime_error(std::format("{} random civilizations wanted, {} left to choose from", randomNeeded, civs.size()));
 		}
 
-		const bool leadAnyCiv = ic.getOption(GAMEOPTION_LEAD_ANY_CIV);
+		const bool leadAnyCiv = optionOn(ic, "GAMEOPTION_LEAD_ANY_CIV");
 		const int barbarianLeader = GC.getDefineINT("BARBARIAN_LEADER");
 		const HandicapTypes humanHandicap = static_cast<HandicapTypes>(infoTypeOrStandard(s.handicap, NewGameSettings{}.handicap, "STANDARD_HANDICAP"));
 		const HandicapTypes aiHandicap = static_cast<HandicapTypes>(GC.getDefineINT("AI_HANDICAP"));

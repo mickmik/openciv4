@@ -98,6 +98,7 @@
 extern char** environ;
 #endif
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <format>
@@ -109,6 +110,7 @@ extern char** environ;
 #include <set>
 #include <unordered_map>
 #include <string>
+#include <string_view>
 
 namespace fs = std::filesystem;
 using namespace oc4;
@@ -455,49 +457,33 @@ namespace
 		return false;
 	}
 
-	// Of the game's controls, those the host can do: all but the multiplayer game's (chat,
-	// pings, its administration) and the map's signs.
-	// The controls that open a screen of the game's: the advisors, the Civilopedia, Victory, Info.
-	bool screenControl(int control)
+	// A control's name (CONTROL_...), from an action of the game's; empty for the other actions.
+	// The host goes by the names: a mod's game core may number the controls otherwise
+	// (Caveman2Cosmos adds its own among them).
+	std::string_view controlName(const CvActionInfo& action)
 	{
-		switch (control)
-		{
-		case CONTROL_DOMESTIC_SCREEN:
-		case CONTROL_FINANCIAL_SCREEN:
-		case CONTROL_CIVICS_SCREEN:
-		case CONTROL_FOREIGN_SCREEN:
-		case CONTROL_MILITARY_SCREEN:
-		case CONTROL_TECH_CHOOSER:
-		case CONTROL_RELIGION_SCREEN:
-		case CONTROL_CORPORATION_SCREEN:
-		case CONTROL_ESPIONAGE_SCREEN:
-		case CONTROL_VICTORY_SCREEN:
-		case CONTROL_INFO:
-		case CONTROL_CIVILOPEDIA:
-			return true;
-		default:
-			return false;
-		}
+		if (action.getControlType() == NO_CONTROL)
+			return {};
+		const char* type = action.getType();
+		return type != nullptr ? type : "";
 	}
 
-	bool playableControl(int control)
+	// The controls that open a screen of the game's: the advisors, the Civilopedia, Victory, Info.
+	bool screenControl(std::string_view control)
 	{
-		switch (control)
-		{
-		case CONTROL_PING:
-		case CONTROL_SIGN:
-		case CONTROL_CHAT_ALL:
-		case CONTROL_CHAT_TEAM:
-		case CONTROL_ADMIN_DETAILS:
-		case CONTROL_DIPLOMACY:
-		case CONTROL_ORTHO_CAMERA:
-		case CONTROL_CYCLE_CAMERA_FLYING_MODES:
-		case CONTROL_FLYING_CAMERA:
-		case CONTROL_MOUSE_FLYING_CAMERA:
-			return false;
-		default:
-			return true;
-		}
+		static constexpr std::string_view kScreens[] = { "CONTROL_DOMESTIC_SCREEN", "CONTROL_FINANCIAL_SCREEN", "CONTROL_CIVICS_SCREEN",
+			"CONTROL_FOREIGN_SCREEN", "CONTROL_MILITARY_SCREEN", "CONTROL_TECH_CHOOSER", "CONTROL_RELIGION_SCREEN", "CONTROL_CORPORATION_SCREEN",
+			"CONTROL_ESPIONAGE_SCREEN", "CONTROL_VICTORY_SCREEN", "CONTROL_INFO", "CONTROL_CIVILOPEDIA" };
+		return std::ranges::find(kScreens, control) != std::end(kScreens);
+	}
+
+	// Of the game's controls, those the host can do: all but the multiplayer game's (chat,
+	// pings, its administration) and the map's signs.
+	bool playableControl(std::string_view control)
+	{
+		static constexpr std::string_view kNot[] = { "CONTROL_PING", "CONTROL_SIGN", "CONTROL_CHAT_ALL", "CONTROL_CHAT_TEAM", "CONTROL_ADMIN_DETAILS",
+			"CONTROL_DIPLOMACY", "CONTROL_ORTHO_CAMERA", "CONTROL_CYCLE_CAMERA_FLYING_MODES", "CONTROL_FLYING_CAMERA", "CONTROL_MOUSE_FLYING_CAMERA" };
+		return std::ranges::find(kNot, control) == std::end(kNot);
 	}
 
 	// (the play log: the map as the engine sees it, a mod's viewport's coordinates, and what the
@@ -776,8 +762,8 @@ namespace
 		const auto held = render::keyHeld;
 		const bool log = std::getenv("OC4_PLAY_LOG") != nullptr;
 		const auto usable = [&](int action) {
-			const int control = GC.getActionInfo(action).getControlType();
-			return (control == NO_CONTROL || playableControl(control)) && game.canHandleAction(action);
+			const std::string_view control = controlName(GC.getActionInfo(action));
+			return (control.empty() || playableControl(control)) && game.canHandleAction(action);
 		};
 		// An action as the original's interface runs it, with the keys held (Shift queues a
 		// mission, Alt gives it to the whole stack).
@@ -797,7 +783,7 @@ namespace
 			for (int i = 0; code >= 0 && i < GC.getNumActionInfos(); ++i)
 			{
 				const CvActionInfo& a = GC.getActionInfo(i);
-				if (screensOnly && !screenControl(a.getControlType()))
+				if (screensOnly && !screenControl(controlName(a)))
 					continue;
 				const bool first = a.getHotKeyVal() == code && a.isShiftDown() == k.shift && a.isCtrlDown() == k.ctrl && a.isAltDown() == k.alt;
 				const bool second = a.getHotKeyValAlt() == code && a.isShiftDownAlt() == k.shift && a.isCtrlDownAlt() == k.ctrl && a.isAltDownAlt() == k.alt;
@@ -1128,7 +1114,7 @@ namespace
 							std::printf("  turn %d: idle, ended by itself\n", game.getGameTurn());
 						// As Enter does it, through the action: CvGame::doControl is not exported.
 						for (int i = 0; i < GC.getNumActionInfos(); ++i)
-							if (GC.getActionInfo(i).getControlType() == CONTROL_ENDTURN)
+							if (controlName(GC.getActionInfo(i)) == "CONTROL_ENDTURN")
 							{
 								act(i, false, false, false);
 								break;
@@ -2331,14 +2317,24 @@ int wmain(int argc, wchar_t** argv)
 			"print >>out, '  units %d, buildings %d, techs %d, civilizations %d, leaders %d, promotions %d, terrains %d, events %d' % (\n"
 			"    gc.getNumUnitInfos(), gc.getNumBuildingInfos(), gc.getNumTechInfos(), gc.getNumCivilizationInfos(),\n"
 			"    gc.getNumLeaderHeadInfos(), gc.getNumPromotionInfos(), gc.getNumTerrainInfos(), gc.getNumEventInfos())\n"
-			"u = gc.getUnitInfo(gc.getInfoTypeForString('UNIT_WARRIOR'))\n"
-			"print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription(), u.getCombat(), u.getProductionCost())\n"
-			"t = gc.getTechInfo(gc.getInfoTypeForString('TECH_BRONZE_WORKING'))\n"
-			"print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription(), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
-			"print >>out, '  enums: %s = %d, %r' % (cpe.UnitAITypes.UNITAI_ATTACK, cpe.UnitAITypes.UNITAI_ATTACK, cpe.DomainTypes.DOMAIN_SEA)\n"
-			"c = gc.getCivilizationInfo(gc.getInfoTypeForString('CIVILIZATION_AMERICA'))\n"
-			"print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
-			"print >>out, '  define MAX_CIV_PLAYERS = %d, START_YEAR = %d' % (gc.getMAX_CIV_PLAYERS(), gc.getDefineINT('START_YEAR'))\n");
+			"# (samples of the game's own data: a mod may not have them, or these calls)\n"
+			"try:\n"
+			"    i = gc.getInfoTypeForString('UNIT_WARRIOR')\n"
+			"    if i >= 0:\n"
+			"        u = gc.getUnitInfo(i)\n"
+			"        print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription(), u.getCombat(), u.getProductionCost())\n"
+			"    i = gc.getInfoTypeForString('TECH_BRONZE_WORKING')\n"
+			"    if i >= 0:\n"
+			"        t = gc.getTechInfo(i)\n"
+			"        print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription(), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
+			"    print >>out, '  enums: %s = %d, %r' % (cpe.UnitAITypes.UNITAI_ATTACK, cpe.UnitAITypes.UNITAI_ATTACK, cpe.DomainTypes.DOMAIN_SEA)\n"
+			"    i = gc.getInfoTypeForString('CIVILIZATION_AMERICA')\n"
+			"    if i >= 0 and hasattr(gc.getCivilizationInfo(i), 'getSelectionSoundScriptId'):\n"
+			"        c = gc.getCivilizationInfo(i)\n"
+			"        print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
+			"    print >>out, '  define MAX_CIV_PLAYERS = %d, START_YEAR = %d' % (gc.getMAX_CIV_PLAYERS(), gc.getDefineINT('START_YEAR'))\n"
+			"except Exception, e:\n"
+			"    print >>out, '  (no more samples: %s)' % e\n");
 
 		if (!opt.probeSave.empty())
 		{

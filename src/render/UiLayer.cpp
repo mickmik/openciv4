@@ -426,7 +426,9 @@ namespace oc4::render
 					if (hot)
 						o.frame(x0, y0, x1, y1, kHot, 1, 3, 2);
 				}
-				else if (!themedButton(o, it, int(i), hot, it.state) && w > 0)
+				// (none, without a texture or style ("0": none given): an area of buttons, as
+				// Caveman2Cosmos's unit list, that the original leaves unseen)
+				else if (!themedButton(o, it, int(i), hot, it.state) && w > 0 && !(it.texture.empty() && (it.style.empty() || it.style == "0")))
 				{
 					o.rect(x0, y0, x1, y1, kPanel, 0.85f * alpha, 4);
 					o.frame(x0, y0, x1, y1, hot ? kHot : kEdge, 0.8f * alpha, 4, 1);
