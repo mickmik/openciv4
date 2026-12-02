@@ -116,6 +116,9 @@ namespace oc4::host
 
 		// Python's "Init" event: loads CvEventInterface and with it the event manager and screens.
 		CvEventReporter::getInstance().init();
+		// Then "WindowActivation", as the original's window gets the focus when it starts:
+		// Caveman2Cosmos caches its game constants there (the game's own manager does nothing).
+		CvEventReporter::getInstance().windowActivation(true);
 	}
 
 	void GameSession::setupInitCore(const NewGameSettings& s)
