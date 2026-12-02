@@ -2331,14 +2331,24 @@ int wmain(int argc, wchar_t** argv)
 			"print >>out, '  units %d, buildings %d, techs %d, civilizations %d, leaders %d, promotions %d, terrains %d, events %d' % (\n"
 			"    gc.getNumUnitInfos(), gc.getNumBuildingInfos(), gc.getNumTechInfos(), gc.getNumCivilizationInfos(),\n"
 			"    gc.getNumLeaderHeadInfos(), gc.getNumPromotionInfos(), gc.getNumTerrainInfos(), gc.getNumEventInfos())\n"
-			"u = gc.getUnitInfo(gc.getInfoTypeForString('UNIT_WARRIOR'))\n"
-			"print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription(), u.getCombat(), u.getProductionCost())\n"
-			"t = gc.getTechInfo(gc.getInfoTypeForString('TECH_BRONZE_WORKING'))\n"
-			"print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription(), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
-			"print >>out, '  enums: %s = %d, %r' % (cpe.UnitAITypes.UNITAI_ATTACK, cpe.UnitAITypes.UNITAI_ATTACK, cpe.DomainTypes.DOMAIN_SEA)\n"
-			"c = gc.getCivilizationInfo(gc.getInfoTypeForString('CIVILIZATION_AMERICA'))\n"
-			"print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
-			"print >>out, '  define MAX_CIV_PLAYERS = %d, START_YEAR = %d' % (gc.getMAX_CIV_PLAYERS(), gc.getDefineINT('START_YEAR'))\n");
+			"# (samples of the game's own data: a mod may not have them, or these calls)\n"
+			"try:\n"
+			"    i = gc.getInfoTypeForString('UNIT_WARRIOR')\n"
+			"    if i >= 0:\n"
+			"        u = gc.getUnitInfo(i)\n"
+			"        print >>out, '  UNIT_WARRIOR: %s, \"%s\", strength %d, cost %d' % (u.getType(), u.getDescription(), u.getCombat(), u.getProductionCost())\n"
+			"    i = gc.getInfoTypeForString('TECH_BRONZE_WORKING')\n"
+			"    if i >= 0:\n"
+			"        t = gc.getTechInfo(i)\n"
+			"        print >>out, '  TECH_BRONZE_WORKING: \"%s\", cost %d, era %s' % (t.getDescription(), t.getResearchCost(), gc.getEraInfo(t.getEra()).getType())\n"
+			"    print >>out, '  enums: %s = %d, %r' % (cpe.UnitAITypes.UNITAI_ATTACK, cpe.UnitAITypes.UNITAI_ATTACK, cpe.DomainTypes.DOMAIN_SEA)\n"
+			"    i = gc.getInfoTypeForString('CIVILIZATION_AMERICA')\n"
+			"    if i >= 0 and hasattr(gc.getCivilizationInfo(i), 'getSelectionSoundScriptId'):\n"
+			"        c = gc.getCivilizationInfo(i)\n"
+			"        print >>out, '  audio script ids: America select %d, action %d' % (c.getSelectionSoundScriptId(), c.getActionSoundScriptId())\n"
+			"    print >>out, '  define MAX_CIV_PLAYERS = %d, START_YEAR = %d' % (gc.getMAX_CIV_PLAYERS(), gc.getDefineINT('START_YEAR'))\n"
+			"except Exception, e:\n"
+			"    print >>out, '  (no more samples: %s)' % e\n");
 
 		if (!opt.probeSave.empty())
 		{
