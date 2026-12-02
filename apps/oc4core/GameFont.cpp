@@ -241,16 +241,34 @@ namespace oc4::host
 					out += L'&';
 					c += 4;
 				}
-				// (the font's icons: the window draws them from the font with the markup, the
-				// stand-ins are for plain text)
-				else if (keepMarkup && *c >= kFirstGameFontChar && *c < kFirstGameFontChar + 200 * kGameFontRow)
-					out += std::format(L"<img=font:{}>", int(*c));
-				else if (const auto it = map.find(*c); it != map.end())
-					out += it->second;
-				else if (*c >= kFirstGameFontChar && *c < kFirstGameFontChar + 200 * kGameFontRow)
-					continue; // a glyph of the font we know nothing about
 				else
-					out += *c;
+				{
+					// (a character by its number, "&#177;" or as Caveman2Cosmos writes it "&#177 ",
+					// as the original's text reads it)
+					wchar_t ch = *c;
+					if (*c == L'&' && c[1] == L'#' && std::iswdigit(c[2]))
+					{
+						const wchar_t* d = c + 2;
+						unsigned long value = 0;
+						while (std::iswdigit(*d) && value <= 0xFFFF)
+							value = value * 10 + unsigned(*d++ - L'0');
+						if (value > 0 && value <= 0xFFFF)
+						{
+							ch = wchar_t(value);
+							c = *d == L';' ? d : d - 1;
+						}
+					}
+					// (the font's icons: the window draws them from the font with the markup, the
+					// stand-ins are for plain text)
+					if (keepMarkup && ch >= kFirstGameFontChar && ch < kFirstGameFontChar + 200 * kGameFontRow)
+						out += std::format(L"<img=font:{}>", int(ch));
+					else if (const auto it = map.find(ch); it != map.end())
+						out += it->second;
+					else if (ch >= kFirstGameFontChar && ch < kFirstGameFontChar + 200 * kGameFontRow)
+						continue; // a glyph of the font we know nothing about
+					else
+						out += ch;
+				}
 			}
 			while (!out.empty() && (out.back() == L' ' || out.back() == L'\n'))
 				out.pop_back();
