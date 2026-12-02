@@ -47,7 +47,7 @@ _profile = {
 	'clock': False, 'hours24': False,
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 0, 'uiScale': 0,
 	'speakers': '', 'musicPath': '', 'voice': False,
-	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False,
+	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True,
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
 
@@ -83,7 +83,7 @@ def _load():
 					_profile['nosound'][parts[1]] = value == '1'
 				elif parts[0] in ('graphic', 'player'):
 					_profile[parts[0]][int(parts[1])] = value == '1'
-				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker'):
+				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
 					_profile[parts[0]] = value == '1'
 				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
 					_profile[parts[0]] = int(value)
@@ -102,7 +102,7 @@ def _save():
 	lines = []
 	for key in ('name', 'speakers', 'musicPath'):
 		lines.append('%s=%s' % (key, _profile[key]))
-	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker'):
+	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
 		lines.append('%s=%d' % (key, _profile[key]))
@@ -156,6 +156,7 @@ def _applyGraphics():
 		oc4host.set_keep_attacker(_profile['keepAttacker'])
 	except Exception:
 		pass
+	oc4screens.setWideTech(_profile['wideTech'])
 
 
 # W A S D panning (openciv4's own option, no game's): its check box on the options' Game tab,
@@ -243,6 +244,18 @@ def _edgeScrollOn():
 		return bool(oc4host.edge_scroll())
 	except Exception:
 		return _profile['edgeScroll']
+
+
+# The technology advisor as wide as the window (openciv4's own option, on by default here; the
+# original's is 1024 x 768 in the middle): its check box under keeping the attacker.
+WIDE_TECH_CHECKBOX = 'Oc4WideTechCheckBox'
+
+
+def handleWideTechClicked(args):
+	_profile['wideTech'] = bool(args[0])
+	_save()
+	oc4screens.setWideTech(_profile['wideTech'])
+	return 1
 
 
 # After an attack, the camera and the selection stay on the unit that attacked (openciv4's own
@@ -525,6 +538,10 @@ class CyGTabCtrl(object):
 			self.setToolTip(KEEP_ATTACKER_CHECKBOX, u'After your unit attacks, the camera stays on it and it stays selected until you '
 				u'click or press a key, so you see how the battle ended. Off, as in the original game, the next unit that needs '
 				u'orders is selected and the camera goes to it as soon as the battle is over.')
+			self.attachCheckBox(parent, WIDE_TECH_CHECKBOX, u'Technology advisor as wide as the window', 'oc4options', 'handleWideTechClicked',
+				WIDE_TECH_CHECKBOX, _profile['wideTech'])
+			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
+				u'and is a little higher, so that it needs no scroll bar at its side. Off, it is the original\'s 1024 x 768.')
 		self._node('hbox', parent, name)
 	def attachPanel(self, parent, name): self._node('panel', parent, name)
 	def attachScrollPanel(self, parent, name): self._node('vbox', parent, name)
