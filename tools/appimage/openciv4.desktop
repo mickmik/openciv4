@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenCiv4
+Comment=Civilization IV: Beyond the Sword on Linux, with the game from Steam
+Exec=AppRun
+Icon=openciv4
+Categories=Game;StrategyGame;
+Terminal=false
