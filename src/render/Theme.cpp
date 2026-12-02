@@ -152,6 +152,39 @@ namespace oc4::render
 			return s;
 		}
 
+		// A theme's file as Windows finds it: ".." taken back along the path as written (a mod's
+		// themes name the game's pictures from its own folder, "../../../../Resource/Civ4/HUD/..",
+		// which a linked mod folder would lead elsewhere), and in any case ("HUD_EndTurn.tga" is
+		// HUD_endturn.tga).
+		std::optional<fs::path> findFile(const fs::path& path)
+		{
+			const fs::path p = path.lexically_normal();
+			std::error_code ec;
+			if (fs::is_regular_file(p, ec))
+				return p;
+			fs::path at = p.root_path();
+			for (const fs::path& part : p.relative_path())
+			{
+				if (fs::exists(at / part, ec))
+				{
+					at /= part;
+					continue;
+				}
+				const std::string wanted = lower(utf8Path(part));
+				bool found = false;
+				for (fs::directory_iterator it(at.empty() ? fs::path(".") : at, ec), end; !ec && it != end; it.increment(ec))
+					if (lower(utf8Path(it->path().filename())) == wanted)
+					{
+						at /= it->path().filename();
+						found = true;
+						break;
+					}
+				if (!found)
+					return std::nullopt;
+			}
+			return fs::is_regular_file(at, ec) ? std::optional<fs::path>(at) : std::nullopt;
+		}
+
 		// ---------------------------------------------------------------- TGA pictures
 
 		// Uncompressed or RLE true colour TGA, 24 or 32 bits, into premultiplied BGRA top-down.
@@ -341,9 +374,9 @@ namespace oc4::render
 		void include(const fs::path& from, const std::string& name, int depth)
 		{
 			for (const fs::path& dir : { from, base })
-				if (std::error_code ec; fs::is_regular_file(dir / name, ec))
+				if (const auto file = findFile(dir / name))
 				{
-					parseFile(dir / name, depth + 1);
+					parseFile(*file, depth + 1);
 					return;
 				}
 			if (const auto file = modPath(name, false))
@@ -636,9 +669,12 @@ namespace oc4::render
 				std::vector<fs::path> where{ resources / rel };
 				for (const fs::path& root : roots)
 					where.push_back(root / "Resource" / rel);
-				for (const fs::path& file : where)
+				for (const fs::path& candidate : where)
 				{
-					std::ifstream in(file, std::ios::binary);
+					const auto file = findFile(candidate);
+					if (!file)
+						continue;
+					std::ifstream in(*file, std::ios::binary);
 					if (!in)
 						continue;
 					const std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
