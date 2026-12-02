@@ -164,6 +164,7 @@ namespace oc4::render
 			std::vector<Item> items;
 			bool okButton = false;
 			bool centered = false; // in the middle of the window (the game menu's style), not at the right
+			bool escape = true; // Esc closes it (not the questions a turn waits for)
 		};
 		void setPopup(const PopupView* popup); // nullptr: none
 		struct PopupAnswer
