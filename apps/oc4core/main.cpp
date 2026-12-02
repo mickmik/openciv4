@@ -2409,6 +2409,12 @@ int wmain(int argc, wchar_t** argv)
 							continue;
 						}
 					}
+					if (choice->kind == host::MenuChoice::Kind::Restart)
+					{
+						// (the options' language changed: the texts are read once, at the start)
+						startAgain(opt, { modFolder, opt.mod.value_or(fs::path()), thisProgram() }, { L"--menu" });
+						return 0;
+					}
 					if (choice->kind == host::MenuChoice::Kind::Mod)
 					{
 						for (const ModChoice& m : mods)

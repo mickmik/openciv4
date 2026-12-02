@@ -23,6 +23,7 @@ _state = {
 	               # ('': the game without one), why it cannot be played here or '')
 	'modRow': 0,   # the one chosen on its page
 	'choice': None,
+	'up': False,   # the menu is up (show to close)
 	'message': u'', # why the last choice could not be played (shown on the page it came from)
 	'picked': {},  # the new game page's choices, kept across pages: dropdown name -> index
 	'custom': None, # the custom game page's choices (see _customDefaults)
@@ -67,6 +68,7 @@ def show(title, maps, folders, message='', page='', mods=()):
 	_state['lists'] = {}
 	_state['message'] = _u(message)
 	_state['page'] = page if page in ('new', 'custom', 'load') else 'load' if message else 'main'
+	_state['up'] = True
 	_draw()
 
 
@@ -74,7 +76,15 @@ def relayout():
 	_draw()
 
 
+def languageChosen():
+	"""The options' language changed while the menu is up: the program starts again in it (the
+	texts are read once, at the start)."""
+	if _state['up']:
+		_state['choice'] = ('restart',)
+
+
 def close():
+	_state['up'] = False
 	oc4screens.reset(MENU)
 	oc4screens._screens.pop(MENU, None)
 	oc4screens._changed()
@@ -143,8 +153,8 @@ def _button(screen, name, text, x, y, w, h=40):
 
 
 def _mainPage(screen, W, H):
-	w, h = 360, 406
-	x, y = (W - w) / 2, (H - h) / 2
+	w, h = 360, 458
+	x, y = (W - w) / 2, (H - 406) / 2 # (its top below the title, where it was with a button less)
 	_state['host'] = 0
 	screen.addPanel('MenuMainPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuMainHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_SINGLE_PLAYER', u'Single Player') + u'</font>',
@@ -154,7 +164,8 @@ def _mainPage(screen, W, H):
 	_button(screen, 'MenuLoad', _t('TXT_KEY_MAIN_MENU_LOAD_GAME', u'Load Game'), x + 30, y + 164, w - 60)
 	_button(screen, 'MenuMulti', _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer'), x + 30, y + 216, w - 60)
 	_button(screen, 'MenuMods', _t('TXT_KEY_MAIN_MENU_LOAD_MOD', u'Load a Mod'), x + 30, y + 268, w - 60)
-	_button(screen, 'MenuExit', _t('TXT_KEY_MAIN_MENU_EXIT_GAME', u'Exit Game'), x + 30, y + 336, w - 60)
+	_button(screen, 'MenuOptions', _t('TXT_KEY_MAIN_MENU_OPTIONS', u'Options'), x + 30, y + 320, w - 60)
+	_button(screen, 'MenuExit', _t('TXT_KEY_MAIN_MENU_EXIT_GAME', u'Exit Game'), x + 30, y + 388, w - 60)
 
 
 def _modName(folder):
@@ -991,6 +1002,11 @@ def handleInput(args):
 		_state['page'] = 'load'
 	elif function == 'MenuExit':
 		_state['choice'] = ('exit',)
+		return 1
+	elif function == 'MenuOptions':
+		# (the game's own options screen, as in a game)
+		import CvScreensInterface
+		CvScreensInterface.showOptionsScreen()
 		return 1
 	elif function == 'MenuMulti':
 		_state['page'] = 'multi'

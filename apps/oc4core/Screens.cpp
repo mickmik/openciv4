@@ -265,6 +265,8 @@ namespace oc4::host
 			CoTaskMemFree(documents);
 			return path;
 		});
+		// The language the game's texts are read in (the profile's, before they are read).
+		host.def("set_language", [&utility](int language) { utility.setCurrentLanguage(language); });
 		// (the graphic options it has: the game core and the window ask the utility)
 		host.def("set_graphic_option", [&utility](int option, bool on) { utility.setGraphicOption(option, on); });
 		host.def("reset_graphic_options", [&utility] { utility.resetGraphicOptions(); });
@@ -797,6 +799,8 @@ if _walls:
 				choice.kind = MenuChoice::Kind::Mod;
 				choice.mod = t[1].cast<std::string>();
 			}
+			else if (kind == "restart")
+				choice.kind = MenuChoice::Kind::Restart;
 			else if (kind == "join")
 			{
 				choice.kind = MenuChoice::Kind::Join;
