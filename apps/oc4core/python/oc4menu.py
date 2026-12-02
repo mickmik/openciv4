@@ -19,7 +19,9 @@ _state = {
 	'maps': [],    # map script module names
 	'folders': [], # (folder, label): where saves are looked for
 	'saves': [],   # (path, name, label, modified) of the load page, newest first
-	'mods': [],    # the other mods played here (as saves name them, 'Mods\Name\'; '': the game without one)
+	'mods': [],    # the other mods, played here or in the Mods folder: (folder as saves name it, 'Mods\Name\'
+	               # ('': the game without one), why it cannot be played here or '')
+	'modRow': 0,   # the one chosen on its page
 	'choice': None,
 	'message': u'', # why the last choice could not be played (shown on the page it came from)
 	'picked': {},  # the new game page's choices, kept across pages: dropdown name -> index
@@ -59,7 +61,8 @@ def show(title, maps, folders, message='', page='', mods=()):
 	_state['title'] = _u(title)
 	_state['maps'] = sorted([_u(m) for m in maps], key=lambda m: m.lower())
 	_state['folders'] = [(_u(f), _u(l)) for f, l in folders]
-	_state['mods'] = list(mods)
+	_state['mods'] = [(_u(f), _u(w)) for f, w in mods]
+	_state['modRow'] = 0
 	_state['choice'] = None
 	_state['lists'] = {}
 	_state['message'] = _u(message)
@@ -160,22 +163,28 @@ def _modName(folder):
 
 
 def _modsPage(screen, W, H):
-	"""The other mods played here (from the menu): the program starts again in the one chosen."""
-	w, h = 520, 420
+	"""The other mods, as the original's menu lists them (the folders of Beyond the Sword's Mods)
+	and those played here: the program starts again in the one chosen. One it cannot play greyed,
+	saying why."""
+	w, h = 640, 460
 	x, y = (W - w) / 2, (H - h) / 2
 	screen.addPanel('MenuModsPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuModsHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_LOAD_MOD', u'Load a Mod') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
-	screen.addTableControlGFC('MenuModList', 1, x + 24, y + 56, w - 48, h - 140, False, True, 24, 24, _cpe.TableStyles.TABLE_STYLE_STANDARD)
+	screen.addTableControlGFC('MenuModList', 1, x + 24, y + 56, w - 48, h - 170, False, True, 24, 24, _cpe.TableStyles.TABLE_STYLE_STANDARD)
 	screen.setTableColumnHeader('MenuModList', 0, u'', w - 48)
-	for folder in _state['mods']:
+	for folder, whyNot in _state['mods']:
 		row = screen.appendTableRow('MenuModList')
-		screen.setTableText('MenuModList', 0, row, _modName(folder), '', _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1, 1 << 0)
+		name = whyNot and u'<color=150,150,150>' + _modName(folder) + u' (not on Linux yet)</color>' or _modName(folder)
+		screen.setTableText('MenuModList', 0, row, name, '', _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1, 1 << 0)
 	if _state['mods']:
-		screen.selectRow('MenuModList', 0, True)
+		screen.selectRow('MenuModList', min(_state['modRow'], len(_state['mods']) - 1), True)
 	else:
-		screen.setLabel('MenuModsNone', 'Background', u'<font=2>No other mod has been played here yet: start one once with its --mod.</font>',
+		screen.setLabel('MenuModsNone', 'Background', u'<font=2>No mod in the Mods folder of Beyond the Sword.</font>',
 			1 << 2, W / 2, y + 120, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
+	if _state['message']:
+		screen.setLabel('MenuModsMessage', 'Background', u'<color=255,96,96>' + _state['message'] + u'</color>', 1 << 2, W / 2, y + h - 104, 0,
+			_cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_button(screen, 'MenuModGo', _t('TXT_KEY_MAIN_MENU_LOAD_MOD', u'Load a Mod'), x + w - 230, y + h - 64, 200)
 	_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 64, 200)
 
@@ -986,12 +995,18 @@ def handleInput(args):
 	elif function == 'MenuMulti':
 		_state['page'] = 'multi'
 	elif function == 'MenuMods':
+		_state['message'] = u''
 		_state['page'] = 'mods'
 	elif function == 'MenuModGo':
-		for i, folder in enumerate(_state['mods']):
+		for i, (folder, whyNot) in enumerate(_state['mods']):
 			if screen.isRowSelected('MenuModList', i):
-				_state['choice'] = ('mod', folder)
-		return 1
+				if not whyNot:
+					_state['choice'] = ('mod', folder.encode('utf-8'))
+					return 1
+				_state['modRow'] = i
+				_state['message'] = _modName(folder) + u': ' + whyNot
+		if not _state['message']:
+			return 1
 	elif function in ('MenuHostNew', 'MenuHostLoad'):
 		_state['humans'] = screen.getPullDownData('MenuHumans', screen.getSelectedPullDownID('MenuHumans'))
 		_state['host'] = max(2, _state['humans'])

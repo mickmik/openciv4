@@ -82,7 +82,7 @@ namespace oc4::host
 		// a title, the map scripts to choose from and the folders with saved games (each with a
 		// label). Its choice, once made, from takeMenuChoice; closeMenu takes it down.
 		bool startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
-			const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::string>& mods,
+			const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::pair<std::string, std::string>>& mods,
 			const std::string& message = {}, const std::string& page = {});
 		std::optional<MenuChoice> takeMenuChoice();
 		void closeMenu();
