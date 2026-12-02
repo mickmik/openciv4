@@ -1510,11 +1510,27 @@ if _walls:
 	{
 		try
 		{
-			// The name's digits are its item id ("CityTab2": "CityTab", 2; a name without them 0, as
-			// BUG's domestic advisor finds its pull down's, "DomPagesDD" "0").
-			size_t digits = it.name.size();
-			while (digits > 0 && std::isdigit(static_cast<unsigned char>(it.name[digits - 1])))
-				--digits;
+			// (the host's own screens: the menu's, the turn log's)
+			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : m_menu ? "oc4menu" :
+				it.screen == kTurnLogScreen ? "oc4turnlog" : "CvScreensInterface";
+			// The name's first digits are its item id, and what comes before them its function
+			// ("CityTab2": "CityTab", 2; a name without them 0, as BUG's domestic advisor finds its
+			// pull down's, "DomPagesDD" "0"). What follows them is not part of either, as the original
+			// reads Caveman2Cosmos's "WID|UNIT|CityWork123|img0": "WID|UNIT|CityWork", 123. The host's
+			// own screens have digits in their names ("OC4WB..."): only their last ones are the id.
+			size_t digits = 0;
+			if (std::string_view(handler) == "CvScreensInterface")
+			{
+				digits = it.name.find_first_of("0123456789");
+				if (digits == std::string::npos)
+					digits = it.name.size();
+			}
+			else
+			{
+				digits = it.name.size();
+				while (digits > 0 && std::isdigit(static_cast<unsigned char>(it.name[digits - 1])))
+					--digits;
+			}
 			const std::string function = it.name.substr(0, digits);
 			const int id = digits < it.name.size() ? std::atoi(it.name.c_str() + digits) : 0;
 			const py::object flags = py::module_::import("CvPythonExtensions").attr("MouseFlags").attr(right ? "MOUSE_RBUTTONUP" : "MOUSE_LBUTTONUP");
@@ -1523,9 +1539,6 @@ if _walls:
 					 py::cast(it.screen), py::cast(function), py::cast(shift), py::cast(ctrl), py::cast(alt), py::cast(column), py::cast(0),
 					 py::cast(it.widget), py::cast(it.data1), py::cast(it.data2), py::cast(it.option) })
 				args.append(o);
-			// (the host's own screens: the menu's, the turn log's)
-			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : m_menu ? "oc4menu" :
-				it.screen == kTurnLogScreen ? "oc4turnlog" : "CvScreensInterface";
 			py::module_::import(handler).attr("handleInput")(py::tuple(args));
 		}
 		catch (py::error_already_set& e)

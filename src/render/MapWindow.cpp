@@ -65,7 +65,7 @@ namespace oc4::render
 
 	struct MapWindow::Impl
 	{
-		Impl(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen)
+		Impl(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, const std::string& themeName)
 			: art(assets), popup(art, theme), ui(art, theme), resolver(assets)
 		{
 			if (!offscreen)
@@ -93,7 +93,7 @@ namespace oc4::render
 			updateUiScale();
 			overlay->setArt(&art);
 			// The game's interface theme: the screens' and the popups' look, the text's face.
-			if (theme.load(assets.layerRoots()))
+			if (theme.load(assets.layerRoots(), themeName))
 			{
 				std::array<float, 5> sizes{};
 				for (int i = 0; i < 5; ++i)
@@ -2621,8 +2621,8 @@ namespace oc4::render
 		}
 	};
 
-	MapWindow::MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen)
-		: m(std::make_unique<Impl>(assets, width, height, offscreen))
+	MapWindow::MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, const std::string& themeName)
+		: m(std::make_unique<Impl>(assets, width, height, offscreen, themeName))
 	{
 	}
 
@@ -2659,6 +2659,13 @@ namespace oc4::render
 			m->padPlotX = x, m->padPlotY = y;
 	}
 	void MapWindow::centerOnPoint(float x, float y) { m->centerOnPoint(x, y); }
+	std::pair<int, int> MapWindow::lookedAtPlot() const
+	{
+		if (!m->view || m->view->empty())
+			return { -1, -1 };
+		const float size = m->plot();
+		return { int(std::floor(m->camera.target.x / size)), int(std::floor(m->camera.target.y / size)) };
+	}
 	void MapWindow::enterBattleView(float x, float y, float dirX) { m->enterBattleView(x, y, dirX); }
 	void MapWindow::leaveBattleView() { m->leaveBattleView(); }
 	void MapWindow::frame(float dt) { m->frame(dt); }

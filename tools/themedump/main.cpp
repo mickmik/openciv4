@@ -38,6 +38,7 @@ namespace
 int main(int argc, char** argv)
 {
 	fs::path civ4, mod;
+	std::string named;
 	std::vector<std::string> names;
 	for (int i = 1; i < argc; ++i)
 	{
@@ -46,17 +47,19 @@ int main(int argc, char** argv)
 			civ4 = argv[++i];
 		else if (a == "--mod" && i + 1 < argc)
 			mod = argv[++i];
+		else if (a == "--theme" && i + 1 < argc)
+			named = argv[++i];
 		else
 			names.push_back(a);
 	}
 	if (civ4.empty())
 	{
-		std::fprintf(stderr, "themedump --civ4 <Civ4 root> [--mod <mod folder>] [style ...]\n");
+		std::fprintf(stderr, "themedump --civ4 <Civ4 root> [--mod <mod folder>] [--theme <the game's DEFAULT_THEME_NAME>] [style ...]\n");
 		return 2;
 	}
 	const AssetResolver assets = AssetResolver::forInstall(civ4, mod.empty() ? std::nullopt : std::optional<fs::path>(mod / "Assets"));
 	Theme theme;
-	const bool ok = theme.load(assets.layerRoots());
+	const bool ok = theme.load(assets.layerRoots(), named);
 	std::printf("theme %s: %s\n", ok ? "read" : "not read", theme.file().string().c_str());
 	for (int size = 1; size <= 4; ++size)
 	{

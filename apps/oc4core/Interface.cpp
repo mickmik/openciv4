@@ -523,6 +523,7 @@ namespace oc4::host
 	}
 
 	CvPlot* Interface::getMouseOverPlot() { return mouseX >= 0 ? GC.getMap().plot(mouseX, mouseY) : nullptr; }
+	CvPlot* Interface::getLookAtPlot() { return cameraX >= 0 ? GC.getMap().plot(cameraX, cameraY) : nullptr; }
 
 	namespace
 	{

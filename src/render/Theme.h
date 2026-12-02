@@ -100,7 +100,9 @@ namespace oc4::render
 		~Theme();
 
 		// roots: the layers' Assets folders, highest first (Resource/Civ4.thm beside one, or in it).
-		bool load(const std::vector<std::filesystem::path>& roots);
+		// named: the game's own (its art's DEFAULT_THEME_NAME, from the game folder: "Resource/Civ4.thm",
+		// a mod's "Mods/<mod>/Resource/<its>.thm"), first if it is there.
+		bool load(const std::vector<std::filesystem::path>& roots, const std::string& named = {});
 		bool loaded() const;
 		// The folder whose Resource it came from.
 		std::filesystem::path file() const;

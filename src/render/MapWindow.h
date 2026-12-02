@@ -35,7 +35,8 @@ namespace oc4::render
 	{
 	public:
 		// offscreen: no window, for screenshots.
-		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen);
+		// themeName: the game's interface theme (Theme::load's named).
+		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, const std::string& themeName = {});
 		~MapWindow();
 
 		// Processes window messages; false once the window is closed.
@@ -46,6 +47,8 @@ namespace oc4::render
 		void lookAt(int x, int y, float distanceInPlots = -1);
 		// Moves the camera over the plot, keeping its distance.
 		void centerOn(int x, int y);
+		// The plot the camera looks at (its target's), -1, -1 before the map is set.
+		std::pair<int, int> lookedAtPlot() const;
 		// The same over a point of the map, in plots (10.5: the middle of the plot 10): a battle's,
 		// between the attacker's plot and the defender's.
 		void centerOnPoint(float x, float y);
