@@ -1868,7 +1868,7 @@ namespace
 #ifndef _WIN32
 		for (ModChoice& m : mods)
 		{
-			if (m.mod.mod.empty())
+			if (m.mod.mod.empty() || fs::exists(host::modGameCoreFile(btsDir / m.mod.mod / "Assets"), ec))
 				continue;
 			for (const auto& e : fs::directory_iterator(btsDir / m.mod.mod / "Assets", ec))
 				if (lowerAscii(utf8Path(e.path().filename())) == "cvgamecoredll.dll")
@@ -2192,6 +2192,8 @@ int wmain(int argc, wchar_t** argv)
 			// (without it a mod's game core reads the game's own XML, not its mod's, and fails)
 			if (std::error_code ec; !fs::is_directory(*modDir / "Assets", ec))
 				throw std::runtime_error("the mod is not there: " + modDir->string() + " (no Assets folder); pass --mod <its folder>");
+			// (its own game core, built for this platform: off Windows the program starts again with it)
+			host::useModGameCore(*modDir / "Assets");
 		}
 		// A save of another mod (or of none) played here before: the program of that mod loads it.
 		const auto otherMod = [&](const fs::path& save) -> std::optional<KnownMod> {
