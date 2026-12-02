@@ -254,7 +254,11 @@ namespace oc4::host
 		bool techSplash = false;
 		bool noTechSplash() override { return !techSplash; }
 		bool isInAdvancedStart() const override { return false; }
-		CvPlot* getLookAtPlot() override { return nullptr; }
+		// The plot the camera looks at (the window's, each frame; -1 none, as without a window):
+		// the game core picks the next unit to select near it, and Caveman2Cosmos shows the
+		// graphics of the plots around it (CvPlotPaging), its cities' buildings among them.
+		CvPlot* getLookAtPlot() override;
+		int cameraX = -1, cameraY = -1;
 		CvPlot* getGotoPlot() override { return m_gotoPlot; }
 		// Where the right button held would send the selection (the game core's plot help then gives the odds of an attack there).
 		void setGotoPlot(CvPlot* plot) { m_gotoPlot = plot; }

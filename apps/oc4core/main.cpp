@@ -1593,6 +1593,9 @@ namespace
 			// second and more in a big mod; one that takes longer than a frame leaves the window
 			// live until it is done, and this frame's rest waits for it)
 			const int turn = game.getGameTurn();
+			// (where the camera looks, for the game core's getLookAtPlot: set between updates)
+			if (!worker.running())
+				std::tie(ui.cameraX, ui.cameraY) = window.lookedAtPlot();
 			// (a battle shown: the game goes on a battle slice at a time, as its animation)
 			if (player.isTurnActive() && !host::Entities::battleWait() && !ui.worldBuilder())
 			{

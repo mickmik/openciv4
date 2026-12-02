@@ -2659,6 +2659,13 @@ namespace oc4::render
 			m->padPlotX = x, m->padPlotY = y;
 	}
 	void MapWindow::centerOnPoint(float x, float y) { m->centerOnPoint(x, y); }
+	std::pair<int, int> MapWindow::lookedAtPlot() const
+	{
+		if (!m->view || m->view->empty())
+			return { -1, -1 };
+		const float size = m->plot();
+		return { int(std::floor(m->camera.target.x / size)), int(std::floor(m->camera.target.y / size)) };
+	}
 	void MapWindow::enterBattleView(float x, float y, float dirX) { m->enterBattleView(x, y, dirX); }
 	void MapWindow::leaveBattleView() { m->leaveBattleView(); }
 	void MapWindow::frame(float dt) { m->frame(dt); }
