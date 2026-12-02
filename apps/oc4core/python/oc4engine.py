@@ -135,14 +135,25 @@ class NotifyCode(object):
 class MouseFlags(object):
 	pass
 
-# The names the original engine registers, in its order. Their values are not known (the
-# Steam executable's code is encrypted); distinct bits do, since no mouse input reaches a
-# headless engine (scripts use them as dictionary keys).
-for _i, _name in enumerate(['STATE', 'LBUTTON', 'RBUTTON', 'SHIFT', 'CONTROL', 'MBUTTON', 'XBUTTON1', 'XBUTTON2', 'EVENT',
-		'MOUSEMOVE', 'LBUTTONDOWN', 'LBUTTONUP', 'LBUTTONDBLCLK', 'RBUTTONDOWN', 'RBUTTONUP', 'RBUTTONDBLCLK', 'MBUTTONDOWN',
-		'MBUTTONUP', 'MBUTTONDBLCLK', 'MOUSEWHEELUP', 'MOUSEWHEELDOWN', 'XBUTTONDOWN', 'XBUTTONUP', 'XBUTTONDBLCLK', 'CLICKED',
-		'DBLCLICKED', 'RELEASED']):
-	setattr(MouseFlags, 'MOUSE_' + _name, 1 << _i)
+# The original engine's values, as Caveman2Cosmos's Python lists them (HandleInputUtil.MOUSE_FLAGS:
+# it reads a click's flags by them): the buttons and keys held in the low bits, an event's own bits
+# from 0x1000 up; CLICKED, RELEASED and DBLCLICKED are the four buttons' downs, ups and double
+# clicks together. STATE and EVENT, which it does not list, are taken as the union of each part.
+_mouseFlags = {
+	'LBUTTON': 0x1, 'RBUTTON': 0x2, 'SHIFT': 0x4, 'CONTROL': 0x8, 'MBUTTON': 0x10, 'XBUTTON1': 0x20, 'XBUTTON2': 0x40,
+	'MOUSEMOVE': 0x1000, 'LBUTTONDOWN': 0x2000, 'LBUTTONUP': 0x4000, 'LBUTTONDBLCLK': 0x8000,
+	'RBUTTONDOWN': 0x10000, 'RBUTTONUP': 0x20000, 'RBUTTONDBLCLK': 0x40000,
+	'MBUTTONDOWN': 0x80000, 'MBUTTONUP': 0x100000, 'MBUTTONDBLCLK': 0x200000,
+	'XBUTTONDOWN': 0x800000, 'XBUTTONUP': 0x1000000, 'XBUTTONDBLCLK': 0x2000000,
+	'MOUSEWHEELUP': 0x4000000, 'MOUSEWHEELDOWN': 0x8000000,
+}
+_mouseFlags['CLICKED'] = _mouseFlags['LBUTTONDOWN'] | _mouseFlags['RBUTTONDOWN'] | _mouseFlags['MBUTTONDOWN'] | _mouseFlags['XBUTTONDOWN']
+_mouseFlags['RELEASED'] = _mouseFlags['LBUTTONUP'] | _mouseFlags['RBUTTONUP'] | _mouseFlags['MBUTTONUP'] | _mouseFlags['XBUTTONUP']
+_mouseFlags['DBLCLICKED'] = _mouseFlags['LBUTTONDBLCLK'] | _mouseFlags['RBUTTONDBLCLK'] | _mouseFlags['MBUTTONDBLCLK'] | _mouseFlags['XBUTTONDBLCLK']
+_mouseFlags['STATE'] = 0x7F
+_mouseFlags['EVENT'] = 0xFFFF000
+for _name, _value in _mouseFlags.items():
+	setattr(MouseFlags, 'MOUSE_' + _name, _value)
 
 
 class InputTypes(object):
