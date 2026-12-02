@@ -48,7 +48,11 @@ _profile = {
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 0, 'uiScale': 0,
 	'speakers': '', 'musicPath': '', 'voice': False,
 	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False,
+	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
+
+# The game's languages, in its order (CivilizationIV.ini's Language: English 0, French 1, ...).
+_LANGUAGES = ('en', 'fr', 'de', 'it', 'es')
 
 
 def _path():
@@ -81,7 +85,7 @@ def _load():
 					_profile[parts[0]][int(parts[1])] = value == '1'
 				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker'):
 					_profile[parts[0]] = value == '1'
-				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale'):
+				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
 					_profile[parts[0]] = int(value)
 				elif parts[0] in ('name', 'speakers', 'musicPath'):
 					_profile[parts[0]] = value
@@ -100,7 +104,7 @@ def _save():
 		lines.append('%s=%s' % (key, _profile[key]))
 	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
-	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale'):
+	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
 		lines.append('%s=%d' % (key, _profile[key]))
 	for v in _VOLUMES:
 		lines.append('volume.%s=%d' % (v, _profile['volume'][v]))
@@ -113,6 +117,29 @@ def _save():
 		f.write('\n'.join(lines) + '\n')
 		f.close()
 	except IOError:
+		pass
+
+
+def _language():
+	"""The profile's language; without one, the computer's (as the original takes the one
+	installed), English when it has none of the game's."""
+	if _profile['language'] >= 0:
+		return _profile['language']
+	import os
+	for name in ('LC_ALL', 'LC_MESSAGES', 'LANG'):
+		value = os.environ.get(name, '')
+		if value:
+			code = value[:2].lower()
+			return code in _LANGUAGES and _LANGUAGES.index(code) or 0
+	return 0
+
+
+def _applyLanguage():
+	"""The language the texts are read in: at the start only, before they are read (a change
+	shows from the next start, the original's way)."""
+	try:
+		oc4host.set_language(_language())
+	except Exception:
 		pass
 
 
@@ -847,6 +874,15 @@ def _call(n, args):
 	except Exception:
 		import traceback
 		traceback.print_exc()
+	if function == 'handleLanguagesDropdownBoxInput':
+		# (kept for the next start; the main menu starts again in it)
+		_profile['language'] = int(args[0])
+		_save()
+		try:
+			import oc4menu
+			oc4menu.languageChosen()
+		except Exception:
+			pass
 
 
 # ---------------------------------------------------------------- in place
@@ -867,3 +903,4 @@ oc4screens.beforeDisplay.append(relayout)
 _load()
 _applyVolumes()
 _applyGraphics()
+_applyLanguage()
