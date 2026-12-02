@@ -692,7 +692,7 @@ namespace oc4::host
 			py::exec(R"(
 import CvPythonExtensions as _c
 _gc = _c.CyGlobalContext()
-_walls = [b for b in range(_gc.getNumBuildingInfos()) if _gc.getBuildingInfo(b).isAreaBorderObstacle()]
+_walls = [b for b in range(_gc.getNumBuildingInfos()) if getattr(_gc.getBuildingInfo(b), 'isAreaBorderObstacle', lambda: False)()]  # (a mod may have no such walls)
 found = []
 if _walls:
 	for _p in range(_gc.getMAX_PLAYERS()):

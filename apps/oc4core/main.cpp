@@ -1925,6 +1925,24 @@ namespace
 		startAgain(opt.startDir, mod.exe, args);
 	}
 
+	// The original writes CivilizationIV.ini into the user's game folder on its first start, and
+	// mods' scripts read it (Caveman2Cosmos's ScreenResolution reads [DEBUG] ScreenWidth and
+	// ScreenHeight, and [GAME] Era and MainMenuMods, which it sets to its own). The engine reads none
+	// of it: written when it is not there, with the keys they read and the original's defaults.
+	void ensureCivilizationIni()
+	{
+		const fs::path documents = documentsFolder();
+		if (documents.empty())
+			return;
+		const fs::path folder = documents / L"My Games" / L"Beyond the Sword";
+		std::error_code ec;
+		if (fs::exists(folder / L"CivilizationIV.ini", ec))
+			return;
+		fs::create_directories(folder, ec);
+		std::ofstream(folder / L"CivilizationIV.ini") << "[DEBUG]\n\n; The window's size, or 0 for the profile's\nScreenWidth = 0\nScreenHeight = 0\n\n"
+			"[CONFIG]\n\n[GAME]\n\n; Game era to start in\nEra = ERA_ANCIENT\n\n; Mods the main menu lists\nMainMenuMods = \n";
+	}
+
 	// Where a multiplayer game's start is kept (the host's save, the one a player got).
 	fs::path multiplayerFolder()
 	{
@@ -2246,6 +2264,7 @@ int wmain(int argc, wchar_t** argv)
 		// First, as the original engine does: mods build their globals here (AND2's
 		// setDLLIFace constructs them) and route the DLL's allocations through the engine.
 		GC.setDLLIFace(&utility);
+		ensureCivilizationIni();
 		stage("Python 2.7 + DLLPublishToPython", [&] {
 			python.start(opt.pythonHome);
 			host::registerEngineClasses(utility);

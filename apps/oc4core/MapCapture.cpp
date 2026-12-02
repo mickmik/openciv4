@@ -1124,8 +1124,10 @@ namespace oc4::host
 		try
 		{
 			const py::object p = py::module_::import("CvPythonExtensions").attr("CyMap")().attr("plot")(plot.getX(), plot.getY());
-			for (int y = 0; y < 3; ++y)
-				yields[y] = uint8_t(std::clamp(p.attr("calculateYield")(y, true).cast<int>(), 0, 255));
+			// (a mod that dropped it from Python, Caveman2Cosmos: the yields as they are)
+			if (py::hasattr(p, "calculateYield"))
+				for (int y = 0; y < 3; ++y)
+					yields[y] = uint8_t(std::clamp(p.attr("calculateYield")(y, true).cast<int>(), 0, 255));
 		}
 		catch (const py::error_already_set& e) { std::fprintf(stderr, "[oc4core] plot yields: %s\n", e.what()); }
 		std::copy(yields, yields + 3, shown.yields.begin());
