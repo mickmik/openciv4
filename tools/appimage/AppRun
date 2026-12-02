@@ -1,0 +1,65 @@
+#!/bin/sh
+# The AppImage's entry: finds Beyond the Sword (a Steam library, or OC4_CIV4_DIR / CIV4), starts
+# the engine (its menu when no option is given), then waits for the copies of itself the engine
+# starts when it leaves a game for another (a load from the game, the main menu): the image is
+# unmounted when this script ends.
+here=$(dirname "$(readlink -f "$0")")
+exe="$here/usr/bin/oc4core"
+game="Sid Meier's Civilization IV Beyond the Sword"
+
+is_root() { [ -n "$1" ] && [ -d "$1/Assets" ] && [ -d "$1/Beyond the Sword" ]; }
+
+# Where it may be: the variables, then each Steam (native, Flatpak, Snap) and the libraries its
+# libraryfolders.vdf lists.
+candidates() {
+	printf '%s\n' "${OC4_CIV4_DIR:-}" "${CIV4:-}"
+	for steam in "$HOME/.local/share/Steam" "$HOME/.steam/steam" "$HOME/.steam/root" \
+		"$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" \
+		"$HOME/snap/steam/common/.local/share/Steam"; do
+		[ -d "$steam/steamapps" ] || continue
+		printf '%s\n' "$steam/steamapps/common/$game"
+		sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' \
+			"$steam/steamapps/libraryfolders.vdf" 2>/dev/null |
+			while IFS= read -r library; do printf '%s\n' "$library/steamapps/common/$game"; done
+	done
+}
+
+civ4=""
+while IFS= read -r d; do
+	if is_root "$d"; then civ4=$d; break; fi
+done <<EOT
+$(candidates)
+EOT
+
+if [ -z "$civ4" ]; then
+	text="Civilization IV : Beyond the Sword est introuvable.
+
+Installez-le avec Steam, dans sa version Windows : dans la bibliothèque, clic droit sur le jeu, Propriétés, Compatibilité, cochez « Forcer l'utilisation d'un outil de compatibilité Steam Play », puis Installer.
+
+Relancez ensuite ce programme."
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --error --title="OpenCiv4" --width=420 --text="$text" 2>/dev/null
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --title "OpenCiv4" --error "$text" 2>/dev/null
+	fi
+	printf '%s\n' "$text" >&2
+	exit 1
+fi
+
+if [ $# -eq 0 ]; then
+	set -- --menu
+fi
+"$exe" --civ4 "$civ4" "$@"
+status=$?
+
+# The engine's later copies: the same program from this image.
+running() {
+	for p in /proc/[0-9]*; do
+		[ "$(readlink "$p/exe" 2>/dev/null)" = "$exe" ] && return 0
+	done
+	return 1
+}
+while running; do
+	sleep 2
+done
+exit $status
