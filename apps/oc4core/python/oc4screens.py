@@ -1465,12 +1465,54 @@ _DROP_ROW = 22   # a row of a pull down's open list
 _heights = {}    # (text, width, font) -> how high it is
 
 
+# The technology advisor as wide as the window (openciv4's own option, the options' Game tab):
+# the original's is 1024 x 768 in the middle of any display, a few eras of the tree at a time.
+_wideTech = [True]
+
+def setWideTech(on):
+	if _wideTech[0] != bool(on):
+		_wideTech[0] = bool(on)
+		_changed()
+
+
+def _stretch(s):
+	"""How much wider and higher a screen is drawn than it asks (setDimensions), or None: the
+	technology advisor's 1024 x 768 (the game's CvTechChooser), with the option on, as wide as the
+	window and a little higher, so that its tree of 14 rows has no scroll bar beside it."""
+	if not _wideTech[0] or s.name != 'TechChooser' or s.dims is None or tuple(s.dims[2:]) != (1024, 768):
+		return None
+	dx, dy = max(0, _resolution[0] - 1024), max(0, min(_resolution[1] - 768, 32))
+	return (dx, dy) if dx or dy else None
+
+
+def _stretched(stretch, w, x, y, width, height):
+	"""A widget placed from the corner of a stretched screen (_stretch), in that screen's
+	coordinates: what spans its width or height grows with it; what lies in its right or lower
+	half moves with that edge; a title centred in it stays in the middle."""
+	dx, dy = stretch
+	if w.x <= 0 and width >= 1024:
+		width += dx
+	elif w.kind in ('label', 'text') and w.flags & _FONT_CENTER and abs(w.x - 512) < 40:
+		x += dx / 2
+	elif w.x >= 512:
+		x += dx
+	if height >= 600:
+		height += dy
+	elif w.y >= 384:
+		y += dy
+	return x, y, width, height
+
+
 def _origin(s):
 	"""Where a screen's corner is (setDimensions), kept on the display as the engine keeps its
 	windows: BUG's finance advisor asks for 50 pixels above the middle of a 768 high screen."""
 	if s.dims is None:
 		return (0, 0)
 	x, y, w, h = s.dims
+	stretch = _stretch(s)
+	if stretch:
+		w, h = w + stretch[0], h + stretch[1]
+		x, y = (_resolution[0] - w) / 2, (_resolution[1] - h) / 2
 	return (max(0, min(x, _resolution[0] - w)), max(0, min(y, _resolution[1] - h)))
 
 
@@ -1573,6 +1615,10 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 	else:
 		x, y = flow[0], flow[1]
 	width, height = _size(s, w)
+	if w.mode == 'abs' and cell is None:
+		stretch = _stretch(s)
+		if stretch:
+			x, y, width, height = _stretched(stretch, w, x, y, width, height)
 	if w.mode == 'flow':
 		# (one of no width of its own takes the rest of its parent's; a text then wraps there)
 		if not width:
@@ -1757,6 +1803,14 @@ def display():
 	del _areas[:]
 	_dropRects.clear()
 	_bars.clear()
+	# (a stretched screen, _stretch, covers the main interface's flag and minimap, which the window
+	# draws over everything else: not drawn under it)
+	covers = []
+	for s in _screens.values():
+		if s.shown and not s.main and _stretch(s):
+			ox, oy = _origin(s)
+			covers.append((ox, oy, ox + s.dims[2] + _stretch(s)[0], oy + s.dims[3] + _stretch(s)[1]))
+	under = lambda i: any(i[2] < r[2] and i[4] > r[0] and i[3] < r[3] and i[5] > r[1] for r in covers)
 	# (the main interface first, then the screens in the order they were shown: the newest on top)
 	for s in sorted(_screens.values(), key=lambda s: (not s.main, s.shownAt, s.id)):
 		if not (s.main or s.shown):
@@ -1771,9 +1825,11 @@ def display():
 				_display_widget(s, w, ox, oy, None, [ox, oy, True, 0, 0], items)
 		# farther first (GFC's z: smaller is nearer), then in the order they came
 		items.sort(key=lambda i: (-i[21], i[22]))
+		if s.main and covers:
+			items = [i for i in items if i[1] != 'flag' or not under(i)]
 		out.extend(items)
 		# (the minimap over the main interface, under the screens shown over it)
-		if s.minimap is not None and s.main:
+		if s.minimap is not None and s.main and not under((None, None) + tuple(s.minimap)):
 			l, t, r, b = s.minimap
 			out.append(((s.id, '__minimap', -1), 'minimap', l, t, r, b, None, '', u'', '', '', 0, 0, False, True, 0, None, -1, -1, -1, False, 0, 0))
 		# (a screen's own, over what it shows: the military advisor's, the replay's; placed from
