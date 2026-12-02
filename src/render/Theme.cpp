@@ -813,7 +813,7 @@ namespace oc4::render
 	Theme::Theme() : m(std::make_unique<Impl>()) {}
 	Theme::~Theme() = default;
 
-	bool Theme::load(const std::vector<fs::path>& roots)
+	bool Theme::load(const std::vector<fs::path>& roots, const std::string& named)
 	{
 		// The highest layer's Resource/Civ4.thm: beside its Assets folder (Beyond the Sword's), or in
 		// it, a mod's (AND2 has Assets/Modules/Interface/Resource).
@@ -821,6 +821,18 @@ namespace oc4::render
 		for (const fs::path& r : roots)
 			m->roots.push_back(r.parent_path());
 		fs::path file;
+		// The game's own (Caveman2Cosmos's is Resource/C2C.thm): a mod's from its folder, else beside a
+		// layer's Assets.
+		if (!named.empty())
+		{
+			std::string name = named;
+			std::ranges::replace(name, '\\', '/');
+			if (const auto mod = m->modPath(name, false))
+				file = *mod;
+			for (size_t i = 0; i < m->roots.size() && file.empty(); ++i)
+				if (std::error_code ec; fs::is_regular_file(m->roots[i] / name, ec))
+					file = m->roots[i] / name;
+		}
 		for (size_t i = 0; i < roots.size() && file.empty(); ++i)
 		{
 			std::error_code ec;

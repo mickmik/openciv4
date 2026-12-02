@@ -468,6 +468,14 @@ namespace
 		return type != nullptr ? type : "";
 	}
 
+	// The game's interface theme, as its art names it (DEFAULT_THEME_NAME): Caveman2Cosmos's is its own.
+	std::string themeName()
+	{
+		const CvArtInfoMisc* art = ARTFILEMGR.getMiscArtInfo("DEFAULT_THEME_NAME");
+		const char* path = art != nullptr ? art->getPath() : nullptr;
+		return path != nullptr ? path : "";
+	}
+
 	// The controls that open a screen of the game's: the advisors, the Civilopedia, Victory, Info.
 	bool screenControl(std::string_view control)
 	{
@@ -2059,7 +2067,7 @@ namespace
 			throw std::runtime_error("--play with --screenshot needs --view-seconds");
 		// (the menu's window goes on with the game chosen there)
 		std::optional<render::MapWindow> ownWindow;
-		render::MapWindow& window = menuWindow ? *menuWindow : ownWindow.emplace(assets, opt.viewWidth, opt.viewHeight, offscreen);
+		render::MapWindow& window = menuWindow ? *menuWindow : ownWindow.emplace(assets, opt.viewWidth, opt.viewHeight, offscreen, themeName());
 		{
 			std::vector<render::ButtonArt::FontGroup> groups;
 			for (const auto& [codes, rows] : host::fontSymbolGroups())
@@ -2361,7 +2369,7 @@ int wmain(int argc, wchar_t** argv)
 			std::optional<render::MapWindow> menuWindow;
 			if (opt.menu)
 			{
-				menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty());
+				menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty(), themeName());
 				std::vector<std::string> maps;
 				std::set<std::string> seen;
 				for (const fs::path& dir : mapDirs)
@@ -2523,7 +2531,7 @@ int wmain(int argc, wchar_t** argv)
 				std::fflush(stdout);
 				// (the window up and live meanwhile, saying who has come; closing it gives up)
 				if (!menuWindow && played.view)
-					menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty());
+					menuWindow.emplace(assets, opt.viewWidth, opt.viewHeight, !opt.screenshot.empty(), themeName());
 				net.acceptPlayers(int(humans.size()) - 1, [&](int joined) {
 					if (!menuWindow)
 						return true;

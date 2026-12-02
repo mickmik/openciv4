@@ -35,7 +35,8 @@ namespace oc4::render
 	{
 	public:
 		// offscreen: no window, for screenshots.
-		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen);
+		// themeName: the game's interface theme (Theme::load's named).
+		MapWindow(const AssetResolver& assets, uint32_t width, uint32_t height, bool offscreen, const std::string& themeName = {});
 		~MapWindow();
 
 		// Processes window messages; false once the window is closed.
