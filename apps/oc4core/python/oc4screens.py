@@ -2150,6 +2150,18 @@ def hide(fileId):
 		_screenMusic(s, False)
 
 
+def _talkMusic(leader, era, war):
+	"""A leader's music in a talk: its intro, then its theme (war or peace), for the era. A mod
+	that dropped one of them from the leaders' Python (Caveman2Cosmos has no intros) plays
+	without it."""
+	kind = war and 'War' or 'Peace'
+	music = []
+	for name in ('getDiplo%sIntroMusicScriptIds' % kind, 'getDiplo%sMusicScriptIds' % kind):
+		fn = getattr(leader, name, None)
+		music.append(fn(era) if fn is not None else -1)
+	oc4host.audio_talk_music(music[0], music[1])
+
+
 def _screenMusic(s, shown):
 	"""A screen with music of its own: the Dawn of Man plays our leader's diplomacy music (its
 	peace theme for the era we are in, after its intro), as the original does, until it closes."""
@@ -2163,7 +2175,7 @@ def _screenMusic(s, shown):
 		us = gc.getPlayer(_cpe.CyGame().getActivePlayer())
 		leader = gc.getLeaderHeadInfo(us.getLeaderType())
 		era = us.getCurrentEra()
-		oc4host.audio_talk_music(leader.getDiploPeaceIntroMusicScriptIds(era), leader.getDiploPeaceMusicScriptIds(era))
+		_talkMusic(leader, era, False)
 	except Exception:
 		# (the screen still shows; the error is printed, not hidden)
 		import traceback
@@ -3030,10 +3042,7 @@ def diploShow():
 	trading, showAll, current = oc4host.diplo_trading()
 	# (the leader's music for the era we are in: at war its war theme, each after its intro)
 	era = us.getCurrentEra()
-	if gc.getTeam(us.getTeam()).isAtWar(them.getTeam()):
-		oc4host.audio_talk_music(leader.getDiploWarIntroMusicScriptIds(era), leader.getDiploWarMusicScriptIds(era))
-	else:
-		oc4host.audio_talk_music(leader.getDiploPeaceIntroMusicScriptIds(era), leader.getDiploPeaceMusicScriptIds(era))
+	_talkMusic(leader, era, gc.getTeam(us.getTeam()).isAtWar(them.getTeam()))
 	screen.setDimensions(0, 0, W, H)
 	screen.showWindowBackground(False)
 	# (the talk takes every click; the map and the interface show through)
