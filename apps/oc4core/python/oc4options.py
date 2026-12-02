@@ -367,6 +367,13 @@ class _UserProfile(object):
 		scales = _scales()
 		scale = scales[int(i)] if 0 <= int(i) < len(scales) else 0
 		w, h = oc4host.ui_size_at(scale)
+		if not (w and h):
+			# (before the window has said its size: the interface's own, as the screens lay out)
+			w, h = oc4screens._resolution[0], oc4screens._resolution[1]
+		# The one in use as the original writes a resolution: the scripts ask for it to know the
+		# screen's size (Caveman2Cosmos splits it on " x "). The others with their scale.
+		if int(i) == self.getResolution():
+			return '%d x %d' % (w, h)
 		return '%dx%d (%s)' % (w, h, '%d%%' % scale if scale else 'Auto')
 
 	# the player's options (the game's own when one is on: the active player's)

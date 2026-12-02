@@ -440,6 +440,7 @@ class CyGInterfaceScreen(object):
 			self._s.shown = True
 			_changed()
 			_screenMusic(self._s, True)
+			_screenTurnedOn(self._s)
 
 	def hideScreen(self):
 		if self._s.shown:
@@ -453,8 +454,11 @@ class CyGInterfaceScreen(object):
 		return self._s.shown or self._s.main
 
 	def setMainInterface(self, bMain):
+		turnedOn = bool(bMain) and not self._s.main
 		self._s.main = bool(bMain)
 		_changed()
+		if turnedOn:
+			_screenTurnedOn(self._s)
 
 	def getPythonFileID(self):
 		return self._s.id
@@ -1450,10 +1454,19 @@ def setMouse(x, y):
 	_mouse[0], _mouse[1] = int(x), int(y)
 
 
+_sized = [False]       # whether the window has said its size (setResolution)
+_turnedOnEarly = []    # the screen last turned on before that (_screenTurnedOn)
+
+
 def setResolution(w, h):
 	if [w, h] != _resolution:
 		_resolution[0], _resolution[1] = int(w), int(h)
 		_changed()
+	if not _sized[0]:
+		_sized[0] = True
+		for id in _turnedOnEarly:
+			_tellTurnedOn(id)
+		del _turnedOnEarly[:]
 
 
 def version():
@@ -2159,6 +2172,28 @@ def _isNone(o):
 	return isNone is not None and isNone()
 
 
+def _screenTurnedOn(s):
+	"""The original engine tells the scripts each screen it turns on
+	(CvScreensInterface.toggleSetScreenOn): the game's notes which is active; Caveman2Cosmos
+	reads the screen's size there the first time, for its own screens' layout."""
+	if not _sized[0]:
+		# (before the window: the original's window comes first, and a mod reads its size here)
+		_turnedOnEarly[:] = [s.id]
+		return
+	_tellTurnedOn(s.id)
+
+
+def _tellTurnedOn(id):
+	try:
+		import CvScreensInterface
+		fn = getattr(CvScreensInterface, 'toggleSetScreenOn', None)
+		if fn is not None:
+			fn((id,))
+	except Exception:
+		import traceback
+		traceback.print_exc()
+
+
 def _talkMusic(leader, era, war):
 	"""A leader's music in a talk: its intro, then its theme (war or peace), for the era. A mod
 	that dropped one of them from the leaders' Python (Caveman2Cosmos has no intros) plays
@@ -2650,7 +2685,7 @@ _cpe.getClockText = getClockText
 
 # The screen's size, as the scripts place their popups by it.
 _cpe.CyUserProfile.getResolution = lambda self: 0
-_cpe.CyUserProfile.getResolutionString = lambda self, i: '%dx%d' % (_resolution[0], _resolution[1])
+_cpe.CyUserProfile.getResolutionString = lambda self, i: '%d x %d' % (_resolution[0], _resolution[1])
 
 
 # ---------------------------------------------------------------- popups
