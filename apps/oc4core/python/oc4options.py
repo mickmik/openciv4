@@ -374,7 +374,7 @@ class _UserProfile(object):
 		try:
 			game = _cpe.CyGame()
 			player = _cpe.CyGlobalContext().getPlayer(game.getActivePlayer())
-			if player is not None and not player.isNone():
+			if player is not None and not getattr(player, 'isNone', lambda: False)():
 				return player.isOption(int(i))
 		except Exception:
 			pass

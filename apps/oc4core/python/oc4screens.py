@@ -1405,15 +1405,15 @@ class CyGInterfaceScreen(object):
 				if cell[2] == zoom and cell[3] >= 0:
 					city = _cpe.CyGlobalContext().getPlayer(cell[3]).getCity(cell[4])
 					break
-			if city is None or city.isNone():
+			if _isNone(city):
 				name = w.rows[row].get(int(iColumn), (u'',))[0]
 				(loop, it) = player.firstCity(False)
-				while loop is not None and not loop.isNone():
+				while not _isNone(loop):
 					if loop.getName() and loop.getName() in name:
 						city = loop
 						break
 					(loop, it) = player.nextCity(it, False)
-			if city is not None and not city.isNone():
+			if not _isNone(city):
 				cities.append((city.getOwner(), city.getID()))
 		if not cities or tuple(cities) == _citySelection[0] and all(oc4host.ui_city_selected(o, i) for o, i in cities):
 			return
@@ -2150,6 +2150,15 @@ def hide(fileId):
 		_screenMusic(s, False)
 
 
+def _isNone(o):
+	"""Whether a game object the game core gave is none: None, or an object of the game's
+	that says so (isNone); Caveman2Cosmos's have no isNone and give None instead."""
+	if o is None:
+		return True
+	isNone = getattr(o, 'isNone', None)
+	return isNone is not None and isNone()
+
+
 def _talkMusic(leader, era, war):
 	"""A leader's music in a talk: its intro, then its theme (war or peace), for the era. A mod
 	that dropped one of them from the leaders' Python (Caveman2Cosmos has no intros) plays
@@ -2255,19 +2264,19 @@ class CyInterface(object):
 		return _cpe.CyGlobalContext().getPlayer(owner).getCity(cid)
 
 	def selectCity(self, pCity, bTestProduction=False):
-		if pCity is None or pCity.isNone():
+		if _isNone(pCity):
 			oc4host.ui_clear_cities()
 		else:
 			oc4host.ui_select_city(pCity.getOwner(), pCity.getID(), bool(bTestProduction))
 
 	def addSelectedCity(self, pCity, bToggle=False):
-		if pCity is not None and not pCity.isNone():
+		if not _isNone(pCity):
 			oc4host.ui_add_city(pCity.getOwner(), pCity.getID(), bool(bToggle))
 
 	def clearSelectedCities(self): oc4host.ui_clear_cities()
 
 	def isCitySelected(self, pCity):
-		return pCity is not None and not pCity.isNone() and oc4host.ui_city_selected(pCity.getOwner(), pCity.getID())
+		return not _isNone(pCity) and oc4host.ui_city_selected(pCity.getOwner(), pCity.getID())
 
 	def getHeadSelectedUnit(self):
 		owner, uid = oc4host.ui_head_unit()
@@ -2320,12 +2329,12 @@ class CyInterface(object):
 	# the units on the selection's plot (the plot list along the bottom)
 	def cacheInterfacePlotUnits(self, pPlot):
 		self.__class__._plotUnits = []
-		if pPlot is None or pPlot.isNone():
+		if _isNone(pPlot):
 			return
 		team = _cpe.CyGame().getActiveTeam()
 		for i in range(pPlot.getNumUnits()):
 			u = pPlot.getUnit(i)
-			if not u.isNone() and not u.isInvisible(team, False):
+			if not _isNone(u) and not u.isInvisible(team, False):
 				self.__class__._plotUnits.append(u)
 
 	def getNumCachedInterfacePlotUnits(self): return len(getattr(self.__class__, '_plotUnits', []))
@@ -2336,7 +2345,7 @@ class CyInterface(object):
 
 	def getNumVisibleUnits(self):
 		plot = self.getSelectionPlot()
-		if plot is None or plot.isNone():
+		if _isNone(plot):
 			return 0
 		team = _cpe.CyGame().getActiveTeam()
 		return len([i for i in range(plot.getNumUnits()) if not plot.getUnit(i).isInvisible(team, False)])
@@ -2416,7 +2425,7 @@ class CyInterface(object):
 	def playGeneralSoundByID(self, iScriptId, *args): oc4host.audio_play_id(_int(iScriptId), 1)
 
 	def playGeneralSoundAtPlot(self, szSound, pPlot, *args):
-		if pPlot is None or pPlot.isNone():
+		if _isNone(pPlot):
 			oc4host.audio_play(str(szSound))
 		else:
 			oc4host.audio_play_at(str(szSound), pPlot.getX(), pPlot.getY())
