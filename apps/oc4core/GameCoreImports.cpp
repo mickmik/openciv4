@@ -2,9 +2,18 @@
 
 #ifndef _WIN32
 
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
+#include <system_error>
+#include <unistd.h>
+#include <vector>
 
 // The game core is linked directly here: the host calls it by its symbols, and it answers the few
 // Windows questions it asks through the compatibility layer in gamecore/compat/posix.
@@ -12,14 +21,70 @@ void DLLPublishToPython();
 
 namespace oc4::host
 {
+	namespace
+	{
+		std::filesystem::path runningGameCore()
+		{
+			Dl_info info{};
+			if (!dladdr(reinterpret_cast<const void*>(&DLLPublishToPython), &info) || !info.dli_fname)
+				throw std::runtime_error("cannot locate the game core");
+			return info.dli_fname;
+		}
+
+		bool sameFile(const std::filesystem::path& a, const std::filesystem::path& b)
+		{
+			std::error_code ec;
+			return std::filesystem::equivalent(a, b, ec);
+		}
+	}
+
+	std::filesystem::path modGameCoreFile(const std::filesystem::path& modAssets) { return modAssets / OC4_GAME_CORE_FILE; }
+
+	void useModGameCore(const std::filesystem::path& modAssets)
+	{
+		namespace fs = std::filesystem;
+		const fs::path own = modGameCoreFile(modAssets);
+		std::error_code ec;
+		if (!fs::is_regular_file(own, ec) || sameFile(own, runningGameCore()))
+			return;
+#ifdef __linux__
+		// (once: a second start that still has another core says so below rather than looping)
+		if (std::getenv("OC4_MOD_GAME_CORE"))
+			return;
+		std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+		const std::string all((std::istreambuf_iterator<char>(cmdline)), std::istreambuf_iterator<char>());
+		std::vector<std::string> args;
+		for (size_t at = 0; at < all.size();)
+		{
+			const size_t end = all.find('\0', at);
+			args.push_back(all.substr(at, end - at));
+			at = end == std::string::npos ? all.size() : end + 1;
+		}
+		std::vector<char*> argv;
+		for (std::string& a : args)
+			argv.push_back(a.data());
+		argv.push_back(nullptr);
+		const std::string folder = fs::absolute(modAssets, ec).string();
+		const char* before = std::getenv("LD_LIBRARY_PATH");
+		const std::string path = before && *before ? folder + ":" + before : folder;
+		setenv("LD_LIBRARY_PATH", path.c_str(), 1);
+		setenv("OC4_MOD_GAME_CORE", own.string().c_str(), 1);
+		std::fflush(stdout);
+		std::printf("\nthe mod's own game core: starting again with %s\n", own.string().c_str());
+		std::fflush(stdout);
+		execv("/proc/self/exe", argv.data());
+		std::fprintf(stderr, "[oc4core] cannot start again with the mod's game core (%s)\n", std::strerror(errno));
+#endif
+	}
+
 	std::filesystem::path loadGameCore(const std::optional<std::filesystem::path>& modAssets)
 	{
-		if (modAssets)
-			std::fprintf(stderr, "[oc4core] a mod's own game core is not loaded on this platform yet: running the vanilla one\n");
-		Dl_info info{};
-		if (!dladdr(reinterpret_cast<const void*>(&DLLPublishToPython), &info) || !info.dli_fname)
-			throw std::runtime_error("cannot locate the game core");
-		return info.dli_fname;
+		const std::filesystem::path running = runningGameCore();
+		std::error_code ec;
+		if (modAssets && std::filesystem::exists(*modAssets / "CvGameCoreDLL.dll", ec) && !sameFile(running, modGameCoreFile(*modAssets)))
+			std::fprintf(stderr, "[oc4core] the mod has no game core of its own for this platform (%s): running the vanilla one\n",
+				OC4_GAME_CORE_FILE);
+		return running;
 	}
 
 	void setGameCoreModulePaths(const std::filesystem::path&, const std::filesystem::path&) {}
@@ -222,6 +287,10 @@ namespace oc4::host
 			reinterpret_cast<const void*>(&getModuleFileNameW) };
 		patchImports(gameCore(), names, replacements);
 	}
+
+	std::filesystem::path modGameCoreFile(const std::filesystem::path& modAssets) { return modAssets / OC4_GAME_CORE_DLL; }
+
+	void useModGameCore(const std::filesystem::path&) {}
 }
 
 extern "C" const PfnDliHook __pfnDliNotifyHook2 = oc4::host::delayLoadHook;

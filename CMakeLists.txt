@@ -313,7 +313,8 @@ if(WIN32)
 endif()
 # Includes the SDK headers, so it shares the game core's dialect (no UNICODE, lenient conformance).
 target_compile_definitions(oc4core PRIVATE OC4_GAMECORE_IMPORT _USRDLL _CRT_SECURE_NO_WARNINGS "OC4_DEFAULT_PYTHON_HOME=\"${OC4_PYTHON27_DIR}\""
-	"OC4_GAME_CORE_DLL=\"${OC4_GAME_CORE_NAME}.dll\"")
+	"OC4_GAME_CORE_DLL=\"${OC4_GAME_CORE_NAME}.dll\""
+	"OC4_GAME_CORE_FILE=\"${CMAKE_SHARED_LIBRARY_PREFIX}${OC4_GAME_CORE_NAME}${CMAKE_SHARED_LIBRARY_SUFFIX}\"")
 if(WIN32)
 	target_link_options(oc4core PRIVATE "/DELAYLOAD:${OC4_GAME_CORE_NAME}.dll")
 	target_link_libraries(oc4core PRIVATE delayimp)
