@@ -457,11 +457,11 @@ static const float kWaterRipple = 1.5;
 static const float kWaterFacets = 0.6;
 static const float3 kWaterSky = float3(0.62, 0.74, 0.86);
 static const float kWaterGlint = 0.35;
-// The froth: the ground's levels at a land plot's centre (above the water's) and at a water
-// plot's (under it), of a plot; how many times the wisps' texture repeats in a plot across the
-// way it comes in and along the shore, and how fast it comes in (repeats a second).
-static const float kFoamLand = 0.012;
-static const float kFoamWater = 0.05;
+// The froth: how far up the sand it reaches at most and over how far it fades out on the water,
+// of a plot; how many times the wisps' texture repeats in a plot across the way it comes in and
+// along the shore, and how fast it comes in (repeats a second).
+static const float kFrothReach = 0.022;
+static const float kFrothFade = 0.04;
 static const float kFrothAcross = 10.0;
 static const float kFrothAlong = 5.0;
 static const float kFrothSpeed = 0.2;
@@ -481,7 +481,7 @@ struct WaterIn
 	float bed : TEXCOORD2;    // how far a river's bed is carved below those levels there, world units
 	float open : TEXCOORD3;   // plots to the nearest land (up to kOpenWater)
 	float surf : TEXCOORD4;   // 1 by the sea, 0 by a lake (its shore has little froth)
-	float2 ashore : TEXCOORD5; // the way to the land (a unit vector; none where the ground is level)
+	float2 ashore : TEXCOORD5; // the ground's slope: the way up to the land, as steep as the ground is there (its level a world unit)
 };
 
 struct WaterOut
@@ -604,33 +604,32 @@ float waterWisps(float2 p)
 	return min(waterWispsTex.Sample(waterSampler, uv).r * waterWispsTex.Sample(waterSampler, uv * 0.61 + float2(-0.4 * t, 0.23)).r * 6, 1.5);
 }
 
-// How far out a point is, in plots, by how deep the ground is under it in world units (about: the
-// ground's levels blend smoothly between a land plot's and a water plot's, kFoamLand above the
-// water's level to kFoamWater under it; 0 halfway between their centres).
-float waterOut(float depth)
-{
-	const float level = saturate((depth / waterPlotSize + kFoamLand) / (kFoamLand + kFoamWater));
-	return -sin(asin(1 - 2 * level) / 3);
-}
-
-// Froth on the beach, 0 to 1: a soft white fringe where a wave's wash ends, a little up the
-// sand from the water's edge (where the ground is `edge` deep), sharp on the sand's side and
-// trailing off to sea, grained by the wisps of the rivers' rapids as they come in and by a fine
-// noise; behind it, over the water, the wisps alone, thinning out. The wash ends here or there
-// along the shore, and comes and goes. Little by a lake, none in a river's mouth.
+// Froth on the beach, 0 to 1: a soft white fringe right on the line where the sand meets the
+// water (where the ground is `edge` deep), never apart from it. It reaches a little up the sand,
+// more or less as the wash comes and goes, and trails off to sea; it is grained by the wisps of
+// the rivers' rapids as they come in and by a fine noise, and behind it, over the water, the
+// wisps alone thin out. Little by a lake, none in a river's mouth.
 float waterFroth(WaterOut i, float edge)
 {
+	// How far from that line, in plots (the sand's side below 0): the depth left to it over the
+	// ground's slope there, so that it is a true distance whatever the shore's shape.
+	const float slope = length(i.ashore);
+	if (slope < 0.004)
+		return 0; // (level ground: far from any shore)
+	const float d = (i.depth - edge) / (slope * waterPlotSize);
+	const float2 ashore = i.ashore / slope;
 	const float along = waterNoise(i.plot + float2(0.013, 0.008) * waterTime, 3);
-	const float front = waterOut(edge) - 0.04 + 0.045 * along + 0.015 * sin(waterTime * 0.9 + along * 12.566);
-	const float d = waterOut(i.depth) - front;
-	const float wash = exp(-pow(d / (d < 0 ? 0.016 : 0.05), 2));
+	const float wash = 0.5 + 0.5 * sin(waterTime * 0.9 + along * 12.566);
+	const float reach = kFrothReach * (0.3 + 0.7 * wash);
+	// (whole from the wash's end on the sand to the line, then fading out over the water)
+	const float body = smoothstep(-reach - 0.004, -reach + 0.003, d) * (d < 0 ? 1 : exp(-d / kFrothFade));
 	const float tail = d > 0 ? exp(-d / 0.08) * saturate(1 - d / 0.22) : 0;
 	// (the pattern going the way of the shore: along x, along y, as much of each as the shore faces it)
-	const float2 way = i.ashore * i.ashore;
-	const float lace = way.x * waterWisps(float2(i.plot.x * (i.ashore.x < 0 ? -1 : 1), i.plot.y))
-		+ way.y * waterWisps(float2(i.plot.y * (i.ashore.y < 0 ? -1 : 1), i.plot.x));
+	const float2 way = ashore * ashore;
+	const float lace = way.x * waterWisps(float2(i.plot.x * (ashore.x < 0 ? -1 : 1), i.plot.y))
+		+ way.y * waterWisps(float2(i.plot.y * (ashore.y < 0 ? -1 : 1), i.plot.x));
 	const float grain = 0.5 * waterNoise(i.plot + float2(0.02, 0.011) * waterTime, 60) + 0.5 * waterNoise(i.plot - float2(0.013, 0.02) * waterTime, 140);
-	const float foam = wash * 0.7 * (0.6 + 0.48 * lace + 0.64 * grain) + tail * 0.7 * saturate(lace * 1.3 - 0.15);
+	const float foam = body * (0.75 + 0.25 * along) * (0.55 + 0.4 * lace + 0.5 * grain) + tail * 0.6 * saturate(lace * 1.3 - 0.15);
 	return saturate(foam * waterFoam * lerp(0.3, 1, i.surf)) * (1 - saturate(i.bed / (0.25 * waterShore)));
 }
 
@@ -2051,7 +2050,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore,
 		// how far the nearest land is (up to kOpenWater plots), for its colour, and, for its froth,
 		// whether the water there is the sea's or a lake's (waters of up to kLakePlots plots) and
-		// the way to the land.
+		// the ground's slope.
 		void buildWater()
 		{
 			waterVb.reset();
@@ -2140,13 +2139,10 @@ float4 PSWater(WaterOut i) : SV_Target
 						{
 							const float x = x0 + (x1 - x0) * float(i) / float(nx), y = y0 + (y1 - y0) * float(j) / float(ny);
 							const float level = levelHeight(x, y);
-							// (the way to the land: up the ground's levels)
+							// (the ground's slope there: the way up to the land, and how far the shore is
+							// from a depth)
 							const float e = 0.05f * S();
-							float ax = levelHeight(x + e, y) - levelHeight(x - e, y), ay = levelHeight(x, y + e) - levelHeight(x, y - e);
-							if (const float slope = std::hypot(ax, ay); slope > 1e-5f * S())
-								ax /= slope, ay /= slope;
-							else
-								ax = ay = 0;
+							const float ax = (levelHeight(x + e, y) - levelHeight(x - e, y)) / (2 * e), ay = (levelHeight(x, y + e) - levelHeight(x, y - e)) / (2 * e);
 							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y), surf(x, y),
 								{ ax, ay } });
 						}
