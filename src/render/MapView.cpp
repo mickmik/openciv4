@@ -164,10 +164,9 @@ float valueNoise(float2 p, float scale)
 	return lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
 }
 
-// The ground's light, as measured in the original: the sun from the south-east (slopes facing the
-// camera lit, the far side of a ridge dark), flat land a little lighter and bluer than its tiles,
-// and how much a slope's light changes with its angle to the sun.
-static const float3 kGroundSun = float3(-0.39, 0.59, -0.70);
+// The ground's light, as measured in the original: the sun (kGroundSun) from the south-east (slopes
+// facing the camera lit, the far side of a ridge dark), flat land a little lighter and bluer than
+// its tiles, and how much a slope's light changes with its angle to the sun.
 static const float3 kGroundLight = float3(0.012, 0.024, 0.07);
 static const float kSlopeLight = 0.6;
 
@@ -346,6 +345,8 @@ float4 PSTerrain(PSIn i) : SV_Target
 	// or darker by how much more or less they face the sun than flat land does.
 	float ndl = saturate(dot(n, -kGroundSun));
 	color = saturate(color + kGroundLight + (ndl - saturate(-kGroundSun.z)) * kSlopeLight);
+	// (in the shadow of what stands on it: darker)
+	color *= 1 - (1 - sunAt(i.drawn)) * shadowInfo.w;
 
 	float2 pw = fwidth(p);
 	if (showFog)
@@ -1120,7 +1121,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			SDL_GPUDevice* dev = renderer.device();
 			const std::string source = std::string(kFrameConstantsHlsl) + kTerrainHlsl;
 			terrainVS = renderer.compile(source, "terrain.hlsl", "VSTerrain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 2);
+			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 8, 0, 2);
 			SDL_GPUGraphicsPipelineCreateInfo ci{};
 			// (drawn in the frame's 3D: with its samples)
 			pipelineSamples = renderer.samples();
@@ -3690,7 +3691,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		}
 
 		// The ground's mesh, in every copy of the map in view (wrapping), with a pipeline whose
-		// fragment shader takes the terrain's seven textures.
+		// fragment shader takes the terrain's seven textures (and the shadow map, the ground's own).
 		void drawGround(const Frustum& frustum, SDL_GPUGraphicsPipeline* pipeline, TerrainConstants& tc)
 		{
 			std::vector<float> copies{ 0 };
@@ -3700,13 +3701,14 @@ float4 PSWater(WaterOut i) : SV_Target
 				const Vec3 c{ worldW() / 2 + dx, worldH() / 2, 0 };
 				return frustum.sphere(c, length(Vec3{ worldW(), worldH(), 0 }) / 2 + map.peakScale * S());
 			};
-			renderer.reserveSamplers(7);
+			const uint32_t count = pipeline == terrainPipeline ? 8 : 7;
+			renderer.reserveSamplers(count);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(pipeline);
-			const SDL_GPUTextureSamplerBinding textures[7] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
+			const SDL_GPUTextureSamplerBinding textures[8] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
 				{ decalTex->texture, detailWrap }, { detailTex->texture, detailWrap }, { cellTex->texture, sampler }, { borderTex->texture, sampler },
-				{ borderArtTex->texture, sampler } };
-			SDL_BindGPUFragmentSamplers(pass, 0, textures, 7);
+				{ borderArtTex->texture, sampler }, { renderer.shadowImage()->texture, sampler } };
+			SDL_BindGPUFragmentSamplers(pass, 0, textures, count);
 			const SDL_GPUBufferBinding vbb{ vb->buffer, 0 }, ibb{ ib->buffer, 0 };
 			SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
 			SDL_BindGPUIndexBuffer(pass, &ibb, SDL_GPU_INDEXELEMENTSIZE_32BIT);

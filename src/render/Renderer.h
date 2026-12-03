@@ -131,7 +131,42 @@ cbuffer Frame : register(b0, UNIFORMS)
 	float3 unitLightDir;     float pad4; // the units' own light (flags bit 14): Art/Terrain/Lights/UnitLight.nif
 	float3 unitLightColor;   float pad5;
 	float3 unitAmbientLight; float pad6;
+	float4x4 shadowProj; // the sun's view of the frame's casters: world to its clip space
+	float4 shadowInfo;   // x 1: shadows, y the shadow map's size in texels, z its depth bias, w how dark a shadow is
 };
+
+// The shadow map (pixel shaders: slot 7 of the models' and the ground's), read with Load.
+Texture2D<float> shadowMap : register(t7, space2);
+
+// How much of the sun reaches a point as drawn: 1 in full light, 0 in shadow, soft over a few
+// texels (3 x 3 texels, weighted bilinearly), fading out at the shadow map's edge.
+float sunAt(float3 p)
+{
+	if (shadowInfo.x <= 0)
+		return 1;
+	const float4 s = mul(float4(p, 1), shadowProj);
+	const float2 uv = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+	const float2 edge = min(uv, 1 - uv);
+	if (edge.x <= 0 || edge.y <= 0 || s.z >= 1)
+		return 1;
+	const float size = shadowInfo.y;
+	const float2 t = uv * size - 0.5;
+	const int2 b = int2(floor(t));
+	const float2 f = t - float2(b);
+	const float depth = s.z - shadowInfo.z;
+	float lit = 0;
+	[unroll] for (int y = -1; y <= 2; ++y)
+		[unroll] for (int x = -1; x <= 2; ++x)
+		{
+			const int2 q = clamp(b + int2(x, y), 0, int(size) - 1);
+			const float w = (x == -1 ? 1 - f.x : x == 2 ? f.x : 1) * (y == -1 ? 1 - f.y : y == 2 ? f.y : 1);
+			lit += w * (depth <= shadowMap.Load(int3(q, 0)) ? 1 : 0);
+		}
+	return lerp(1, lit / 9, saturate(min(edge.x, edge.y) * 20));
+}
+
+// The ground's sun (the terrain's light, and where the shadows fall): from the south-east.
+static const float3 kGroundSun = float3(-0.39, 0.59, -0.70);
 
 // The globe view: the map wrapped round a sphere centred under the point looked at, its width
 // once round (heights above the sphere's surface).
@@ -218,6 +253,13 @@ float distanceFog(float3 p)
 		void setSamples(uint32_t samples);
 		uint32_t samples() const { return m_samples; }
 		uint32_t maxSamples() const { return m_maxSamples; } // (the most the GPU takes, up to 8)
+		// Shadows: what stands on the map (not laid on it, not blended) casts a shadow from the
+		// ground's sun on the ground and on itself, from a map of this many texels a side (0:
+		// none). Each frame draws the shadows of the previous frame's models: a frame late for
+		// what moves, which nobody sees. Between frames.
+		void setShadowSize(uint32_t texels);
+		// The shadow map for other passes' pixel shaders (slot 7), a stand-in when there is none.
+		const GpuImage* shadowImage() const { return m_shadowOn ? m_shadow.get() : m_white.get(); }
 
 		// decalOverride replaces the model's decal maps (runtime civilization flags); its owner
 		// must keep the image alive while the uploaded model is used.
@@ -328,10 +370,11 @@ float distanceFog(float3 p)
 			uint32_t width = 0, height = 0;
 			SDL_GPUTexture* resolve = nullptr; // (multisampled: the picture its samples end in)
 			uint32_t samples = 1;
+			bool depthOnly = false; // (the shadow map: no colour)
 		};
 		struct PipelineKey
 		{
-			int kind = 0; // 0 a model's, 1 the overlay's
+			int kind = 0; // 0 a model's, 1 the overlay's, 2 a model's into the shadow map
 			bool blend = false;
 			int src = 0, dst = 0;
 			bool zTest = true, zWrite = true;
@@ -342,6 +385,7 @@ float distanceFog(float3 p)
 		};
 
 		void createTargets();
+		void drawShadows(); // (beginFrame: the casters recorded last frame into the shadow map)
 		// The frame's own target: multisampled until its 3D is resolved, then the picture.
 		Target mainTarget() const;
 		void createPipelines();
@@ -367,6 +411,12 @@ float distanceFog(float3 p)
 		std::shared_ptr<GpuImage> m_msColor, m_msDepth; // (anti-aliased: the frame's 3D)
 		uint32_t m_samples = 1, m_maxSamples = 1;
 		bool m_resolved = false; // (the frame's 3D is in m_color: what follows is drawn there)
+		std::shared_ptr<GpuImage> m_shadow;
+		uint32_t m_shadowSize = 0;
+		SDL_GPUTextureFormat m_shadowFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+		bool m_shadowOn = false;   // (this frame's receivers read the shadow map)
+		bool m_shadowPass = false; // (drawing into it)
+		float m_shadowProj[16]{};  // (row-major, as m_viewProj)
 
 		SDL_GPUCommandBuffer* m_cmd = nullptr;
 		uint32_t m_samplersUsed = 0; // (in m_cmd)
@@ -394,7 +444,7 @@ float distanceFog(float3 p)
 		std::map<std::string, std::shared_ptr<GpuImage>> m_textures; // by asset key
 
 		Camera m_camera;
-		float m_frame[56]{}; // the frame constants pushed with each pass
+		float m_frame[76]{}; // the frame constants pushed with each pass
 		float m_viewProj[16]{};
 		float m_globe[4]{};
 		bool m_inView = false;        // between beginView and endView
@@ -427,5 +477,16 @@ float distanceFog(float3 p)
 		std::shared_ptr<GpuBuffer> m_particleVb, m_overlayVb;
 		std::vector<std::vector<Affine>> m_deferredWorlds;
 		std::vector<scene::Material> m_deferredMaterials;
+
+		// What casts a shadow, recorded as the frame draws it, drawn into the shadow map at the
+		// next frame's start. (The mesh copied, its buffers kept: a model may be gone by then.)
+		struct Caster
+		{
+			GpuModel::Mesh mesh;
+			size_t world; // into m_casterWorlds
+			scene::Material material;
+		};
+		std::vector<Caster> m_casters;
+		std::vector<std::vector<Affine>> m_casterWorlds;
 	};
 }

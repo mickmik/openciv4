@@ -719,6 +719,7 @@ namespace
 		window.setEdgeScroll(utility.edgeScroll());
 		window.setUiScale(utility.uiScale());
 		window.setAntiAliasing(utility.antiAliasing());
+		window.setRenderQuality(utility.renderQuality());
 		if (!opt.ownInterface && !screens.start(int(window.width()), int(window.height())))
 			std::printf("  the game's interface did not start: the host's own\n");
 		int preparedTurn = -1;
@@ -1980,6 +1981,7 @@ namespace
 		window.setAutoEndTurn(utility.autoEndTurn());
 		window.setUiScale(utility.uiScale());
 		window.setAntiAliasing(utility.antiAliasing());
+		window.setRenderQuality(utility.renderQuality());
 		if (!screens.startMenu(int(window.width()), int(window.height()), title, mapScripts, saveFolders, mods, message, opt.menuPage))
 			throw std::runtime_error("the main menu did not start");
 		// Its music (the mod's, if it has its own), unless sound is off.
