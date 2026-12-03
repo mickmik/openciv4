@@ -32,6 +32,7 @@
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <bit>
 #include <set>
 #include <tuple>
 #include <array>
@@ -2913,6 +2914,8 @@ namespace oc4::render
 	void MapWindow::setUi(std::vector<UiItem> items) { m->ui.set(std::move(items)); }
 	uint32_t MapWindow::width() const { return uint32_t(uiUnits(m->renderer->width(), m->overlay->scale())); }
 	uint32_t MapWindow::height() const { return uint32_t(uiUnits(m->renderer->height(), m->overlay->scale())); }
+	void MapWindow::setAntiAliasing(int level) { m->renderer->setSamples(level > 0 ? 1u << std::min(level, 3) : 1u); }
+	int MapWindow::maxAntiAliasing() const { return std::countr_zero(m->renderer->maxSamples()); }
 	void MapWindow::setUiScale(int percent)
 	{
 		if (percent == m->uiPercent)

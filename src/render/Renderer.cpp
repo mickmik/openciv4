@@ -11,6 +11,7 @@
 #include <SDL3/SDL_init.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -539,6 +540,10 @@ float4 PSOverlay(Out p) : SV_Target
 			fail("SDL_ClaimWindowForGPUDevice");
 		if (!SDL_GPUTextureSupportsFormat(m_device, m_depthFormat, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET))
 			m_depthFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+		for (const uint32_t n : { 8u, 4u, 2u })
+			if (m_maxSamples == 1 && SDL_GPUTextureSupportsSampleCount(m_device, colorFormat(), SDL_GPUSampleCount(std::countr_zero(n))) &&
+				SDL_GPUTextureSupportsSampleCount(m_device, m_depthFormat, SDL_GPUSampleCount(std::countr_zero(n))))
+				m_maxSamples = n;
 		createTargets();
 		createPipelines();
 	}
@@ -563,6 +568,8 @@ float4 PSOverlay(Out p) : SV_Target
 		m_noPlots.reset();
 		m_color.reset();
 		m_depth.reset();
+		m_msColor.reset();
+		m_msDepth.reset();
 		m_particleVb.reset();
 		m_overlayVb.reset();
 		if (m_window)
@@ -592,7 +599,32 @@ float4 PSOverlay(Out p) : SV_Target
 		if (!depth)
 			fail("SDL_CreateGPUTexture(depth)");
 		m_depth = std::make_shared<GpuImage>(m_device, depth);
-		m_target = { m_color->texture, m_depth->texture, m_width, m_height };
+		m_msColor.reset();
+		m_msDepth.reset();
+		if (m_samples > 1)
+		{
+			ci.sample_count = SDL_GPUSampleCount(std::countr_zero(m_samples));
+			ci.format = colorFormat();
+			ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+			SDL_GPUTexture* msColor = SDL_CreateGPUTexture(m_device, &ci);
+			if (!msColor)
+				fail("SDL_CreateGPUTexture(multisampled color)");
+			m_msColor = std::make_shared<GpuImage>(m_device, msColor);
+			ci.format = m_depthFormat;
+			ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+			SDL_GPUTexture* msDepth = SDL_CreateGPUTexture(m_device, &ci);
+			if (!msDepth)
+				fail("SDL_CreateGPUTexture(multisampled depth)");
+			m_msDepth = std::make_shared<GpuImage>(m_device, msDepth);
+		}
+		m_target = mainTarget();
+	}
+
+	Renderer::Target Renderer::mainTarget() const
+	{
+		if (m_msColor && !m_resolved)
+			return { m_msColor->texture, m_msDepth->texture, m_width, m_height, m_color->texture, m_samples };
+		return { m_color->texture, m_depth->texture, m_width, m_height };
 	}
 
 	void Renderer::resize(uint32_t width, uint32_t height)
@@ -600,12 +632,24 @@ float4 PSOverlay(Out p) : SV_Target
 		if (width == 0 || height == 0 || (width == m_width && height == m_height))
 			return;
 		endPass();
-		const bool main = m_target.color == m_color->texture;
+		const bool main = !m_inView;
 		m_width = width;
 		m_height = height;
 		createTargets();
 		if (!main)
 			m_target = {};
+	}
+
+	void Renderer::setSamples(uint32_t samples)
+	{
+		uint32_t n = 1;
+		while (n * 2 <= std::min(samples, m_maxSamples))
+			n *= 2;
+		if (n == m_samples)
+			return;
+		endPass();
+		m_samples = n;
+		createTargets();
 	}
 
 	SDL_GPUShader* Renderer::compile(std::string_view source, const char* name, const char* entry, SDL_GPUShaderStage stage, uint32_t samplers,
@@ -698,7 +742,7 @@ float4 PSOverlay(Out p) : SV_Target
 			if (!(m_trilinearSamplers[clamp] = SDL_CreateGPUSampler(m_device, &sd)))
 				fail("SDL_CreateGPUSampler");
 			sd.enable_anisotropy = true;
-			sd.max_anisotropy = 8;
+			sd.max_anisotropy = 16;
 			if (!(m_samplers[clamp] = SDL_CreateGPUSampler(m_device, &sd)))
 				fail("SDL_CreateGPUSampler");
 		}
@@ -771,6 +815,8 @@ float4 PSOverlay(Out p) : SV_Target
 		ci.target_info.num_color_targets = 1;
 		ci.target_info.depth_stencil_format = m_depthFormat;
 		ci.target_info.has_depth_stencil_target = true;
+		ci.multisample_state.sample_count = SDL_GPUSampleCount(std::countr_zero(key.samples));
+		ci.multisample_state.enable_alpha_to_coverage = key.coverage;
 		SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_device, &ci);
 		if (!p)
 			fail("SDL_CreateGPUGraphicsPipeline");
@@ -789,6 +835,9 @@ float4 PSOverlay(Out p) : SV_Target
 		key.zTest = m.zTest;
 		key.zWrite = !particles && m.zWrite && (!blended(m) || m.alphaTest || m.blendWritesDepth);
 		key.cull = particles ? int(scene::Cull::None) : int(m.cull);
+		key.samples = m_target.color ? m_target.samples : mainTarget().samples;
+		// (an alpha test's cut, the leaves' and the figures' edges, smoothed as the triangles' are)
+		key.coverage = key.samples > 1 && m.alphaTest && !key.blend;
 		return pipeline(key);
 	}
 
@@ -836,12 +885,18 @@ float4 PSOverlay(Out p) : SV_Target
 		if (m_pass)
 			return m_pass;
 		if (!m_target.color)
-			m_target = { m_color->texture, m_depth->texture, m_width, m_height };
+			m_target = mainTarget();
 		SDL_GPUColorTargetInfo color{};
 		color.texture = m_target.color;
 		color.load_op = m_clearColor ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
 		color.clear_color = { m_clear[0], m_clear[1], m_clear[2], m_clear[3] };
 		color.store_op = SDL_GPU_STOREOP_STORE;
+		if (m_target.resolve)
+		{
+			// (resolved at each pass's end, and kept: the frame's 3D may go on in another pass)
+			color.resolve_texture = m_target.resolve;
+			color.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+		}
 		SDL_GPUDepthStencilTargetInfo depth{};
 		depth.texture = m_target.depth;
 		depth.load_op = depth.stencil_load_op = m_clearDepth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
@@ -1204,7 +1259,8 @@ float4 PSOverlay(Out p) : SV_Target
 		m_deferred.clear();
 		m_deferredWorlds.clear();
 		m_deferredMaterials.clear();
-		m_target = { m_color->texture, m_depth->texture, m_width, m_height };
+		m_resolved = false;
+		m_target = mainTarget();
 		m_clearColor = m_clearDepth = true;
 		m_clear[0] = clearColor.x, m_clear[1] = clearColor.y, m_clear[2] = clearColor.z, m_clear[3] = 1;
 		uploadFrameConstants();
@@ -1379,6 +1435,14 @@ float4 PSOverlay(Out p) : SV_Target
 			first += uint32_t(p.vertices.size());
 		}
 		m_particleDraws.clear();
+		if (!m_inView && !m_resolved)
+		{
+			// The frame's 3D done: resolved into the picture, which what follows draws on (the
+			// overlay, the views' return). A target never begun is cleared there instead.
+			endPass();
+			m_resolved = true;
+			m_target = mainTarget();
+		}
 	}
 
 	void Renderer::beginView(OffscreenTarget& t, uint32_t width, uint32_t height, std::span<const float, 16> viewProj, Vec3 eye, const ViewLight& light,
@@ -1454,7 +1518,7 @@ float4 PSOverlay(Out p) : SV_Target
 		endPass();
 		m_inView = false;
 		m_fixedLit = false;
-		m_target = { m_color->texture, m_depth->texture, m_width, m_height };
+		m_target = mainTarget();
 		uploadFrameConstants();
 	}
 
@@ -1466,9 +1530,15 @@ float4 PSOverlay(Out p) : SV_Target
 		if (!m_overlayVb || m_overlayVb->size < bytes)
 			m_overlayVb = createBuffer(SDL_GPU_BUFFERUSAGE_VERTEX, nullptr, std::max(bytes * 2, 256u * 1024));
 		upload(m_overlayVb->buffer, 0, vertices.data(), bytes);
+		if (!m_resolved && !m_inView)
+		{
+			m_resolved = true; // (an overlay without the frame's 3D: on the picture all the same)
+			m_target = mainTarget();
+		}
 		pass();
 		PipelineKey key;
 		key.kind = 1;
+		key.samples = m_target.samples;
 		key.blend = true;
 		key.src = SDL_GPU_BLENDFACTOR_ONE;
 		key.dst = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;

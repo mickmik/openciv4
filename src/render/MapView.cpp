@@ -711,7 +711,10 @@ float4 PSWater(WaterOut i) : SV_Target
 	struct MapView::Impl
 	{
 		Impl(Renderer& r, const AssetResolver& a) : renderer(r), assets(a), flagArt(a) { createPipeline(); }
-		~Impl()
+		~Impl() { releasePipeline(); }
+
+		// (made again for the frame's samples when the anti-aliasing changes)
+		void releasePipeline()
 		{
 			SDL_ReleaseGPUGraphicsPipeline(renderer.device(), terrainPipeline);
 			SDL_ReleaseGPUShader(renderer.device(), terrainVS);
@@ -725,6 +728,14 @@ float4 PSWater(WaterOut i) : SV_Target
 			SDL_ReleaseGPUGraphicsPipeline(renderer.device(), borderPipeline);
 			SDL_ReleaseGPUShader(renderer.device(), borderVS);
 			SDL_ReleaseGPUShader(renderer.device(), borderPS);
+		}
+		uint32_t pipelineSamples = 1;
+		void matchSamples()
+		{
+			if (pipelineSamples == renderer.samples())
+				return;
+			releasePipeline();
+			createPipeline();
 		}
 
 		struct Instance
@@ -1111,6 +1122,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			terrainVS = renderer.compile(source, "terrain.hlsl", "VSTerrain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
 			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 2);
 			SDL_GPUGraphicsPipelineCreateInfo ci{};
+			// (drawn in the frame's 3D: with its samples)
+			pipelineSamples = renderer.samples();
+			ci.multisample_state.sample_count = SDL_GPUSampleCount(std::countr_zero(pipelineSamples));
 			ci.vertex_shader = terrainVS;
 			ci.fragment_shader = terrainPS;
 			const SDL_GPUVertexBufferDescription vbd{ 0, sizeof(TerrainVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
@@ -1138,7 +1152,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			sd.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
 			sd.address_mode_u = sd.address_mode_v = sd.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
 			sd.enable_anisotropy = true;
-			sd.max_anisotropy = 8;
+			sd.max_anisotropy = 16;
 			sd.max_lod = 1000;
 			sampler = SDL_CreateGPUSampler(dev, &sd);
 			sd.address_mode_u = sd.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
@@ -4880,6 +4894,7 @@ float4 PSWater(WaterOut i) : SV_Target
 	{
 		if (!m->hasMap)
 			return;
+		m->matchSamples();
 		m->frozen = options.frozen;
 		m->showEffects = options.effects;
 		if (m->fog != options.fog)

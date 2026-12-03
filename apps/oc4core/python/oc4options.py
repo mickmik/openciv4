@@ -45,7 +45,7 @@ _profile = {
 	'graphic': {},
 	'player': {},
 	'clock': False, 'hours24': False,
-	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 0, 'uiScale': 0,
+	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 2, 'uiScale': 0,
 	'speakers': '', 'musicPath': '', 'voice': False,
 	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True,
 	'language': -1, # the game's (the options' pull down), -1 the computer's
@@ -150,6 +150,7 @@ def _applyGraphics():
 		for i, on in _profile['graphic'].items():
 			oc4host.set_graphic_option(int(i), bool(on))
 		oc4host.set_ui_scale(_profile['uiScale'])
+		oc4host.set_antialiasing(_profile['antiAliasing'])
 		oc4host.set_wasd_pan(_profile['wasdPan'])
 		oc4host.set_auto_end_turn(_profile['autoEndTurn'])
 		oc4host.set_edge_scroll(_profile['edgeScroll'])
@@ -346,9 +347,22 @@ class _UserProfile(object):
 	def setMovieQualityLevel(self, i): _profile['movieQuality'] = int(i)
 	def getMainMenu(self): return _profile['mainMenu']
 	def setMainMenu(self, i): _profile['mainMenu'] = int(i)
-	def getAntiAliasing(self): return _profile['antiAliasing']
-	def setAntiAliasing(self, i): _profile['antiAliasing'] = int(i)
-	def getAntiAliasingMaxMultiSamples(self): return 0
+	# (the options' choices: 0 none, then 2, 4 and 8 samples a pixel, as many as the GPU takes;
+	# taken at once)
+	def getAntiAliasing(self): return max(0, min(_profile['antiAliasing'], self.getAntiAliasingMaxMultiSamples()))
+	def setAntiAliasing(self, i):
+		if int(i) != _profile['antiAliasing']:
+			_profile['antiAliasing'] = int(i)
+			_save()
+			try:
+				oc4host.set_antialiasing(int(i))
+			except Exception:
+				pass
+	def getAntiAliasingMaxMultiSamples(self):
+		try:
+			return oc4host.max_antialiasing()
+		except Exception:
+			return 0
 	# (the map keeps the window's pixels: the resolution's choices are the interface's, which
 	# takes effect at once)
 	def getResolution(self):

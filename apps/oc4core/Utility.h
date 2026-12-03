@@ -246,6 +246,9 @@ namespace oc4::host
 		int uiScale() const { return m_forcedUiScale >= 0 ? m_forcedUiScale : m_uiScale; }
 		void setUiScale(int percent) { m_uiScale = percent; }
 		void forceUiScale(int percent) { m_forcedUiScale = percent; }
+		// Anti-aliasing (the profile's: 0 none, 1 two samples a pixel, 2 four, 3 eight).
+		int antiAliasing() const { return m_antiAliasing; }
+		void setAntiAliasing(int level) { m_antiAliasing = level; }
 		// W A S D pan the map (the profile's, or --wasd-pan's for the session until the player
 		// chooses: the options' check box, or Ctrl+Shift+W to turn it off).
 		bool wasdPan() const { return m_forcedWasdPan || m_wasdPan; }
@@ -438,6 +441,7 @@ namespace oc4::host
 		std::vector<CvMessageData*> m_messages;
 		std::vector<char> m_profileOptions; // empty: XML defaults
 		int m_uiScale = 0, m_forcedUiScale = -1;
+		int m_antiAliasing = 0;
 		bool m_wasdPan = false, m_forcedWasdPan = false;
 		bool m_autoEndTurn = false, m_forcedAutoEndTurn = false;
 		render::EdgeScrollOption m_edgeScroll;

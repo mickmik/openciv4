@@ -212,6 +212,12 @@ float distanceFog(float3 p)
 		void resize(uint32_t width, uint32_t height);
 		uint32_t width() const { return m_width; }
 		uint32_t height() const { return m_height; }
+		// Anti-aliasing: the frame's 3D drawn with this many samples a pixel (1: none), as many
+		// as the GPU takes up to it, then resolved to one before the overlay, which keeps its own
+		// sharp pixels. Between frames.
+		void setSamples(uint32_t samples);
+		uint32_t samples() const { return m_samples; }
+		uint32_t maxSamples() const { return m_maxSamples; } // (the most the GPU takes, up to 8)
 
 		// decalOverride replaces the model's decal maps (runtime civilization flags); its owner
 		// must keep the image alive while the uploaded model is used.
@@ -320,6 +326,8 @@ float distanceFog(float3 p)
 			SDL_GPUTexture* color = nullptr;
 			SDL_GPUTexture* depth = nullptr;
 			uint32_t width = 0, height = 0;
+			SDL_GPUTexture* resolve = nullptr; // (multisampled: the picture its samples end in)
+			uint32_t samples = 1;
 		};
 		struct PipelineKey
 		{
@@ -328,10 +336,14 @@ float distanceFog(float3 p)
 			int src = 0, dst = 0;
 			bool zTest = true, zWrite = true;
 			int cull = 0;
+			uint32_t samples = 1;
+			bool coverage = false; // (alpha to coverage: an alpha test's edge smoothed by the samples)
 			auto operator<=>(const PipelineKey&) const = default;
 		};
 
 		void createTargets();
+		// The frame's own target: multisampled until its 3D is resolved, then the picture.
+		Target mainTarget() const;
 		void createPipelines();
 		SDL_GPUGraphicsPipeline* pipeline(const PipelineKey& key);
 		SDL_GPUGraphicsPipeline* modelPipeline(const scene::Material& m, bool particles = false);
@@ -352,6 +364,9 @@ float distanceFog(float3 p)
 		uint32_t m_width = 0, m_height = 0;
 		SDL_GPUTextureFormat m_depthFormat = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
 		std::shared_ptr<GpuImage> m_color, m_depth;
+		std::shared_ptr<GpuImage> m_msColor, m_msDepth; // (anti-aliased: the frame's 3D)
+		uint32_t m_samples = 1, m_maxSamples = 1;
+		bool m_resolved = false; // (the frame's 3D is in m_color: what follows is drawn there)
 
 		SDL_GPUCommandBuffer* m_cmd = nullptr;
 		uint32_t m_samplersUsed = 0; // (in m_cmd)
