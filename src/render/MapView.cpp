@@ -457,17 +457,22 @@ static const float kWaterRipple = 1.5;
 static const float kWaterFacets = 0.6;
 static const float3 kWaterSky = float3(0.62, 0.74, 0.86);
 static const float kWaterGlint = 0.35;
-// The froth's strip, by how deep the ground is under the water's level, of a plot: where the sand
-// ends (a wave's wash goes up to there), how far back it goes, and where the froth ends out at
-// sea (the ground is 0.042 deep at the water's edge, 0.05 under a water plot's centre).
-static const float kFoamTop = 0.020;
-static const float kFoamBack = 0.034;
-static const float kFoamOut = 0.049;
+// The froth: the ground's levels at a land plot's centre (above the water's) and at a water
+// plot's (under it), of a plot; how many times the wisps' texture repeats in a plot across the
+// way it comes in and along the shore, and how fast it comes in (repeats a second).
+static const float kFoamLand = 0.012;
+static const float kFoamWater = 0.05;
+static const float kFrothAcross = 10.0;
+static const float kFrothAlong = 5.0;
+static const float kFrothSpeed = 0.2;
 
 Texture2D waterTex : register(t0, space2);   // the water plane's base texture
 Texture2D waterPlots : register(t1, space2); // as the terrain's plots: flags in alpha (4 revealed, 8 visible)
 SamplerState waterSampler : register(s0, space2);
-// (slots 2 to 6 unused, 7 the shadow map: kFrameConstantsHlsl)
+// The froth's grain: the wisps of the rivers' rapids (RiverWisps02.dds by the rivers' models:
+// specks on black), read with the water's sampler.
+Texture2D waterWispsTex : register(t2, space2);
+// (slots 3 to 6 unused, 7 the shadow map: kFrameConstantsHlsl)
 
 struct WaterIn
 {
@@ -476,6 +481,7 @@ struct WaterIn
 	float bed : TEXCOORD2;    // how far a river's bed is carved below those levels there, world units
 	float open : TEXCOORD3;   // plots to the nearest land (up to kOpenWater)
 	float surf : TEXCOORD4;   // 1 by the sea, 0 by a lake (its shore has little froth)
+	float2 ashore : TEXCOORD5; // the way to the land (a unit vector; none where the ground is level)
 };
 
 struct WaterOut
@@ -489,6 +495,7 @@ struct WaterOut
 	float3 drawn : TEXCOORD5; // (the distance fog's)
 	float open : TEXCOORD6;
 	float surf : TEXCOORD7;
+	float2 ashore : TEXCOORD8;
 };
 
 WaterOut VSWater(WaterIn i)
@@ -503,6 +510,7 @@ WaterOut VSWater(WaterIn i)
 	o.bed = i.bed;
 	o.open = i.open;
 	o.surf = i.surf;
+	o.ashore = i.ashore;
 	return o;
 }
 
@@ -582,28 +590,48 @@ void waterLook(WaterOut i, float coast, float foam, inout float3 color, inout fl
 	// in the shadows of what stands on the water
 	color *= lerp(1 - shadowInfo.w, 1, lit);
 
-	// the froth, white in the sun
-	color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
+	// the froth: white, whatever the light's colour (as the water's own sparkles)
+	color = lerp(color, float3(0.97, 0.98, 0.98) * lerp(1 - shadowInfo.w, 1, lit), foam);
 	alpha = lerp(alpha, 1, foam);
 }
 
-// Froth on the beach, 0 to 1: in the strip between the sand and the water's edge (where the
-// ground is kFoamTop to kFoamOut of a plot under the water's level), in patches, each wave's wash
-// running up to the sand and back, dense right behind its front and thinning out to sea; each
-// stretch of shore in its own time. Little by a lake, none in a river's mouth.
-float waterFroth(WaterOut i)
+// The wisps as they come in along +x of p (plots), drawn out across the way they go: two layers
+// of the denser pattern that pass through each other, bright where both are.
+float waterWisps(float2 p)
 {
-	const float deep = i.depth / waterPlotSize;
-	const float stretch = waterNoise(i.plot + float2(0.013, 0.008) * waterTime, 3);
-	const float wash = 0.5 + 0.5 * sin(waterTime * 0.9 + stretch * 12.566);
-	const float front = lerp(kFoamBack, kFoamTop, wash);
-	const float behind = (deep - front) / (kFoamOut - front);
-	const float body = smoothstep(-0.1, 0.03, behind) * pow(saturate(1 - behind), 1.5);
-	const float froth = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 23) * 0.4
-		+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 41) * 0.35
-		+ waterNoise(i.plot + float2(-0.05, 0.03) * waterTime, 67) * 0.25;
-	const float foam = smoothstep(0.58 - 0.3 * body, 0.74 - 0.3 * body, froth) * smoothstep(0.0, 0.25, body);
-	return saturate(foam * 0.9 * waterFoam * lerp(0.3, 1, i.surf)) * (1 - saturate(i.bed / (0.25 * waterShore)));
+	const float t = waterTime * kFrothSpeed;
+	const float2 uv = float2(p.x * kFrothAcross - t, p.y * kFrothAlong);
+	return min(waterWispsTex.Sample(waterSampler, uv).r * waterWispsTex.Sample(waterSampler, uv * 0.61 + float2(-0.4 * t, 0.23)).r * 6, 1.5);
+}
+
+// How far out a point is, in plots, by how deep the ground is under it in world units (about: the
+// ground's levels blend smoothly between a land plot's and a water plot's, kFoamLand above the
+// water's level to kFoamWater under it; 0 halfway between their centres).
+float waterOut(float depth)
+{
+	const float level = saturate((depth / waterPlotSize + kFoamLand) / (kFoamLand + kFoamWater));
+	return -sin(asin(1 - 2 * level) / 3);
+}
+
+// Froth on the beach, 0 to 1: a soft white fringe where a wave's wash ends, a little up the
+// sand from the water's edge (where the ground is `edge` deep), sharp on the sand's side and
+// trailing off to sea, grained by the wisps of the rivers' rapids as they come in and by a fine
+// noise; behind it, over the water, the wisps alone, thinning out. The wash ends here or there
+// along the shore, and comes and goes. Little by a lake, none in a river's mouth.
+float waterFroth(WaterOut i, float edge)
+{
+	const float along = waterNoise(i.plot + float2(0.013, 0.008) * waterTime, 3);
+	const float front = waterOut(edge) - 0.04 + 0.045 * along + 0.015 * sin(waterTime * 0.9 + along * 12.566);
+	const float d = waterOut(i.depth) - front;
+	const float wash = exp(-pow(d / (d < 0 ? 0.016 : 0.05), 2));
+	const float tail = d > 0 ? exp(-d / 0.08) * saturate(1 - d / 0.22) : 0;
+	// (the pattern going the way of the shore: along x, along y, as much of each as the shore faces it)
+	const float2 way = i.ashore * i.ashore;
+	const float lace = way.x * waterWisps(float2(i.plot.x * (i.ashore.x < 0 ? -1 : 1), i.plot.y))
+		+ way.y * waterWisps(float2(i.plot.y * (i.ashore.y < 0 ? -1 : 1), i.plot.x));
+	const float grain = 0.5 * waterNoise(i.plot + float2(0.02, 0.011) * waterTime, 60) + 0.5 * waterNoise(i.plot - float2(0.013, 0.02) * waterTime, 140);
+	const float foam = wash * 0.7 * (0.6 + 0.48 * lace + 0.64 * grain) + tail * 0.7 * saturate(lace * 1.3 - 0.15);
+	return saturate(foam * waterFoam * lerp(0.3, 1, i.surf)) * (1 - saturate(i.bed / (0.25 * waterShore)));
 }
 
 float4 PSWater(WaterOut i) : SV_Target
@@ -617,7 +645,7 @@ float4 PSWater(WaterOut i) : SV_Target
 	// (the froth reaches up the beach, past the water's edge)
 	float foam = 0;
 	if (waterFoam > 0)
-		foam = waterFroth(i);
+		foam = waterFroth(i, waterShore * (1 + 0.2 * wobble));
 	clip(max(coast, foam) - 1.0 / 255);
 	float4 a = waterTex.Sample(waterSampler, i.uv1);
 	float4 b = waterTex.Sample(waterSampler, i.uv2);
@@ -645,6 +673,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		{
 			Vec3 position;
 			float depth, bed, open, surf;
+			float ashore[2];
 		};
 
 		struct WaterConstants
@@ -935,6 +964,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::shared_ptr<GpuBuffer> waterVb, waterIb;
 		uint32_t waterIndexCount = 0;
 		std::shared_ptr<GpuImage> waterTex;
+		std::shared_ptr<GpuImage> wispsTex; // (the froth's grain: without it, no froth)
 		SDL_GPUShader* waterVS = nullptr;
 		SDL_GPUShader* waterPS = nullptr;
 		SDL_GPUGraphicsPipeline* waterPipeline = nullptr;
@@ -1279,8 +1309,9 @@ float4 PSWater(WaterOut i) : SV_Target
 				{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, depth) },
 				{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, bed) },
 				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) },
-				{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, surf) } };
-			ci.vertex_input_state = { &wvbd, 1, wattributes, 5 };
+				{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, surf) },
+				{ 5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(WaterVertex, ashore) } };
+			ci.vertex_input_state = { &wvbd, 1, wattributes, 6 };
 			target.blend_state.enable_blend = true;
 			target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
 			target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1470,13 +1501,23 @@ float4 PSWater(WaterOut i) : SV_Target
 		// its alpha average out, as the original's do.
 		void buildWaterArt()
 		{
-			waterTex.reset();
-			const auto loc = map.water.texture.empty() ? std::nullopt : assets.locate(makeAssetKey(map.water.texture));
+			waterTex = mipped(map.water.texture, true);
+			// The froth's grain: the wisps of the rivers' rapids, by the rivers' models.
+			wispsTex.reset();
+			if (!map.rivers.empty())
+				wispsTex = mipped(folderOf(map.rivers.front().nif) + "RiverWisps02.dds", false);
+		}
+
+		// A texture of the game with its mips, each the average of the one before (none without a
+		// name or without the file, which is a problem to tell of when it is needed).
+		std::shared_ptr<GpuImage> mipped(const std::string& name, bool needed)
+		{
+			const auto loc = name.empty() ? std::nullopt : assets.locate(makeAssetKey(name));
 			if (!loc)
 			{
-				if (!map.water.texture.empty())
-					problem(std::format("{}: not found", map.water.texture));
-				return;
+				if (!name.empty() && needed)
+					problem(std::format("{}: not found", name));
+				return nullptr;
 			}
 			try
 			{
@@ -1502,11 +1543,12 @@ float4 PSWater(WaterOut i) : SV_Target
 					h = nh;
 				}
 				const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-				waterTex = renderer.createTexture(image.width, image.height, 1, uint32_t(levels.size()), TextureFormat::BGRA8, subresources);
+				return renderer.createTexture(image.width, image.height, 1, uint32_t(levels.size()), TextureFormat::BGRA8, subresources);
 			}
 			catch (const std::exception& e)
 			{
-				problem(std::format("{}: {}", map.water.texture, e.what()));
+				problem(std::format("{}: {}", name, e.what()));
+				return nullptr;
 			}
 		}
 
@@ -2007,8 +2049,9 @@ float4 PSWater(WaterOut i) : SV_Target
 		// The water plane: a flat grid at the water's level over every tile (between four plot
 		// centres) with water at a corner, kSub quads a plot side as the ground (the globe view
 		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore,
-		// how far the nearest land is (up to kOpenWater plots), for its colour, and whether the
-		// water there is the sea's or a lake's (waters of up to kLakePlots plots), for its froth.
+		// how far the nearest land is (up to kOpenWater plots), for its colour, and, for its froth,
+		// whether the water there is the sea's or a lake's (waters of up to kLakePlots plots) and
+		// the way to the land.
 		void buildWater()
 		{
 			waterVb.reset();
@@ -2097,7 +2140,15 @@ float4 PSWater(WaterOut i) : SV_Target
 						{
 							const float x = x0 + (x1 - x0) * float(i) / float(nx), y = y0 + (y1 - y0) * float(j) / float(ny);
 							const float level = levelHeight(x, y);
-							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y), surf(x, y) });
+							// (the way to the land: up the ground's levels)
+							const float e = 0.05f * S();
+							float ax = levelHeight(x + e, y) - levelHeight(x - e, y), ay = levelHeight(x, y + e) - levelHeight(x, y - e);
+							if (const float slope = std::hypot(ax, ay); slope > 1e-5f * S())
+								ax /= slope, ay /= slope;
+							else
+								ax = ay = 0;
+							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y), surf(x, y),
+								{ ax, ay } });
 						}
 					for (int j = 0; j < ny; ++j)
 						for (int i = 0; i < nx; ++i)
@@ -3941,18 +3992,19 @@ float4 PSWater(WaterOut i) : SV_Target
 			wc.shoreWidth = kShoreWidth * S();
 			wc.time = float(std::fmod(double(time), double(kWaterPeriod)));
 			wc.colour = renderer.waterLook()[0];
-			wc.foam = renderer.waterLook()[1];
+			wc.foam = wispsTex ? renderer.waterLook()[1] : 0;
 			wc.waves = renderer.waterLook()[2];
 
 			std::vector<float> copies{ 0 };
 			if (map.wrapX)
 				copies = { -worldW(), 0, worldW() };
-			// (slots 2 to 6 unused: the water's texture again; 7 the shadow map)
+			// (2 the froth's wisps; slots 3 to 6 unused: the water's texture again; 7 the shadow map)
 			renderer.reserveSamplers(8);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(waterPipeline);
 			const SDL_GPUTextureSamplerBinding w{ waterTex->texture, waterSampler };
-			const SDL_GPUTextureSamplerBinding textures[8] = { w, { plotTex->texture, sampler }, w, w, w, w, w,
+			const SDL_GPUTextureSamplerBinding textures[8] = { w, { plotTex->texture, sampler },
+				{ (wispsTex ? wispsTex : waterTex)->texture, waterSampler }, w, w, w, w,
 				{ renderer.shadowImage()->texture, sampler } };
 			SDL_BindGPUFragmentSamplers(pass, 0, textures, 8);
 			const SDL_GPUBufferBinding vbb{ waterVb->buffer, 0 }, ibb{ waterIb->buffer, 0 };
