@@ -243,7 +243,8 @@ float4 PSMain(PSIn i, bool front : SV_IsFrontFace) : SV_Target
 		n = -n;
 	// (a unit: the units' own light)
 	const bool unitLit = (flags & 16384) != 0;
-	float ndl = saturate(dot(n, -(unitLit ? unitLightDir : lightDir)));
+	// (the sun's light where it reaches: not in a shadow)
+	float ndl = saturate(dot(n, -(unitLit ? unitLightDir : lightDir))) * sunAt(i.world);
 
 	float3 amb = matAmbient.rgb;
 	float3 dif = matDiffuse.rgb;
@@ -384,6 +385,8 @@ float4 PSOverlay(Out p) : SV_Target
 			float pad5;
 			XMFLOAT3 unitAmbientLight;
 			float pad6;
+			XMFLOAT4X4 shadowProj;
+			XMFLOAT4 shadowInfo;
 		};
 
 		// The units' light, as the original lights them (Art/Terrain/Lights/UnitLight.nif, the
@@ -640,6 +643,109 @@ float4 PSOverlay(Out p) : SV_Target
 			m_target = {};
 	}
 
+	void Renderer::setShadowSize(uint32_t texels)
+	{
+		if (texels == m_shadowSize)
+			return;
+		endPass();
+		m_shadowSize = texels;
+		m_shadow.reset();
+		m_shadowOn = false;
+		m_casters.clear();
+		m_casterWorlds.clear();
+		if (texels == 0)
+			return;
+		SDL_GPUTextureCreateInfo ci{};
+		ci.type = SDL_GPU_TEXTURETYPE_2D;
+		ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+		m_shadowFormat = SDL_GPUTextureSupportsFormat(m_device, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, ci.usage)
+			? SDL_GPU_TEXTUREFORMAT_D32_FLOAT
+			: SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+		ci.format = m_shadowFormat;
+		ci.width = ci.height = texels;
+		ci.layer_count_or_depth = 1;
+		ci.num_levels = 1;
+		SDL_GPUTexture* t = SDL_CreateGPUTexture(m_device, &ci);
+		if (!t)
+			fail("SDL_CreateGPUTexture(shadow map)");
+		m_shadow = std::make_shared<GpuImage>(m_device, t);
+		m_shadow->width = m_shadow->height = texels;
+	}
+
+	void Renderer::drawShadows()
+	{
+		m_shadowOn = false;
+		if (!m_shadow || globe() || m_casters.empty())
+		{
+			m_casters.clear();
+			m_casterWorlds.clear();
+			return;
+		}
+		// The sun's view: square, round what the camera sees of the ground (its corners' rays to
+		// the ground, no farther than the distance fog's black), and the casters' heights. Its
+		// size in steps and its centre on whole texels, so that the shadows' edges stay still
+		// while the camera pans.
+		const Camera& camera = m_camera;
+		const Vec3 sun = normalize(Vec3{ -0.39f, 0.59f, -0.70f });
+		const float d = std::max(camera.distance, 1.0f);
+		const Vec3 eye = camera.eye(), target = camera.target;
+		const XMMATRIX view = XMMatrixLookAtRH(XMVectorSet(eye.x, eye.y, eye.z, 1), XMVectorSet(target.x, target.y, target.z, 1),
+			XMVectorSet(camera.up().x, camera.up().y, camera.up().z, 0));
+		const XMMATRIX inverse = XMMatrixInverse(nullptr, view * camera.projection(float(m_width) / float(m_height), d * 0.01f, d * 20 + 1000));
+		const XMMATRIX sunView = XMMatrixLookToRH(XMVectorSet(target.x, target.y, target.z, 1), XMVectorSet(sun.x, sun.y, sun.z, 0), XMVectorSet(0, 0, 1, 0));
+		float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+		for (int k = 0; k < 4; ++k)
+		{
+			const float x = (k & 1) ? 1.0f : -1.0f, y = (k & 2) ? 1.0f : -1.0f;
+			XMFLOAT3 n, f;
+			XMStoreFloat3(&n, XMVector3TransformCoord(XMVectorSet(x, y, 0, 1), inverse));
+			XMStoreFloat3(&f, XMVector3TransformCoord(XMVectorSet(x, y, 1, 1), inverse));
+			Vec3 dir = normalize(Vec3{ f.x - n.x, f.y - n.y, f.z - n.z });
+			float t = 1.8f * d; // (the fog's black)
+			if (dir.z < -1e-4f)
+				t = std::min(t, (target.z - n.z) / dir.z);
+			const Vec3 p{ n.x + dir.x * t, n.y + dir.y * t, n.z + dir.z * t };
+			for (const Vec3& q : { Vec3{ n.x, n.y, target.z }, p })
+			{
+				XMFLOAT3 s;
+				XMStoreFloat3(&s, XMVector3TransformCoord(XMVectorSet(q.x, q.y, q.z, 1), sunView));
+				lo[0] = std::min(lo[0], s.x), lo[1] = std::min(lo[1], s.y);
+				hi[0] = std::max(hi[0], s.x), hi[1] = std::max(hi[1], s.y);
+			}
+		}
+		const float step = d * 0.25f;
+		const float side = std::ceil((std::max(hi[0] - lo[0], hi[1] - lo[1]) + d * 0.3f) / step) * step;
+		const float texel = side / float(m_shadowSize);
+		const float cx = std::round((lo[0] + hi[0]) * 0.5f / texel) * texel, cy = std::round((lo[1] + hi[1]) * 0.5f / texel) * texel;
+		const float depth = d * 4 + 2000;
+		const XMMATRIX sunProj = XMMatrixOrthographicOffCenterRH(cx - side / 2, cx + side / 2, cy - side / 2, cy + side / 2, -depth, depth);
+		XMFLOAT4X4 m;
+		XMStoreFloat4x4(&m, XMMatrixTranspose(sunView * sunProj));
+		std::memcpy(m_shadowProj, &m, sizeof(m_shadowProj));
+
+		// Last frame's casters, as the sun sees them.
+		FrameConstants fc{};
+		fc.viewProj = m;
+		fc.eyePos = { target.x - sun.x * depth, target.y - sun.y * depth, target.z - sun.z * depth };
+		fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
+		std::memcpy(m_frame, &fc, sizeof(fc));
+		m_target = {};
+		m_target.depth = m_shadow->texture;
+		m_target.width = m_target.height = m_shadowSize;
+		m_target.depthOnly = true;
+		m_clearColor = false;
+		m_clearDepth = true;
+		m_shadowPass = true;
+		for (const Caster& c : m_casters)
+			drawMesh(c.mesh, c.material, m_casterWorlds[c.world], kDefaultTeamColor, false, false);
+		endPass();
+		m_shadowPass = false;
+		m_casters.clear();
+		m_casterWorlds.clear();
+		m_target = {};
+		m_shadowOn = true;
+	}
+
 	void Renderer::setSamples(uint32_t samples)
 	{
 		uint32_t n = 1;
@@ -725,7 +831,7 @@ float4 PSOverlay(Out p) : SV_Target
 	{
 		const std::string source = std::string(kFrameConstantsHlsl) + kShaderBody;
 		m_vs = compile(source, "model.hlsl", "VSMain", SDL_GPU_SHADERSTAGE_VERTEX, 1, 0, 3);
-		m_ps = compile(source, "model.hlsl", "PSMain", SDL_GPU_SHADERSTAGE_FRAGMENT, 7, 0, 4);
+		m_ps = compile(source, "model.hlsl", "PSMain", SDL_GPU_SHADERSTAGE_FRAGMENT, 8, 0, 4);
 		m_overlayVs = compile(kOverlayHlsl, "overlay.hlsl", "VSOverlay", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
 		m_overlayPs = compile(kOverlayHlsl, "overlay.hlsl", "PSOverlay", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 2);
 
@@ -815,6 +921,16 @@ float4 PSOverlay(Out p) : SV_Target
 		ci.target_info.num_color_targets = 1;
 		ci.target_info.depth_stencil_format = m_depthFormat;
 		ci.target_info.has_depth_stencil_target = true;
+		if (key.kind == 2)
+		{
+			// The shadow map: depth only, both faces (the leaves' cards, open roofs), pushed back
+			// a little, more on slopes, so that a surface does not shadow itself.
+			ci.target_info.num_color_targets = 0;
+			ci.target_info.depth_stencil_format = m_shadowFormat;
+			ci.rasterizer_state.enable_depth_bias = true;
+			ci.rasterizer_state.depth_bias_constant_factor = 2;
+			ci.rasterizer_state.depth_bias_slope_factor = 2.5f;
+		}
 		ci.multisample_state.sample_count = SDL_GPUSampleCount(std::countr_zero(key.samples));
 		ci.multisample_state.enable_alpha_to_coverage = key.coverage;
 		SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(m_device, &ci);
@@ -838,6 +954,12 @@ float4 PSOverlay(Out p) : SV_Target
 		key.samples = m_target.color ? m_target.samples : mainTarget().samples;
 		// (an alpha test's cut, the leaves' and the figures' edges, smoothed as the triangles' are)
 		key.coverage = key.samples > 1 && m.alphaTest && !key.blend;
+		if (m_shadowPass)
+		{
+			key = {};
+			key.kind = 2;
+			key.cull = int(scene::Cull::None);
+		}
 		return pipeline(key);
 	}
 
@@ -884,7 +1006,7 @@ float4 PSOverlay(Out p) : SV_Target
 	{
 		if (m_pass)
 			return m_pass;
-		if (!m_target.color)
+		if (!m_target.color && !m_target.depthOnly)
 			m_target = mainTarget();
 		SDL_GPUColorTargetInfo color{};
 		color.texture = m_target.color;
@@ -902,7 +1024,7 @@ float4 PSOverlay(Out p) : SV_Target
 		depth.load_op = depth.stencil_load_op = m_clearDepth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
 		depth.store_op = depth.stencil_store_op = SDL_GPU_STOREOP_STORE;
 		depth.clear_depth = 1;
-		m_pass = SDL_BeginGPURenderPass(commands(), &color, 1, &depth);
+		m_pass = SDL_BeginGPURenderPass(commands(), &color, m_target.depthOnly ? 0 : 1, &depth);
 		if (!m_pass)
 			fail("SDL_BeginGPURenderPass");
 		m_clearColor = m_clearDepth = false;
@@ -1193,7 +1315,7 @@ float4 PSOverlay(Out p) : SV_Target
 		// sampling showed the top level, a pale grey road with a black outline.
 		SDL_GPUSampler* baseSampler = onGround && m.baseFilter != 6 ? m_trilinearSamplers[int(m.baseClamp)] : sampler(int(m.baseClamp));
 		const auto tex = [&](const GpuImage* i) { return (i ? i : m_white.get())->texture; };
-		const SDL_GPUTextureSamplerBinding fragment[7] = {
+		const SDL_GPUTextureSamplerBinding fragment[8] = {
 			{ tex(base), baseSampler },
 			{ tex(decal), sampler(int(m.decalClamp)) },
 			{ (m_fog ? m_fog : m_noPlots.get())->texture, m_linearClamp },
@@ -1201,15 +1323,17 @@ float4 PSOverlay(Out p) : SV_Target
 			{ tex(leader ? leader[1] : nullptr), baseSampler },
 			{ tex(leader ? leader[2] : nullptr), baseSampler },
 			{ tex(leader ? leader[3] : nullptr), baseSampler },
+			// (not while drawing into it)
+			{ (m_shadowPass ? m_white.get() : shadowImage())->texture, m_linearClamp },
 		};
-		SDL_BindGPUFragmentSamplers(m_pass, 0, fragment, 7);
+		SDL_BindGPUFragmentSamplers(m_pass, 0, fragment, 8);
 		const SDL_GPUTextureSamplerBinding vertex{ (m_ground ? m_ground : m_noHeights.get())->texture, m_linearClamp };
 		SDL_BindGPUVertexSamplers(m_pass, 0, &vertex, 1);
 	}
 
 	void Renderer::drawMesh(const GpuModel::Mesh& mesh, const scene::Material& m, std::span<const Affine> world, Vec3 teamColor, bool onGround, bool unitLight)
 	{
-		reserveSamplers(8);
+		reserveSamplers(9);
 		pass();
 		ObjectConstants oc{};
 		writeUvRows(m.baseUv, oc.baseUv);
@@ -1256,6 +1380,7 @@ float4 PSOverlay(Out p) : SV_Target
 	{
 		endPass();
 		m_camera = camera;
+		drawShadows();
 		m_deferred.clear();
 		m_deferredWorlds.clear();
 		m_deferredMaterials.clear();
@@ -1291,6 +1416,13 @@ float4 PSOverlay(Out p) : SV_Target
 		fc.globe = { m_globe[0], m_globe[1], m_globe[2], m_globe[3] };
 		fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
 		fc.fogGrid = m_fog ? XMFLOAT4{ m_fogPlot, float(m_fogColumns), float(m_fogRows), float(m_fogWrap) } : XMFLOAT4{ 0, 0, 0, 0 };
+		if (m_shadowOn)
+		{
+			std::memcpy(&fc.shadowProj, m_shadowProj, sizeof(m_shadowProj));
+			// (the bias: a little over a texel's depth step on the ground; shadows as dark as the
+			// direct light is strong against the ambient)
+			fc.shadowInfo = { 1, float(m_shadowSize), 0.0015f, 0.42f };
+		}
 		std::memcpy(m_frame, &fc, sizeof(fc));
 		if (m_pass)
 			pushFrameConstants();
@@ -1328,7 +1460,7 @@ float4 PSOverlay(Out p) : SV_Target
 			// Skinned: the first bone stands for the item.
 			return !m.bones.empty() && size_t(m.bones[0]) < world.size() ? world[size_t(m.bones[0])].translation : m.bindCenter;
 		};
-		size_t deferredWorld = SIZE_MAX;
+		size_t deferredWorld = SIZE_MAX, casterWorld = SIZE_MAX;
 		// A piece laid on the ground (a river's water and its rapids over it, a road) is drawn in
 		// its own order, all at one distance: by each mesh's own centre a river's rapids came
 		// before its water whenever they lay beyond it, and the water hid them.
@@ -1341,6 +1473,19 @@ float4 PSOverlay(Out p) : SV_Target
 			const scene::Material& material = i < materials.size() ? materials[i] : mesh.material;
 			if (material.alphaAnimated && material.alpha <= 0.001f)
 				continue;
+			// A shadow from what is solid: opaque, or cut by an alpha test (the leaves, the
+			// figures, blended only at their edges); not from what is laid on the ground.
+			if (m_shadowSize > 0 && !m_inView && !onGround && !globe() && (!blended(material) || material.alphaTest || material.blendWritesDepth))
+			{
+				if (casterWorld == SIZE_MAX)
+				{
+					casterWorld = m_casterWorlds.size();
+					m_casterWorlds.emplace_back(world.begin(), world.end());
+				}
+				Caster& c = m_casters.emplace_back(Caster{ mesh, casterWorld, material });
+				c.mesh.decal = nullptr; // (its owner's: a flag's, perhaps gone; no colour is drawn)
+				std::fill(std::begin(c.mesh.leader), std::end(c.mesh.leader), nullptr);
+			}
 			if (!blended(material) || material.blendUnsorted)
 			{
 				drawMesh(mesh, material, world, teamColor, onGround, m_unitLight);

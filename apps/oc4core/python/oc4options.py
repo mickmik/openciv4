@@ -151,6 +151,7 @@ def _applyGraphics():
 			oc4host.set_graphic_option(int(i), bool(on))
 		oc4host.set_ui_scale(_profile['uiScale'])
 		oc4host.set_antialiasing(_profile['antiAliasing'])
+		oc4host.set_render_quality(_profile['renderQuality'])
 		oc4host.set_wasd_pan(_profile['wasdPan'])
 		oc4host.set_auto_end_turn(_profile['autoEndTurn'])
 		oc4host.set_edge_scroll(_profile['edgeScroll'])
@@ -340,7 +341,15 @@ class _UserProfile(object):
 	def getGraphicsLevel(self): return _profile['graphicsLevel']
 	def setGraphicsLevel(self, i): _profile['graphicsLevel'] = int(i)
 	def getRenderQualityLevel(self): return _profile['renderQuality']
-	def setRenderQualityLevel(self, i): _profile['renderQuality'] = int(i)
+	# (high and medium: shadows, from a finer or a coarser map; low: none; taken at once)
+	def setRenderQualityLevel(self, i):
+		if int(i) != _profile['renderQuality']:
+			_profile['renderQuality'] = int(i)
+			_save()
+			try:
+				oc4host.set_render_quality(int(i))
+			except Exception:
+				pass
 	def getGlobeViewRenderLevel(self): return _profile['globeView']
 	def setGlobeViewRenderLevel(self, i): _profile['globeView'] = int(i)
 	def getMovieQualityLevel(self): return _profile['movieQuality']

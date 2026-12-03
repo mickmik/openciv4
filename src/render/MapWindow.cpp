@@ -2915,6 +2915,7 @@ namespace oc4::render
 	uint32_t MapWindow::width() const { return uint32_t(uiUnits(m->renderer->width(), m->overlay->scale())); }
 	uint32_t MapWindow::height() const { return uint32_t(uiUnits(m->renderer->height(), m->overlay->scale())); }
 	void MapWindow::setAntiAliasing(int level) { m->renderer->setSamples(level > 0 ? 1u << std::min(level, 3) : 1u); }
+	void MapWindow::setRenderQuality(int level) { m->renderer->setShadowSize(level <= 0 ? 2048u : level == 1 ? 1024u : 0u); }
 	int MapWindow::maxAntiAliasing() const { return std::countr_zero(m->renderer->maxSamples()); }
 	void MapWindow::setUiScale(int percent)
 	{
