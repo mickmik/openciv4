@@ -260,7 +260,8 @@ float4 PSMain(PSIn i, bool front : SV_IsFrontFace) : SV_Target
 		alpha *= i.col.a;
 	}
 
-	float3 lit = (flags & 16) ? emi + amb * (unitLit ? unitAmbientLight : ambientLight) + dif * (unitLit ? unitLightColor : lightColor) * ndl : emi;
+	// (in its corners, less of the sky's light and of the sun's)
+	float3 lit = (flags & 16) ? emi + (amb * (unitLit ? unitAmbientLight : ambientLight) + dif * (unitLit ? unitLightColor : lightColor) * ndl) * occlusionAt(i.world, n) : emi;
 	if ((flags & 32768) && (flags & 16))
 	{
 		// (Direct3D's lighting has no back face's normal: the vertex's, as it is)
@@ -387,6 +388,9 @@ float4 PSOverlay(Out p) : SV_Target
 			float pad6;
 			XMFLOAT4X4 shadowProj;
 			XMFLOAT4 shadowInfo;
+			XMFLOAT4X4 heightProj;
+			XMFLOAT4 occlusionInfo;
+			XMFLOAT4 occlusionSize;
 		};
 
 		// The units' light, as the original lights them (Art/Terrain/Lights/UnitLight.nif, the
@@ -653,8 +657,28 @@ float4 PSOverlay(Out p) : SV_Target
 		m_shadowOn = false;
 		m_casters.clear();
 		m_casterWorlds.clear();
-		if (texels == 0)
+		if (texels > 0)
+			m_shadow = depthMap(texels, "shadow map");
+	}
+
+	void Renderer::setOcclusionSize(uint32_t texels)
+	{
+		if (texels == m_heightMapSize)
 			return;
+		endPass();
+		m_heightMapSize = texels;
+		m_heightMap.reset();
+		m_heightMapOn = false;
+		m_casters.clear();
+		m_casterWorlds.clear();
+		if (texels > 0)
+			m_heightMap = depthMap(texels, "height map");
+	}
+
+	// A depth map the pixel shaders read (the shadows', the occlusion's): 32-bit floats where the
+	// GPU takes them, 16-bit otherwise.
+	std::shared_ptr<GpuImage> Renderer::depthMap(uint32_t texels, const char* what)
+	{
 		SDL_GPUTextureCreateInfo ci{};
 		ci.type = SDL_GPU_TEXTURETYPE_2D;
 		ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
@@ -667,24 +691,25 @@ float4 PSOverlay(Out p) : SV_Target
 		ci.num_levels = 1;
 		SDL_GPUTexture* t = SDL_CreateGPUTexture(m_device, &ci);
 		if (!t)
-			fail("SDL_CreateGPUTexture(shadow map)");
-		m_shadow = std::make_shared<GpuImage>(m_device, t);
-		m_shadow->width = m_shadow->height = texels;
+			fail(std::format("SDL_CreateGPUTexture({})", what).c_str());
+		auto image = std::make_shared<GpuImage>(m_device, t);
+		image->width = image->height = texels;
+		return image;
 	}
 
 	void Renderer::drawShadows()
 	{
-		m_shadowOn = false;
-		if (!m_shadow || globe() || m_casters.empty())
+		m_shadowOn = m_heightMapOn = false;
+		if ((!m_shadow && !m_heightMap) || globe() || m_casters.empty())
 		{
 			m_casters.clear();
 			m_casterWorlds.clear();
 			return;
 		}
-		// The sun's view: square, round what the camera sees of the ground (its corners' rays to
-		// the ground, no farther than the distance fog's black), and the casters' heights. Its
-		// size in steps and its centre on whole texels, so that the shadows' edges stay still
-		// while the camera pans.
+		// What the camera sees of the ground: its corners' rays to the ground, no farther than the
+		// distance fog's black. The maps are squares round it, in the sun's view and seen from
+		// above, their size in steps and their centres on whole texels, so that their edges stay
+		// still while the camera pans.
 		const Camera& camera = m_camera;
 		const Vec3 sun = normalize(Vec3{ -0.39f, 0.59f, -0.70f });
 		const float d = std::max(camera.distance, 1.0f);
@@ -693,7 +718,8 @@ float4 PSOverlay(Out p) : SV_Target
 			XMVectorSet(camera.up().x, camera.up().y, camera.up().z, 0));
 		const XMMATRIX inverse = XMMatrixInverse(nullptr, view * camera.projection(float(m_width) / float(m_height), d * 0.01f, d * 20 + 1000));
 		const XMMATRIX sunView = XMMatrixLookToRH(XMVectorSet(target.x, target.y, target.z, 1), XMVectorSet(sun.x, sun.y, sun.z, 0), XMVectorSet(0, 0, 1, 0));
-		float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+		float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };   // (in the sun's view)
+		float glo[2] = { 1e30f, 1e30f }, ghi[2] = { -1e30f, -1e30f }; // (on the ground)
 		for (int k = 0; k < 4; ++k)
 		{
 			const float x = (k & 1) ? 1.0f : -1.0f, y = (k & 2) ? 1.0f : -1.0f;
@@ -711,39 +737,68 @@ float4 PSOverlay(Out p) : SV_Target
 				XMStoreFloat3(&s, XMVector3TransformCoord(XMVectorSet(q.x, q.y, q.z, 1), sunView));
 				lo[0] = std::min(lo[0], s.x), lo[1] = std::min(lo[1], s.y);
 				hi[0] = std::max(hi[0], s.x), hi[1] = std::max(hi[1], s.y);
+				glo[0] = std::min(glo[0], q.x), glo[1] = std::min(glo[1], q.y);
+				ghi[0] = std::max(ghi[0], q.x), ghi[1] = std::max(ghi[1], q.y);
 			}
 		}
 		const float step = d * 0.25f;
-		const float side = std::ceil((std::max(hi[0] - lo[0], hi[1] - lo[1]) + d * 0.3f) / step) * step;
-		const float texel = side / float(m_shadowSize);
-		const float cx = std::round((lo[0] + hi[0]) * 0.5f / texel) * texel, cy = std::round((lo[1] + hi[1]) * 0.5f / texel) * texel;
-		const float depth = d * 4 + 2000;
-		const XMMATRIX sunProj = XMMatrixOrthographicOffCenterRH(cx - side / 2, cx + side / 2, cy - side / 2, cy + side / 2, -depth, depth);
-		XMFLOAT4X4 m;
-		XMStoreFloat4x4(&m, XMMatrixTranspose(sunView * sunProj));
-		std::memcpy(m_shadowProj, &m, sizeof(m_shadowProj));
-
-		// Last frame's casters, as the sun sees them.
-		FrameConstants fc{};
-		fc.viewProj = m;
-		fc.eyePos = { target.x - sun.x * depth, target.y - sun.y * depth, target.z - sun.z * depth };
-		fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
-		std::memcpy(m_frame, &fc, sizeof(fc));
-		m_target = {};
-		m_target.depth = m_shadow->texture;
-		m_target.width = m_target.height = m_shadowSize;
-		m_target.depthOnly = true;
-		m_clearColor = false;
-		m_clearDepth = true;
-		m_shadowPass = true;
-		for (const Caster& c : m_casters)
-			drawMesh(c.mesh, c.material, m_casterWorlds[c.world], kDefaultTeamColor, false, false);
-		endPass();
-		m_shadowPass = false;
+		const auto square = [&](const float* l, const float* h, uint32_t texels, float& cx, float& cy) {
+			const float side = std::ceil((std::max(h[0] - l[0], h[1] - l[1]) + d * 0.3f) / step) * step;
+			const float texel = side / float(texels);
+			cx = std::round((l[0] + h[0]) * 0.5f / texel) * texel;
+			cy = std::round((l[1] + h[1]) * 0.5f / texel) * texel;
+			return side;
+		};
+		const auto drawInto = [&](const std::shared_ptr<GpuImage>& map, const XMFLOAT4X4& viewProj, Vec3 from) {
+			FrameConstants fc{};
+			fc.viewProj = viewProj;
+			fc.eyePos = { from.x, from.y, from.z };
+			fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
+			std::memcpy(m_frame, &fc, sizeof(fc));
+			m_target = {};
+			m_target.depth = map->texture;
+			m_target.width = m_target.height = map->width;
+			m_target.depthOnly = true;
+			m_clearColor = false;
+			m_clearDepth = true;
+			m_shadowPass = true;
+			for (const Caster& c : m_casters)
+				drawMesh(c.mesh, c.material, m_casterWorlds[c.world], kDefaultTeamColor, false, false);
+			endPass();
+			m_shadowPass = false;
+		};
+		if (m_shadow)
+		{
+			// Last frame's casters, as the sun sees them.
+			float cx, cy;
+			const float side = square(lo, hi, m_shadowSize, cx, cy);
+			const float depth = d * 4 + 2000;
+			const XMMATRIX sunProj = XMMatrixOrthographicOffCenterRH(cx - side / 2, cx + side / 2, cy - side / 2, cy + side / 2, -depth, depth);
+			XMFLOAT4X4 m;
+			XMStoreFloat4x4(&m, XMMatrixTranspose(sunView * sunProj));
+			std::memcpy(m_shadowProj, &m, sizeof(m_shadowProj));
+			drawInto(m_shadow, m, target - sun * depth);
+			m_shadowOn = true;
+		}
+		if (m_heightMap)
+		{
+			// ... and from straight above: the height of what stands there, its top at a depth
+			// of 0 (the clear's 1 is below the ground).
+			float cx, cy;
+			const float side = square(glo, ghi, m_heightMapSize, cx, cy);
+			m_heightMapTop = target.z + d * 2 + 2000;
+			m_heightMapRange = d * 4 + 4000;
+			const XMMATRIX above = XMMatrixLookAtRH(XMVectorSet(cx, cy, m_heightMapTop, 1), XMVectorSet(cx, cy, m_heightMapTop - 1, 1), XMVectorSet(0, 1, 0, 0));
+			const XMMATRIX proj = XMMatrixOrthographicOffCenterRH(-side / 2, side / 2, -side / 2, side / 2, 0, m_heightMapRange);
+			XMFLOAT4X4 m;
+			XMStoreFloat4x4(&m, XMMatrixTranspose(above * proj));
+			std::memcpy(m_heightMapProj, &m, sizeof(m_heightMapProj));
+			drawInto(m_heightMap, m, Vec3{ cx, cy, m_heightMapTop });
+			m_heightMapOn = true;
+		}
 		m_casters.clear();
 		m_casterWorlds.clear();
 		m_target = {};
-		m_shadowOn = true;
 	}
 
 	void Renderer::setSamples(uint32_t samples)
@@ -831,7 +886,7 @@ float4 PSOverlay(Out p) : SV_Target
 	{
 		const std::string source = std::string(kFrameConstantsHlsl) + kShaderBody;
 		m_vs = compile(source, "model.hlsl", "VSMain", SDL_GPU_SHADERSTAGE_VERTEX, 1, 0, 3);
-		m_ps = compile(source, "model.hlsl", "PSMain", SDL_GPU_SHADERSTAGE_FRAGMENT, 8, 0, 4);
+		m_ps = compile(source, "model.hlsl", "PSMain", SDL_GPU_SHADERSTAGE_FRAGMENT, 10, 0, 4);
 		m_overlayVs = compile(kOverlayHlsl, "overlay.hlsl", "VSOverlay", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
 		m_overlayPs = compile(kOverlayHlsl, "overlay.hlsl", "PSOverlay", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 2);
 
@@ -1315,7 +1370,7 @@ float4 PSOverlay(Out p) : SV_Target
 		// sampling showed the top level, a pale grey road with a black outline.
 		SDL_GPUSampler* baseSampler = onGround && m.baseFilter != 6 ? m_trilinearSamplers[int(m.baseClamp)] : sampler(int(m.baseClamp));
 		const auto tex = [&](const GpuImage* i) { return (i ? i : m_white.get())->texture; };
-		const SDL_GPUTextureSamplerBinding fragment[8] = {
+		const SDL_GPUTextureSamplerBinding fragment[10] = {
 			{ tex(base), baseSampler },
 			{ tex(decal), sampler(int(m.decalClamp)) },
 			{ (m_fog ? m_fog : m_noPlots.get())->texture, m_linearClamp },
@@ -1325,15 +1380,17 @@ float4 PSOverlay(Out p) : SV_Target
 			{ tex(leader ? leader[3] : nullptr), baseSampler },
 			// (not while drawing into it)
 			{ (m_shadowPass ? m_white.get() : shadowImage())->texture, m_linearClamp },
+			{ (m_shadowPass ? m_white.get() : heightImage())->texture, m_linearClamp },
+			{ groundImage()->texture, m_linearClamp },
 		};
-		SDL_BindGPUFragmentSamplers(m_pass, 0, fragment, 8);
+		SDL_BindGPUFragmentSamplers(m_pass, 0, fragment, 10);
 		const SDL_GPUTextureSamplerBinding vertex{ (m_ground ? m_ground : m_noHeights.get())->texture, m_linearClamp };
 		SDL_BindGPUVertexSamplers(m_pass, 0, &vertex, 1);
 	}
 
 	void Renderer::drawMesh(const GpuModel::Mesh& mesh, const scene::Material& m, std::span<const Affine> world, Vec3 teamColor, bool onGround, bool unitLight)
 	{
-		reserveSamplers(9);
+		reserveSamplers(11);
 		pass();
 		ObjectConstants oc{};
 		writeUvRows(m.baseUv, oc.baseUv);
@@ -1423,6 +1480,12 @@ float4 PSOverlay(Out p) : SV_Target
 			// direct light is strong against the ambient)
 			fc.shadowInfo = { 1, float(m_shadowSize), 0.0015f, 0.42f };
 		}
+		if (m_heightMapOn)
+		{
+			std::memcpy(&fc.heightProj, m_heightMapProj, sizeof(m_heightMapProj));
+			fc.occlusionInfo = { 1, float(m_heightMapSize), m_heightMapTop, m_heightMapRange };
+			fc.occlusionSize = { m_fogPlot, 0.55f, 0, 0 };
+		}
 		std::memcpy(m_frame, &fc, sizeof(fc));
 		if (m_pass)
 			pushFrameConstants();
@@ -1475,7 +1538,7 @@ float4 PSOverlay(Out p) : SV_Target
 				continue;
 			// A shadow from what is solid: opaque, or cut by an alpha test (the leaves, the
 			// figures, blended only at their edges); not from what is laid on the ground.
-			if (m_shadowSize > 0 && !m_inView && !onGround && !globe() && (!blended(material) || material.alphaTest || material.blendWritesDepth))
+			if ((m_shadowSize > 0 || m_heightMapSize > 0) && !m_inView && !onGround && !globe() && (!blended(material) || material.alphaTest || material.blendWritesDepth))
 			{
 				if (casterWorld == SIZE_MAX)
 				{

@@ -133,6 +133,9 @@ cbuffer Frame : register(b0, UNIFORMS)
 	float3 unitAmbientLight; float pad6;
 	float4x4 shadowProj; // the sun's view of the frame's casters: world to its clip space
 	float4 shadowInfo;   // x 1: shadows, y the shadow map's size in texels, z its depth bias, w how dark a shadow is
+	float4x4 heightProj; // the casters seen from above (the occlusion's height map): world to its clip space
+	float4 occlusionInfo; // x 1: occlusion, y the height map's size in texels, z its top (a depth of 0), w its depth range
+	float4 occlusionSize; // x a plot's size, y how dark a corner gets
 };
 
 // The shadow map (pixel shaders: slot 7 of the models' and the ground's), read with Load.
@@ -163,6 +166,64 @@ float sunAt(float3 p)
 			lit += w * (depth <= shadowMap.Load(int3(q, 0)) ? 1 : 0);
 		}
 	return lerp(1, lit / 9, saturate(min(edge.x, edge.y) * 20));
+}
+
+// The occlusion's height map (pixel shaders: slot 8), and the terrain's heights again for them
+// (slot 9; the vertex shaders have theirs).
+Texture2D<float> heightMap : register(t8, space2);
+Texture2D<float> groundHeightsPS : register(t9, space2);
+SamplerState groundSamplerPS : register(s9, space2);
+
+float groundHeightAt(float2 xy)
+{
+	if (groundGrid.y <= 0)
+		return -1e9;
+	if (groundGrid.w > 0)
+		xy.x -= floor(xy.x / groundGrid.w) * groundGrid.w;
+	return groundHeightsPS.SampleLevel(groundSamplerPS, (xy * groundGrid.x + 0.5) / groundGrid.yz, 0);
+}
+
+// The highest of what stands there and the ground.
+float heightAt(float2 xy)
+{
+	const float4 s = mul(float4(xy, 0, 1), heightProj);
+	const float2 uv = float2(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+	float h = -1e9;
+	if (all(uv > 0) && all(uv < 1))
+		h = occlusionInfo.z - heightMap.Load(int3(int2(uv * occlusionInfo.y), 0)) * occlusionInfo.w;
+	return max(h, groundHeightAt(xy));
+}
+
+// How much of the sky's light reaches a point (its normal n), as the corners keep it out: what
+// stands higher than it close by, round it (only in front of a wall), and the ground round it a
+// plot away (a valley). 1 in the open; darker at the foot of a wall, under trees, between houses.
+float occlusionAt(float3 p, float3 n)
+{
+	if (occlusionInfo.x <= 0)
+		return 1;
+	static const float2 kDirs[8] = { float2(1, 0), float2(0.7071, 0.7071), float2(0, 1), float2(-0.7071, 0.7071),
+		float2(-1, 0), float2(-0.7071, -0.7071), float2(0, -1), float2(0.7071, -0.7071) };
+	const float plot = occlusionSize.x;
+	const float2 side = n.xy;
+	const float wall = length(side);
+	const float2 out0 = side * plot * 0.04;
+	float hidden = 0, weight = 0;
+	[unroll] for (int k = 0; k < 8; ++k)
+	{
+		const float2 d = kDirs[k];
+		if (wall > 0.35 && dot(d, side) < -0.2 * wall)
+			continue;
+		[unroll] for (int j = 0; j < 2; ++j)
+		{
+			const float r = plot * (j == 0 ? 0.08 : 0.22);
+			hidden += saturate((heightAt(p.xy + out0 + d * r) - p.z) / (r * 1.5));
+			weight += 1;
+		}
+		const float r = plot * 0.7;
+		hidden += 0.5 * saturate((groundHeightAt(p.xy + d * r) - p.z) / r);
+		weight += 0.5;
+	}
+	return 1 - occlusionSize.y * hidden / max(weight, 1);
 }
 
 // The ground's sun (the terrain's light, and where the shadows fall): from the south-east.
@@ -260,6 +321,12 @@ float distanceFog(float3 p)
 		void setShadowSize(uint32_t texels);
 		// The shadow map for other passes' pixel shaders (slot 7), a stand-in when there is none.
 		const GpuImage* shadowImage() const { return m_shadowOn ? m_shadow.get() : m_white.get(); }
+		// Occlusion (the corners' shade): from a height map of what stands on the map, seen from
+		// above, of this many texels a side (0: none); recorded and drawn as the shadows are.
+		void setOcclusionSize(uint32_t texels);
+		// The height map (slot 8) and the terrain's heights (slot 9) for other passes' pixel shaders.
+		const GpuImage* heightImage() const { return m_heightMapOn ? m_heightMap.get() : m_white.get(); }
+		const GpuImage* groundImage() const { return m_ground ? m_ground : m_noHeights.get(); }
 
 		// decalOverride replaces the model's decal maps (runtime civilization flags); its owner
 		// must keep the image alive while the uploaded model is used.
@@ -385,7 +452,8 @@ float distanceFog(float3 p)
 		};
 
 		void createTargets();
-		void drawShadows(); // (beginFrame: the casters recorded last frame into the shadow map)
+		void drawShadows(); // (beginFrame: the casters recorded last frame into the shadow and height maps)
+		std::shared_ptr<GpuImage> depthMap(uint32_t texels, const char* what);
 		// The frame's own target: multisampled until its 3D is resolved, then the picture.
 		Target mainTarget() const;
 		void createPipelines();
@@ -417,6 +485,11 @@ float distanceFog(float3 p)
 		bool m_shadowOn = false;   // (this frame's receivers read the shadow map)
 		bool m_shadowPass = false; // (drawing into it)
 		float m_shadowProj[16]{};  // (row-major, as m_viewProj)
+		std::shared_ptr<GpuImage> m_heightMap; // (the occlusion's)
+		uint32_t m_heightMapSize = 0;
+		bool m_heightMapOn = false;
+		float m_heightMapProj[16]{};
+		float m_heightMapTop = 0, m_heightMapRange = 1;
 
 		SDL_GPUCommandBuffer* m_cmd = nullptr;
 		uint32_t m_samplersUsed = 0; // (in m_cmd)
@@ -444,7 +517,7 @@ float distanceFog(float3 p)
 		std::map<std::string, std::shared_ptr<GpuImage>> m_textures; // by asset key
 
 		Camera m_camera;
-		float m_frame[76]{}; // the frame constants pushed with each pass
+		float m_frame[100]{}; // the frame constants pushed with each pass
 		float m_viewProj[16]{};
 		float m_globe[4]{};
 		bool m_inView = false;        // between beginView and endView

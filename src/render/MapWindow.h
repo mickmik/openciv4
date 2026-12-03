@@ -303,8 +303,8 @@ namespace oc4::render
 		// Anti-aliasing as the options choose it: 0 none, 1 two samples a pixel, 2 four, 3 eight
 		// (as many as the GPU takes); the most it takes, in the same steps.
 		void setAntiAliasing(int level);
-		// The options' render quality: high (0) the shadows from a map of 2048 texels a side,
-		// medium (1) of 1024, low (2) none.
+		// The options' render quality: high (0) the shadows from a map of 2048 texels a side and
+		// the corners' shade, medium (1) the shadows from a map of 1024, low (2) neither.
 		void setRenderQuality(int level);
 		int maxAntiAliasing() const;
 		void setWorldBuilder(bool on);
