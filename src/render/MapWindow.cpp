@@ -54,6 +54,21 @@ namespace oc4::render
 {
 	namespace
 	{
+		// Farther than any map's ground (in world units): a mod's invalid plot coordinate, say.
+		constexpr float kFarOff = 1e7f;
+
+		// On a wrapping map, w moved to its copy nearest `to` (period: the map's size). False for a
+		// point far off any map: there a float no longer changes by a map's width, and stepping
+		// by it would never end.
+		bool wrapNear(float& w, float to, float period)
+		{
+			if (!std::isfinite(w) || std::abs(w) > kFarOff)
+				return false;
+			if (const float d = w - to; std::abs(d) > period / 2)
+				w = to + std::remainder(d, period);
+			return true;
+		}
+
 		std::wstring widen(std::string_view s)
 		{
 			if (s.empty())
@@ -453,11 +468,9 @@ namespace oc4::render
 			Glide g{ currentView(), to, 0, seconds };
 			const Vec3 size = view->worldSize();
 			if (view->map().wrapX && size.x > 0)
-				while (std::abs(g.to.target.x - g.from.target.x) > size.x / 2)
-					g.to.target.x += g.to.target.x < g.from.target.x ? size.x : -size.x;
+				wrapNear(g.to.target.x, g.from.target.x, size.x);
 			if (view->map().wrapY && size.y > 0)
-				while (std::abs(g.to.target.y - g.from.target.y) > size.y / 2)
-					g.to.target.y += g.to.target.y < g.from.target.y ? size.y : -size.y;
+				wrapNear(g.to.target.y, g.from.target.y, size.y);
 			constexpr float pi = std::numbers::pi_v<float>;
 			g.to.yaw = g.from.yaw + std::remainder(g.to.yaw - g.from.yaw, 2 * pi);
 			zoomTo = 0;
@@ -1810,10 +1823,16 @@ namespace oc4::render
 		// map, or where the globe bends it); false behind the camera or round the globe's far side.
 		bool groundToScreen(float wx, float wy, float lift, float& sx, float& sy) const
 		{
+			if (!std::isfinite(wy) || std::abs(wy) > kFarOff)
+				return false;
 			const GlobeShape g = globeShape();
 			if (const Vec3 size = view->worldSize(); g.radius <= 0 && view->map().wrapX && size.x > 0)
-				while (std::abs(wx - camera.target.x) > size.x / 2)
-					wx += wx < camera.target.x ? size.x : -size.x;
+			{
+				if (!wrapNear(wx, camera.target.x, size.x))
+					return false;
+			}
+			else if (!std::isfinite(wx) || std::abs(wx) > kFarOff)
+				return false;
 			GlobePoint p{ wx, wy, view->groundHeight(wx, wy) + lift };
 			if (g.radius > 0)
 			{
@@ -2102,8 +2121,8 @@ namespace oc4::render
 			const XMMATRIX vp = viewProjection();
 			const auto toScreen = [&](float wx, float wy, float lift, float& sx, float& sy) {
 				if (const Vec3 size = view->worldSize(); map.wrapX && size.x > 0)
-					while (std::abs(wx - camera.target.x) > size.x / 2)
-						wx += wx < camera.target.x ? size.x : -size.x;
+					if (!wrapNear(wx, camera.target.x, size.x))
+						return false;
 				XMFLOAT4 c;
 				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + lift, 1), vp));
 				if (c.w <= 0)
@@ -2189,8 +2208,8 @@ namespace oc4::render
 				float wx = (float(p.x) + 0.5f) * plot(), wy = (float(p.y) + 0.5f) * plot();
 				// (on a wrapping map, the copy of the plot nearest the camera)
 				if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0)
-					while (std::abs(wx - camera.target.x) > size.x / 2)
-						wx += wx < camera.target.x ? size.x : -size.x;
+					if (!wrapNear(wx, camera.target.x, size.x))
+						return false;
 				XMFLOAT4 c;
 				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + 2, 1), vp));
 				if (c.w <= 0)
