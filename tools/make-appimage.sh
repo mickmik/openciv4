@@ -3,9 +3,11 @@
 # have (Python 2.7 and its standard library, the game core, an FFmpeg reduced to the game's Bink
 # movies), and a start script that finds Beyond the Sword in Steam (tools/appimage/AppRun). Nothing
 # of the game is in it: each player needs the game, from Steam (its Windows version).
-#   tools/make-appimage.sh [--jobs N]
+#   tools/make-appimage.sh [--jobs N] [--update-url URL]
 # Builds into build/appimage (with $ORIGIN library paths, apart from build/linux) and writes
-# build/appimage/OpenCiv4-x86_64.AppImage. Needs what tools/setup-linux.sh --build needs, and
+# build/appimage/OpenCiv4-x86_64.AppImage, with OpenCiv4-x86_64.AppImage.version beside it (its
+# version and SHA-256). With --update-url, the image looks at each start for these two files at
+# URL and replaces itself when the version there differs: publishing is copying them there. Needs what tools/setup-linux.sh --build needs, and
 # mksquashfs (squashfs-tools). The image runs on distributions as recent as the build machine's
 # (glibc, libstdc++), with a Vulkan driver.
 set -euo pipefail
@@ -15,10 +17,12 @@ ext="${OC4_EXTERNAL:-$root/external}"
 dl="$ext/downloads"
 out="$root/build/appimage"
 jobs=$(nproc)
+update_url=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--jobs) jobs="$2"; shift ;;
-		-h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+		--update-url) update_url="${2%/}"; shift ;;
+		-h|--help) sed -n '2,12p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -109,6 +113,12 @@ install -m 755 "$root/tools/appimage/AppRun" "$app/AppRun"
 cp "$root/tools/appimage/openciv4.desktop" "$root/tools/appimage/openciv4.svg" "$app/"
 ln -s openciv4.svg "$app/.DirIcon"
 
+# Its version (the build's time and commit), and where its updates are.
+version="$(date -u +%Y%m%d.%H%M%S)-$(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo local)"
+mkdir -p "$app/usr/share/openciv4"
+echo "$version" >"$app/usr/share/openciv4/version"
+[[ -z "$update_url" ]] || echo "$update_url" >"$app/usr/share/openciv4/update-url"
+
 # Nothing of the game: no file of its kinds may have come in.
 if find "$app" -iregex '.*\.\(fpk\|nif\|kf\|kfm\|dds\|tga\|bik\|xml\|CivBeyondSwordSave\)' | grep -q .; then
 	echo "files of the game's kinds in $app" >&2
@@ -121,4 +131,5 @@ mksquashfs "$app" "$out/image.squashfs" -root-owned -noappend -comp zstd -quiet 
 cat "$dl/appimage-runtime-x86_64-20251108" "$out/image.squashfs" >"$image"
 rm -f "$out/image.squashfs"
 chmod +x "$image"
-echo "built: $image ($(du -h "$image" | cut -f1))"
+printf 'version=%s\nsha256=%s\n' "$version" "$(sha256sum "$image" | cut -d' ' -f1)" >"$image.version"
+echo "built: $image ($(du -h "$image" | cut -f1)), version $version${update_url:+, updates from $update_url}"

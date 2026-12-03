@@ -2,10 +2,50 @@
 # The AppImage's entry: finds Beyond the Sword (a Steam library, or OC4_CIV4_DIR / CIV4), starts
 # the engine (its menu when no option is given), then waits for the copies of itself the engine
 # starts when it leaves a game for another (a load from the game, the main menu): the image is
-# unmounted when this script ends.
+# unmounted when this script ends. First, an update, when the image has an address for them.
 here=$(dirname "$(readlink -f "$0")")
 exe="$here/usr/bin/oc4core"
 game="Sid Meier's Civilization IV Beyond the Sword"
+
+# Updates, when the image was built with an address for them (make-appimage.sh --update-url): a
+# newer image there replaces this file, then starts in its place. Without the network, or where
+# the file cannot be replaced, or with OC4_NO_UPDATE set, the game starts as it is.
+update() {
+	url=$(cat "$here/usr/share/openciv4/update-url" 2>/dev/null)
+	[ -n "$url" ] && [ -n "${APPIMAGE:-}" ] && [ -z "${OC4_NO_UPDATE:-}" ] || return 0
+	command -v curl >/dev/null 2>&1 || return 0
+	info=$(curl -fsSL --max-time 5 "$url/OpenCiv4-x86_64.AppImage.version" 2>/dev/null) || return 0
+	new=$(printf '%s\n' "$info" | sed -n 's/^version=//p')
+	sum=$(printf '%s\n' "$info" | sed -n 's/^sha256=//p')
+	[ -n "$new" ] && [ -n "$sum" ] || return 0
+	[ "$new" != "$(cat "$here/usr/share/openciv4/version" 2>/dev/null)" ] || return 0
+	[ -w "$APPIMAGE" ] && [ -w "$(dirname "$APPIMAGE")" ] || return 0
+
+	part="$(dirname "$APPIMAGE")/.OpenCiv4-update-$$"
+	fetch() { curl -fsSL --max-time 600 -o "$part" "$url/OpenCiv4-x86_64.AppImage"; }
+	if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+		# a bar that moves while it downloads, closed here: zenity does not always close by itself
+		while sleep 1; do echo "# Mise à jour d'OpenCiv4…"; done |
+			zenity --progress --pulsate --no-cancel --title="OpenCiv4" \
+				--text="Mise à jour d'OpenCiv4…" 2>/dev/null &
+		bar=$!
+		fetch
+		status=$?
+		kill "$bar" 2>/dev/null
+	else
+		echo "OpenCiv4 : mise à jour…" >&2
+		fetch
+		status=$?
+	fi
+	if [ "$status" = 0 ] && echo "$sum  $part" | sha256sum -c --quiet - >/dev/null 2>&1 &&
+		chmod 755 "$part" && mv -f "$part" "$APPIMAGE"; then
+		# the new image, once: it does not look again, should the address still give another
+		# version
+		OC4_NO_UPDATE=1 exec "$APPIMAGE" "$@"
+	fi
+	rm -f "$part"
+}
+update "$@"
 
 is_root() { [ -n "$1" ] && [ -d "$1/Assets" ] && [ -d "$1/Beyond the Sword" ]; }
 
