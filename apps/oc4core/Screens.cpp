@@ -781,6 +781,57 @@ if _walls:
 		return m_active;
 	}
 
+	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable)
+	{
+		if (!m_menu)
+			return;
+		try
+		{
+			py::list rows;
+			for (const LobbyRow& r : seats)
+				rows.append(py::make_tuple(r.seat, r.here, py::bytes(r.leader), py::bytes(r.civilization)));
+			py::module_::import("oc4menu").attr("setLobby")(rows, mine, launchable);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	std::optional<std::pair<std::string, std::string>> Screens::takeLobbyPick()
+	{
+		if (!m_menu)
+			return std::nullopt;
+		try
+		{
+			const py::object pick = py::module_::import("oc4menu").attr("takeLobbyPick")();
+			if (pick.is_none())
+				return std::nullopt;
+			const py::tuple t = pick.cast<py::tuple>();
+			return std::pair{ t[0].cast<std::string>(), t[1].cast<std::string>() };
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return std::nullopt;
+		}
+	}
+
+	bool Screens::takeLobbyLaunch()
+	{
+		if (!m_menu)
+			return false;
+		try
+		{
+			return py::module_::import("oc4menu").attr("takeLobbyLaunch")().cast<bool>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return false;
+		}
+	}
+
 	void Screens::setWaiting(const std::string& role, const std::string& headline, const std::vector<std::string>& lines, const std::string& address,
 		int here, int players)
 	{

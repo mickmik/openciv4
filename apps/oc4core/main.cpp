@@ -2270,6 +2270,19 @@ namespace
 			m_screens.setWaiting(role, headline, lines, address, here, players);
 		}
 
+		// The room before a new game (Net's), and what this player did in it: see
+		// host::Screens::setLobby.
+		void setLobby(const std::optional<host::Net::Lobby>& lobby, bool launchable)
+		{
+			std::vector<host::Screens::LobbyRow> rows;
+			if (lobby)
+				for (const host::Net::LobbySeat& seat : lobby->seats)
+					rows.push_back({ seat.seat, seat.here, seat.leader, seat.civilization });
+			m_screens.setLobby(rows, lobby ? lobby->mine : -1, launchable);
+		}
+		std::optional<std::pair<std::string, std::string>> takePick() { return m_screens.takeLobbyPick(); }
+		bool takeLaunch() { return m_screens.takeLobbyLaunch(); }
+
 		// One frame of it; false once the player cancels (its button, Esc) or closes the window.
 		bool frame()
 		{
@@ -2298,6 +2311,107 @@ namespace
 
 	// Joins the multiplayer game at an address, from the waiting room (asking for the seat this
 	// player had in it before, if any): true with the host's welcome; false when it cannot (why, for the player to read) or the player cancels (no why).
+	// The way in from the Internet for a multiplayer game's host: the home router asked to open the
+	// port (until the program ends).
+	host::PortMap& theWayIn()
+	{
+		static host::PortMap wayIn;
+		return wayIn;
+	}
+
+	// A new multiplayer game's room, before the game is made: the host waits there for the others,
+	// each chooses a leader, and the host launches the game once everyone is there. The choices go
+	// into the game's slots (the host's into its own); then the others are told to join again, and
+	// the game is made, saved and hosted from its save as before. False when the host gives up
+	// (why: what to say then, if anything).
+	bool hostLobby(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title, Options& played, std::string& why)
+	{
+		const bool french = utility.getCurrentLanguage() == 1;
+		host::Net& net = host::Net::get();
+		try
+		{
+			net.listen(static_cast<uint16_t>(played.hostPort));
+		}
+		catch (const std::exception& e)
+		{
+			std::printf("  %s\n", e.what());
+			why = french ? std::format("Impossible d'attendre les autres joueurs sur le port {}.\nUn autre programme l'utilise peut-être : réessaie dans une minute.", played.hostPort)
+						 : std::format("Cannot wait for the other players on port {}.\nAnother program may be using it: try again in a minute.", played.hostPort);
+			return false;
+		}
+		std::printf("\nmultiplayer: the room before the game, on port %d, for %d players\n", played.hostPort, played.humans);
+		WaitingRoom room(opt, window, utility, title);
+		bool gaveUp = false;
+		host::PortMap& wayIn = theWayIn();
+		host::PortMap::Result way;
+		{
+			room.set("host", french ? "Ouverture du passage dans ta box…" : "Asking your router to open the way in…");
+			auto asked = std::async(std::launch::async, [&] { return wayIn.open(static_cast<uint16_t>(played.hostPort)); });
+			while (!gaveUp && asked.wait_for(std::chrono::milliseconds(16)) != std::future_status::ready)
+				gaveUp = !room.frame();
+			way = asked.get();
+		}
+		const host::WayInText said = host::wayInText(way, played.hostPort, french);
+		std::printf("  multiplayer: %s%s%s\n", said.headline.c_str(), said.address.empty() ? "" : ": ", said.address.c_str());
+		for (const std::string& line : said.lines)
+			std::printf("  multiplayer: %s\n", line.c_str());
+		std::fflush(stdout);
+		if (!said.address.empty())
+			render::MapWindow::copyText(said.address);
+		net.openLobby(played.humans, played.game.leader, played.game.civilization);
+		bool launched = false;
+		while (!gaveUp && !launched)
+		{
+			net.lobbyFrame();
+			const auto lobby = net.lobby();
+			int here = 0;
+			if (lobby)
+				for (const host::Net::LobbySeat& seat : lobby->seats)
+					here += seat.here ? 1 : 0;
+			const bool everyone = lobby && here == int(lobby->seats.size());
+			room.set("host", said.headline, said.lines, said.address, here, played.humans);
+			room.setLobby(lobby, everyone);
+			if (const auto pick = room.takePick())
+				net.pickInLobby(pick->first, pick->second);
+			launched = room.takeLaunch() && everyone;
+			if (!launched)
+			{
+				gaveUp = !room.frame();
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			}
+		}
+		if (gaveUp)
+		{
+			std::printf("  multiplayer: the host gave up waiting for the others\n");
+			wayIn.close();
+			net.stop();
+			return false;
+		}
+		// (each seat's choice, when it is one of this game's: the host's its own, the others' their slots)
+		const auto known = [](const std::string& type) { return !type.empty() && GC.getInfoTypeForString(type.c_str(), true) >= 0; };
+		if (const auto lobby = net.lobby())
+			for (const host::Net::LobbySeat& seat : lobby->seats)
+			{
+				const bool chosen = known(seat.leader) && known(seat.civilization);
+				std::printf("  multiplayer: player %d plays %s\n", seat.seat + 1, chosen ? seat.leader.c_str() : "at random");
+				if (seat.seat == 0)
+				{
+					played.game.leader = chosen ? seat.leader : std::string();
+					played.game.civilization = chosen ? seat.civilization : std::string();
+				}
+				else if (chosen)
+				{
+					host::SlotSetting slot;
+					slot.status = host::SlotSetting::Status::AI; // (a human's once hosted: setupMultiplayer)
+					slot.leader = seat.leader;
+					slot.civilization = seat.civilization;
+					played.game.slots[seat.seat] = slot;
+				}
+			}
+		net.launchLobby();
+		return true;
+	}
+
 	// (otherGame: what the host plays with, when it is not what this player does; why is then empty)
 	bool joinFromRoom(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title, const std::string& address,
 		int wantedSeat, host::Net::Welcome& welcome, std::string& why, std::optional<std::string>& otherGame)
@@ -2306,15 +2420,29 @@ namespace
 		WaitingRoom room(opt, window, utility, title);
 		host::Net& net = host::Net::get();
 		std::atomic<int> stage = 0; // (1 linked, 2 welcomed, -1 failed)
+		std::atomic<int> seat = wantedSeat;
+		std::atomic<bool> rehosted = false; // (the host makes the game, or starts it again: it is joined again once it is up)
 		std::string error;
 		std::thread joining([&] {
 			try
 			{
-				// (a host that starts its game again from a save, for a player who came back, says
-				// so: it is joined again once it is up)
+				// (a host that starts its game again from a save, for a player who came back, or
+				// that makes the game chosen in its room, says so: it is joined again once it is
+				// up, for the seat it gave in its room if any; making a large map takes a while)
 				for (;;)
 				{
-					net.join(address, wantedSeat);
+					for (const auto since = std::chrono::steady_clock::now();;)
+						try
+						{
+							net.join(address, seat);
+							break;
+						}
+						catch (const std::runtime_error& e)
+						{
+							if (!rehosted || std::string_view(e.what()).find("cancelled") != std::string_view::npos ||
+								std::chrono::steady_clock::now() - since > std::chrono::minutes(10))
+								throw;
+						}
 					stage = 1;
 					try
 					{
@@ -2323,9 +2451,12 @@ namespace
 					}
 					catch (const std::runtime_error& e)
 					{
+						if (const auto lobby = net.lobby(); lobby && lobby->mine >= 0)
+							seat = lobby->mine;
 						net.stop();
 						if (std::string_view(e.what()).find("rehost") == std::string_view::npos)
 							throw;
+						rehosted = true;
 						stage = 0;
 						std::this_thread::sleep_for(std::chrono::seconds(2));
 					}
@@ -2346,10 +2477,18 @@ namespace
 		bool cancelled = false;
 		while (stage >= 0 && stage < 2 && !cancelled)
 		{
-			if (stage == 0)
+			const auto lobby = stage == 1 ? net.lobby() : std::nullopt;
+			if (stage == 0 && rehosted)
+				room.set("join", french ? "L'hôte prépare la partie…" : "The host is making the game…");
+			else if (stage == 0)
 				room.set("join", french ? "Connexion à " + address + "…" : "Reaching " + address + "…");
+			else if (lobby)
+				room.set("join", french ? "Connecté. L'hôte lance la partie quand tout le monde est là." : "Linked. The host launches the game once everyone is here.");
 			else
 				room.set("join", french ? "Connecté. La partie commence dès que tous les joueurs sont là." : "Linked. The game starts once all the players are here.");
+			room.setLobby(lobby, false);
+			if (const auto pick = room.takePick(); pick && lobby)
+				net.pickInLobby(pick->first, pick->second);
 			cancelled = !room.frame();
 			std::this_thread::sleep_for(std::chrono::milliseconds(16));
 		}
@@ -2784,6 +2923,16 @@ int wmain(int argc, wchar_t** argv)
 						try
 						{
 							session.checkNewGame(played.game);
+							// (a multiplayer game: its room first, where each player chooses a leader)
+							if (played.hostPort > 0)
+							{
+								if (!hostLobby(opt, *menuWindow, utility, title, played, message))
+								{
+									menuOpt.menuPage = "multi";
+									continue;
+								}
+								session.checkNewGame(played.game);
+							}
 							break;
 						}
 						catch (const std::exception& e)
@@ -2915,7 +3064,7 @@ int wmain(int argc, wchar_t** argv)
 				bool gaveUp = false;
 				// The way in from the Internet: the home router asked to open the port (until the
 				// program ends), and the address to give the others said.
-				static host::PortMap wayIn;
+				host::PortMap& wayIn = theWayIn();
 				host::PortMap::Result way;
 				{
 					if (room)

@@ -35,6 +35,8 @@ namespace oc4::host
 			kPing = 6,    // either way, every second: still here (read and dropped)
 			kNotice = 7,  // the host to everyone: of the game itself (Net::Notice, the seats it is about)
 			kGame = 8,    // the host to a player who said hello: what its game is played with (Net::setGame)
+			kPick = 9,    // a player to the host, in the waiting room before a new game: its leader and civilization
+			kLobby = 10,  // the host to each player then: who is there and what each chose (Net::Lobby)
 		};
 
 		// A link that says nothing for this long is gone, though its socket is still open: a
@@ -233,6 +235,7 @@ namespace oc4::host
 		std::thread reader;
 		std::atomic<bool> alive = true;
 		std::atomic<uint32_t> acked = 0; // frames it has run
+		std::string leader, civilization; // (the host's, in the waiting room: what the player chose)
 
 		bool send(uint8_t type, const Bytes& payload)
 		{
@@ -276,6 +279,14 @@ namespace oc4::host
 			throw std::runtime_error("multiplayer: no socket");
 		DWORD v6only = 0; // (IPv4 players too)
 		setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+#ifndef _WIN32
+		// (the port again at once, though the links of a game just closed on it still wait out their
+		// end: a host that makes the game chosen in its room, or starts one again, listens again
+		// right after. Windows lets it be bound so already; its SO_REUSEADDR would let another
+		// program take it.)
+		int reuse = 1;
+		setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#endif
 		sockaddr_in6 addr{};
 		addr.sin6_family = AF_INET6;
 		addr.sin6_port = htons(port);
@@ -322,37 +333,9 @@ namespace oc4::host
 			const SOCKET s = ::accept(SOCKET(m_listener), nullptr, nullptr);
 			if (s == INVALID_SOCKET)
 				throw std::runtime_error("multiplayer: accept failed");
-			prepare(s);
-			auto link = std::make_unique<Link>();
-			link->socket = s;
-			uint8_t type = 0;
-			Bytes payload;
-			if (!link->receive(type, payload) || type != kHello)
+			auto link = greet(s);
+			if (!link)
 			{
-				closesocket(s);
-				--i;
-				continue;
-			}
-			// (its game: what it plays with, when it says; an older player says nothing of it)
-			std::optional<std::string> game;
-			if (Cursor c{ payload }; payload.size() >= 4)
-			{
-				link->wanted = int(c.u32());
-				if (payload.size() > 4)
-					if (std::string g = c.text(); c.ok)
-						game = std::move(g);
-			}
-			// The host's own game, for the player to see whether it plays with the same. A player
-			// with another is not one of the game's: it goes once it has heard (the link kept aside
-			// until then: closed now, what it is sent might not reach it).
-			Bytes ours;
-			putText(ours, m_game);
-			link->send(kGame, ours);
-			if (game && *game != m_game)
-			{
-				std::printf("  multiplayer: a player with another game came, and goes again\n");
-				std::lock_guard lock(m_mutex);
-				m_gone.push_back(std::move(link));
 				--i;
 				continue;
 			}
@@ -363,6 +346,185 @@ namespace oc4::host
 			}
 			startPinging();
 		}
+	}
+
+	std::unique_ptr<Net::Link> Net::greet(uintptr_t socket)
+	{
+		const SOCKET s = SOCKET(socket);
+		prepare(s);
+		auto link = std::make_unique<Link>();
+		link->socket = s;
+		uint8_t type = 0;
+		Bytes payload;
+		if (!link->receive(type, payload) || type != kHello)
+		{
+			closesocket(s);
+			return nullptr;
+		}
+		// (its game: what it plays with, when it says; an older player says nothing of it)
+		std::optional<std::string> game;
+		if (Cursor c{ payload }; payload.size() >= 4)
+		{
+			link->wanted = int(c.u32());
+			if (payload.size() > 4)
+				if (std::string g = c.text(); c.ok)
+					game = std::move(g);
+		}
+		// The host's own game, for the player to see whether it plays with the same. A player
+		// with another is not one of the game's: it goes once it has heard (the link kept aside
+		// until then: closed now, what it is sent might not reach it).
+		Bytes ours;
+		putText(ours, m_game);
+		link->send(kGame, ours);
+		if (game && *game != m_game)
+		{
+			std::printf("  multiplayer: a player with another game came, and goes again\n");
+			std::lock_guard lock(m_mutex);
+			m_gone.push_back(std::move(link));
+			return nullptr;
+		}
+		return link;
+	}
+
+	void Net::openLobby(int players, std::string leader, std::string civilization)
+	{
+		std::lock_guard lock(m_mutex);
+		m_lobby = {};
+		m_lobby.mine = 0;
+		for (int seat = 0; seat < players; ++seat)
+			m_lobby.seats.push_back({ seat, seat == 0, seat == 0 ? leader : std::string(), seat == 0 ? civilization : std::string() });
+		m_lobbyChanged = true;
+	}
+
+	void Net::pickInLobby(std::string leader, std::string civilization)
+	{
+		if (m_host)
+		{
+			std::lock_guard lock(m_mutex);
+			if (!m_lobby.seats.empty())
+			{
+				m_lobby.seats[0].leader = std::move(leader);
+				m_lobby.seats[0].civilization = std::move(civilization);
+				m_lobbyChanged = true;
+			}
+			return;
+		}
+		Bytes b;
+		putText(b, leader);
+		putText(b, civilization);
+		std::lock_guard lock(m_mutex);
+		if (!m_links.empty() && m_links.front()->alive)
+			m_links.front()->send(kPick, b);
+	}
+
+	bool Net::lobbyFrame()
+	{
+		// (who comes: at most one a frame, the window's frames between)
+		fd_set ready;
+		FD_ZERO(&ready);
+		FD_SET(SOCKET(m_listener), &ready);
+		timeval none{ 0, 0 };
+		if (::select(int(m_listener) + 1, &ready, nullptr, nullptr, &none) > 0)
+			if (const SOCKET s = ::accept(SOCKET(m_listener), nullptr, nullptr); s != INVALID_SOCKET)
+				if (auto link = greet(s))
+				{
+					std::lock_guard lock(m_mutex);
+					auto free = std::find_if(m_lobby.seats.begin(), m_lobby.seats.end(), [](const LobbySeat& seat) { return !seat.here; });
+					if (free == m_lobby.seats.end())
+					{
+						std::printf("  multiplayer: a player came, but every seat is taken\n");
+						m_gone.push_back(std::move(link));
+					}
+					else
+					{
+						free->here = true;
+						free->leader.clear();
+						free->civilization.clear();
+						link->seat = free->seat;
+						std::printf("  multiplayer: player %d came to the waiting room\n", link->seat + 1);
+						Link& l = *link;
+						m_links.push_back(std::move(link));
+						l.reader = std::thread([this, &l] { readLoop(l); });
+						m_lobbyChanged = true;
+					}
+				}
+		startPinging();
+		// (who went, and what each chose)
+		std::unique_lock lock(m_mutex);
+		for (auto it = m_links.begin(); it != m_links.end();)
+		{
+			Link& l = **it;
+			if (l.alive)
+			{
+				for (LobbySeat& seat : m_lobby.seats)
+					if (seat.seat == l.seat && (seat.leader != l.leader || seat.civilization != l.civilization))
+					{
+						seat.leader = l.leader;
+						seat.civilization = l.civilization;
+						m_lobbyChanged = true;
+					}
+				++it;
+				continue;
+			}
+			std::printf("  multiplayer: player %d left the waiting room\n", l.seat + 1);
+			for (LobbySeat& seat : m_lobby.seats)
+				if (seat.seat == l.seat)
+					seat = { seat.seat, false, {}, {} };
+			std::unique_ptr<Link> gone = std::move(*it);
+			it = m_links.erase(it);
+			lock.unlock();
+			if (gone->reader.joinable())
+				gone->reader.join();
+			lock.lock();
+			m_gone.push_back(std::move(gone));
+			m_lobbyChanged = true;
+		}
+		if (!m_lobbyChanged)
+			return false;
+		m_lobbyChanged = false;
+		// (each player told the room, with its own seat)
+		for (auto& link : m_links)
+		{
+			Bytes b;
+			put32(b, uint32_t(link->seat));
+			put32(b, uint32_t(m_lobby.seats.size()));
+			for (const LobbySeat& seat : m_lobby.seats)
+			{
+				put32(b, uint32_t(seat.seat));
+				put32(b, seat.here ? 1 : 0);
+				putText(b, seat.leader);
+				putText(b, seat.civilization);
+			}
+			link->send(kLobby, b);
+		}
+		return true;
+	}
+
+	std::optional<Net::Lobby> Net::lobby() const
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_lobby.seats.empty())
+			return std::nullopt;
+		return m_lobby;
+	}
+
+	void Net::launchLobby()
+	{
+		// (each player joins again, for its seat, the game made from the room once its host is up)
+		Bytes b;
+		put32(b, uint32_t(Notice::Rehost));
+		put32(b, 0);
+		std::vector<Link*> links;
+		{
+			std::lock_guard lock(m_mutex);
+			for (auto& link : m_links)
+				links.push_back(link.get());
+		}
+		for (Link* link : links)
+			link->send(kNotice, b);
+		stop();
+		std::lock_guard lock(m_mutex);
+		m_lobby = {};
 	}
 
 	void Net::welcome(const std::vector<int>& seats, const std::vector<int>& humans, const Bytes& save)
@@ -420,6 +582,7 @@ namespace oc4::host
 			m_notices.clear();
 			m_rehost = false;
 			m_hostGame.reset();
+			m_lobby = {};
 		}
 		// (the host may still be loading its game: half a minute of tries, each given up after a few
 		// seconds, and all of them as soon as the player cancels: cancelJoin)
@@ -552,6 +715,34 @@ namespace oc4::host
 				std::lock_guard lock(m_mutex);
 				m_hostGame = std::move(game);
 				g_welcomed.notify_all();
+			}
+			else if (type == kLobby && !m_host)
+			{
+				Lobby lobby;
+				lobby.mine = int(c.u32());
+				const uint32_t n = c.u32();
+				for (uint32_t i = 0; i < n && c.ok; ++i)
+				{
+					LobbySeat seat;
+					seat.seat = int(c.u32());
+					seat.here = c.u32() != 0;
+					seat.leader = c.text();
+					seat.civilization = c.text();
+					lobby.seats.push_back(std::move(seat));
+				}
+				if (!c.ok)
+					break;
+				std::lock_guard lock(m_mutex);
+				m_lobby = std::move(lobby);
+			}
+			else if (type == kPick && m_host)
+			{
+				std::string leader = c.text(), civilization = c.text();
+				if (!c.ok)
+					break;
+				std::lock_guard lock(m_mutex);
+				link.leader = std::move(leader);
+				link.civilization = std::move(civilization);
 			}
 			else if (type == kWelcome && !m_host)
 			{
