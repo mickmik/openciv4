@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -58,6 +59,16 @@ namespace oc4::host
 
 		static Net& get();
 
+		// What this game is played with (a mod and its version: the others must play with the
+		// same), as one text; the host says it to each player who comes, a player to the host.
+		void setGame(std::string game) { m_game = std::move(game); }
+		const std::string& game() const { return m_game; }
+		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).
+		struct OtherGame : std::runtime_error
+		{
+			explicit OtherGame(const std::string& game) : std::runtime_error(game) {}
+		};
+
 		bool active() const { return m_active; }
 		bool isHost() const { return m_host; }
 
@@ -68,7 +79,8 @@ namespace oc4::host
 		void welcome(const std::vector<int>& seats, const std::vector<int>& humans, const Bytes& save);
 		// A player who joins: the host's address ("name:port") and the seat it had in this game
 		// before, if any (it gets it again when it is free), then the host's answer (blocking;
-		// "multiplayer: rehost" thrown when the host starts the game again instead: join again).
+		// "multiplayer: rehost" thrown when the host starts the game again instead: join again;
+		// OtherGame when the host plays with another game than this one).
 		void join(const std::string& address, int wantedSeat = -1);
 		Welcome awaitWelcome();
 		// The frames begin (the host makes them from now on).
@@ -137,5 +149,7 @@ namespace oc4::host
 		std::string m_problem;                   // out of sync, a lost link
 		uint32_t m_matched = 0;                  // the host's: checksums that agreed
 		std::deque<Welcome> m_welcomes;
+		std::string m_game;                      // setGame
+		std::optional<std::string> m_hostGame;   // a player's: what the host said it plays with
 	};
 }

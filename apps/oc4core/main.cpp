@@ -1970,6 +1970,51 @@ namespace
 		std::string whyNot;
 	};
 
+	// A mod's version, as it tells it in Assets/oc4-mod-version.txt (its first line: what a mod
+	// built for OpenCiv4 writes there when it is installed); none without that file.
+	std::string modVersion(const fs::path& modDir)
+	{
+		std::ifstream file(modDir / "Assets" / "oc4-mod-version.txt");
+		std::string line;
+		std::getline(file, line);
+		while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back())))
+			line.pop_back();
+		return line;
+	}
+
+	// What a multiplayer game is played with, for every player to have the same (Net::setGame):
+	// nothing for Beyond the Sword; a mod's folder name, then a line with its version.
+	std::string gameIdentity(const std::optional<fs::path>& modDir)
+	{
+		return modDir ? utf8Path(modDir->filename()) + "\n" + modVersion(*modDir) : std::string();
+	}
+
+	// A host's game (gameIdentity) that this player has too: the mod's program to join with.
+	std::optional<KnownMod> sameGameHere(const fs::path& btsDir, const std::string& game)
+	{
+		if (game.empty())
+			return KnownMod{ "", {}, thisProgram() };
+		const size_t cut = game.find('\n');
+		const std::string name = game.substr(0, cut), version = cut == std::string::npos ? "" : game.substr(cut + 1);
+		const fs::path mod = fs::path("Mods") / fs::u8path(name);
+		if (std::error_code ec; name.empty() || name.find_first_of("/\\") != std::string::npos || name == ".." ||
+			!fs::is_directory(btsDir / mod / "Assets", ec) || modVersion(btsDir / mod) != version)
+			return std::nullopt;
+		return KnownMod{ "Mods\\" + name + "\\", mod, thisProgram() };
+	}
+
+	// Why this player cannot join a host's game (gameIdentity), to tell it.
+	std::string otherGameWhy(const fs::path& btsDir, const std::string& game, bool french)
+	{
+		const std::string name = game.substr(0, game.find('\n'));
+		std::error_code ec;
+		if (!fs::is_directory(btsDir / "Mods" / fs::u8path(name) / "Assets", ec))
+			return french ? "L'autre joueur joue avec le mod « " + name + " ».\nIl n'est pas installé ici : installe-le, puis rejoins la partie."
+						  : "The other player plays with the mod \"" + name + "\".\nIt is not installed here: install it, then join the game.";
+		return french ? "L'autre joueur a une autre version du mod « " + name + " ».\nIl faut la même des deux côtés : mettez-vous à jour."
+					  : "The other player has another version of the mod \"" + name + "\".\nBoth need the same one: update it.";
+	}
+
 	std::vector<ModChoice> modChoices(const fs::path& btsDir, const std::string& playing)
 	{
 		std::vector<ModChoice> mods;
@@ -2028,6 +2073,8 @@ namespace
 		for (std::string& a : strings)
 			argv.push_back(a.data());
 		argv.push_back(nullptr);
+		// (it chooses its own game core: this mod's, if it is one, only if it plays this mod too)
+		host::forgetModGameCore();
 		pid_t child = 0;
 		if (posix_spawn(&child, argv[0], nullptr, nullptr, argv.data(), environ) != 0)
 			std::fprintf(stderr, "cannot start %s\n", argv[0]);
@@ -2251,8 +2298,9 @@ namespace
 
 	// Joins the multiplayer game at an address, from the waiting room (asking for the seat this
 	// player had in it before, if any): true with the host's welcome; false when it cannot (why, for the player to read) or the player cancels (no why).
+	// (otherGame: what the host plays with, when it is not what this player does; why is then empty)
 	bool joinFromRoom(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title, const std::string& address,
-		int wantedSeat, host::Net::Welcome& welcome, std::string& why)
+		int wantedSeat, host::Net::Welcome& welcome, std::string& why, std::optional<std::string>& otherGame)
 	{
 		const bool french = utility.getCurrentLanguage() == 1;
 		WaitingRoom room(opt, window, utility, title);
@@ -2284,6 +2332,11 @@ namespace
 				}
 				stage = 2;
 			}
+			catch (const host::Net::OtherGame& e)
+			{
+				otherGame = e.what();
+				stage = -1;
+			}
 			catch (const std::exception& e)
 			{
 				error = e.what();
@@ -2306,7 +2359,7 @@ namespace
 		if (stage == 2 && !cancelled)
 			return true;
 		net.stop();
-		if (cancelled)
+		if (cancelled || otherGame)
 			return false;
 		std::printf("  %s\n", error.c_str());
 		if (error.find("closed the link") != std::string::npos)
@@ -2469,6 +2522,8 @@ int wmain(int argc, wchar_t** argv)
 			// (its own game core, built for this platform: off Windows the program starts again with it)
 			host::useModGameCore(*modDir / "Assets");
 		}
+		// (in a multiplayer game, every player must play with it)
+		host::Net::get().setGame(gameIdentity(modDir));
 		// (what the menu and the waiting room are titled: the mod played, or the game)
 		const std::string gameTitle = modDir ? utf8Path(modDir->filename()) : "Civilization IV: Beyond the Sword";
 		// A save of another mod (or of none) played here before: the program of that mod loads it.
@@ -2684,11 +2739,26 @@ int wmain(int argc, wchar_t** argv)
 						// cancels: the menu's multiplayer page again, saying why)
 						std::printf("\nmultiplayer: joining %s\n", choice->join.c_str());
 						message.clear();
-						if (joinFromRoom(opt, *menuWindow, utility, title, choice->join, wantedSeat, joined, message))
+						std::optional<std::string> otherGame;
+						if (joinFromRoom(opt, *menuWindow, utility, title, choice->join, wantedSeat, joined, message, otherGame))
 						{
 							played.join = choice->join;
 							haveJoined = true;
 							break;
+						}
+						if (otherGame)
+						{
+							// The host plays with another mod: this one's program again, with the host's
+							// mod when it is here in the same version (it joins at once from its
+							// waiting room); otherwise the menu again, saying what is missing.
+							if (const auto same = sameGameHere(btsDir, *otherGame))
+							{
+								std::printf("\nmultiplayer: the host plays with %s: starting again with it\n", same->folder.empty() ? "no mod" : same->folder.c_str());
+								startAgain(opt, *same, { L"--menu-join", fs::u8path(choice->join).wstring(), L"--seat", std::to_wstring(wantedSeat) });
+								return 0;
+							}
+							message = otherGameWhy(btsDir, *otherGame, utility.getCurrentLanguage() == 1);
+							std::printf("\nmultiplayer: the host plays with another game\n");
 						}
 						menuOpt.menuPage = "multi";
 						continue;

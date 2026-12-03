@@ -32,4 +32,8 @@ namespace oc4::host
 	// running, or when starting again failed (the vanilla one runs, saying so). Nothing on Windows,
 	// where loadGameCore loads the mod's.
 	void useModGameCore(const std::filesystem::path& modAssets);
+
+	// Before this program starts another (another mod, or none): what useModGameCore set for it
+	// undone, so that the other finds its own game core, not this mod's (Linux).
+	void forgetModGameCore();
 }
