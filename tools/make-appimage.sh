@@ -3,11 +3,14 @@
 # have (Python 2.7 and its standard library, the game core, an FFmpeg reduced to the game's Bink
 # movies), and a start script that finds Beyond the Sword in Steam (tools/appimage/AppRun). Nothing
 # of the game is in it: each player needs the game, from Steam (its Windows version).
-#   tools/make-appimage.sh [--jobs N] [--update-url URL]
+#   tools/make-appimage.sh [--jobs N] [--update-url URL] [--mod <mod folder>]...
 # Builds into build/appimage (with $ORIGIN library paths, apart from build/linux) and writes
 # build/appimage/OpenCiv4-x86_64.AppImage, with OpenCiv4-x86_64.AppImage.version beside it (its
 # version and SHA-256). With --update-url, the image looks at each start for these two files at
-# URL and replaces itself when the version there differs: publishing is copying them there. Needs what tools/setup-linux.sh --build needs, and
+# URL and replaces itself when the version there differs: publishing is copying them there. Each
+# --mod brings a mod built for OpenCiv4 (its folder, with Assets/oc4-mod-version.txt), which the
+# image installs into the game's Mods folder at each start where it is not there in that version:
+# every player then has the same. Needs what tools/setup-linux.sh --build needs, and
 # mksquashfs (squashfs-tools). The image runs on distributions as recent as the build machine's
 # (glibc, libstdc++), with a Vulkan driver.
 set -euo pipefail
@@ -18,16 +21,21 @@ dl="$ext/downloads"
 out="$root/build/appimage"
 jobs=$(nproc)
 update_url=""
+mods=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--jobs) jobs="$2"; shift ;;
 		--update-url) update_url="${2%/}"; shift ;;
-		-h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+		--mod) mods+=("${2%/}"); shift ;;
+		-h|--help) sed -n '2,15p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
 done
 command -v mksquashfs >/dev/null || { echo "missing: mksquashfs (squashfs-tools)" >&2; exit 1; }
+for mod in "${mods[@]}"; do
+	[[ -s "$mod/Assets/oc4-mod-version.txt" ]] || { echo "not a mod with its version: $mod (no Assets/oc4-mod-version.txt)" >&2; exit 2; }
+done
 
 # the packages (Python 2.7 among them), without building
 "$root/tools/setup-linux.sh" --jobs "$jobs" >/dev/null
@@ -118,6 +126,11 @@ version="$(date -u +%Y%m%d.%H%M%S)-$(git -C "$root" rev-parse --short HEAD 2>/de
 mkdir -p "$app/usr/share/openciv4"
 echo "$version" >"$app/usr/share/openciv4/version"
 [[ -z "$update_url" ]] || echo "$update_url" >"$app/usr/share/openciv4/update-url"
+# The mods it brings (AppRun installs them).
+for mod in "${mods[@]}"; do
+	mkdir -p "$app/usr/share/openciv4/mods"
+	cp -rL "$mod" "$app/usr/share/openciv4/mods/"
+done
 
 # Nothing of the game: no file of its kinds may have come in.
 if find "$app" -iregex '.*\.\(fpk\|nif\|kf\|kfm\|dds\|tga\|bik\|xml\|CivBeyondSwordSave\)' | grep -q .; then
@@ -132,4 +145,4 @@ cat "$dl/appimage-runtime-x86_64-20251108" "$out/image.squashfs" >"$image"
 rm -f "$out/image.squashfs"
 chmod +x "$image"
 printf 'version=%s\nsha256=%s\n' "$version" "$(sha256sum "$image" | cut -d' ' -f1)" >"$image.version"
-echo "built: $image ($(du -h "$image" | cut -f1)), version $version${update_url:+, updates from $update_url}"
+echo "built: $image ($(du -h "$image" | cut -f1)), version $version${update_url:+, updates from $update_url}${mods[*]:+, with ${#mods[@]} mod(s)}"
