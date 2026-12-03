@@ -127,6 +127,7 @@ namespace oc4::host
 		std::wstring g_help; // the help shown now (CyInterface.getHelpString)
 		std::function<int(const std::string&, int)> g_textWidth; // how wide a text is in the window
 		render::MapWindow::UiDisplay g_display; // the window's, for the scale's choices
+		int g_maxAntiAliasing = 0;              // ... and the anti-aliasing's
 		std::function<int(const std::string&, int, int)> g_textHeight; // how high it is, wrapped at a width
 
 		// (before the window is up: its markup left out, a symbol about two letters wide)
@@ -271,6 +272,8 @@ namespace oc4::host
 		host.def("set_graphic_option", [&utility](int option, bool on) { utility.setGraphicOption(option, on); });
 		host.def("reset_graphic_options", [&utility] { utility.resetGraphicOptions(); });
 		host.def("set_ui_scale", [&utility](int percent) { utility.setUiScale(percent); });
+		host.def("set_antialiasing", [&utility](int level) { utility.setAntiAliasing(level); });
+		host.def("max_antialiasing", [] { return g_maxAntiAliasing; });
 		// W A S D panning: the profile's, as loaded; the player's, from the options' check box.
 		host.def("set_wasd_pan", [&utility](bool on) { utility.setWasdPan(on); });
 		host.def("choose_wasd_pan", [&utility](bool on) { utility.chooseWasdPan(on); });
@@ -910,6 +913,7 @@ if _walls:
 	{
 		// (a new scale: the next frame's size, which lays the screens out again)
 		window.setUiScale(m_utility.uiScale());
+		window.setAntiAliasing(m_utility.antiAliasing());
 		// (Ctrl+Shift+W in the window: the player's choice, kept in the profile)
 		if (const auto toggled = window.takeWasdPanToggle())
 		{
@@ -941,6 +945,7 @@ if _walls:
 		if (!m_menu) // (the main menu has no map to scroll)
 			window.setEdgeScroll(m_utility.edgeScroll());
 		g_display = window.uiDisplay();
+		g_maxAntiAliasing = window.maxAntiAliasing();
 		window.setUiTakesKeys(menuUp(), !m_menu);
 		// (new answers in a talk: the keyboard's choice was among the old ones, and Return is the
 		// talk's own again)

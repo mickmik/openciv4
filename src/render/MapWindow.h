@@ -300,6 +300,10 @@ namespace oc4::render
 		// straight down, north up). The camera glides there.
 		void setCameraAngles(float turnDegrees, float pitchDegrees, bool satellite);
 		void setYieldSymbols(std::array<std::string, 3> symbols);
+		// Anti-aliasing as the options choose it: 0 none, 1 two samples a pixel, 2 four, 3 eight
+		// (as many as the GPU takes); the most it takes, in the same steps.
+		void setAntiAliasing(int level);
+		int maxAntiAliasing() const;
 		void setWorldBuilder(bool on);
 
 		// The plots the game marks (in the window's coordinates): a circle on a plot, or the
