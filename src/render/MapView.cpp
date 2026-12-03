@@ -36,7 +36,9 @@ namespace oc4::render
 		constexpr int kSub = 8;          // terrain quads per plot side
 		constexpr size_t kMaxPlayers = 256;
 		constexpr std::array<float, 4> kDefaultGridLine = { 0, 0.5f, 1.0f / 128, 0 }; // a terrain without grid art: as BtS's land
-		constexpr size_t kGridTerrains = 64; // terrains with their own grid line (gridLines in the shader); more take the 64th's
+		constexpr size_t kMaxTerrainArts = 128; // terrain arts with their own detail texture and grid line (gridLines in the shader); more take the 128th's
+		constexpr uint32_t kArraySlices = 2048;    // Metal's most slices of a texture array: atlasTex has the first, atlas2Tex the rest
+		constexpr uint32_t kMaxAtlasSlices = 4096; // atlas tiles in all (sliceArt in the shader: a byte each)
 		constexpr uint16_t kNoOverlay = 0xFFFF;
 		// The culture borders' tiles (art/terrain/routes/rivers/noriverborder.dds and the rest):
 		// 512 texels a side, cells of a plot (128) in four columns and three rows.
@@ -60,20 +62,24 @@ cbuffer Terrain : register(b1, UNIFORMS)
 	uint showFog;
 	uint3 terrainPad;
 	float4 playerColors[256];
-	// By terrain, its grid line as the original paints it into the terrain's grid texture
+	// By terrain art, its grid line as the original paints it into the terrain's grid texture
 	// (<Grid> in CIV4ArtDefines_Terrain.xml): the ground under the line goes towards grey x by
 	// y (land: black by half; coast and ocean: white), z the line's width in plots.
-	float4 gridLines[64];
+	float4 gridLines[128];
+	// By atlas slice, a byte each: its terrain art (gridLines, the slice of details).
+	uint4 sliceArt[256];
 };
 
 Texture2D plots : register(t0, space2);          // 16-bit unorm: terrain, overlay terrain (hills, peaks), owner + 1, flags
-Texture2DArray atlas : register(t1, space2);     // 32 tiles per terrain
+Texture2DArray atlas : register(t1, space2);     // the terrains' tiles, the ones they use (sliceArt: whose): the first 2048
+Texture2DArray atlas2 : register(t10, space2);   // ... and the rest (a texture array has 2048 slices at most on Metal)
 Texture2DArray decals : register(t2, space2);    // features painted on the ground (flood plains)
-Texture2DArray details : register(t3, space2);   // the terrains' detail textures (grey around one half)
+Texture2DArray details : register(t3, space2);   // the terrain arts' detail textures (grey around one half)
 Texture2D cells : register(t4, space2);          // 16-bit unorm, two texels a tile: its layers lowest first (atlas slice | rotation << 14), 0xFFFF none
 Texture2D borders : register(t5, space2);        // the culture borders' tiles, four texels a plot corner: owner + 1, cell, slice of borderArt, quarter turns (clockwise)
 Texture2DArray borderArt : register(t6, space2); // the original's border tiles (noriverborder.dds, the rivers' BorderFiles...): their alpha
 SamplerState atlasSampler : register(s1, space2);
+SamplerState atlas2Sampler : register(s10, space2);
 SamplerState borderArtSampler : register(s6, space2);
 SamplerState decalSampler : register(s2, space2);
 SamplerState detailSampler : register(s3, space2);
@@ -137,6 +143,8 @@ float4 tile(uint slice, uint rotation, float2 uv, float2 dx, float2 dy)
 		dx = float2(-dx.y, dx.x);
 		dy = float2(-dy.y, dy.x);
 	}
+	[branch] if (slice >= 2048)
+		return atlas2.SampleGrad(atlas2Sampler, float3(uv, slice - 2048), dx, dy);
 	return atlas.SampleGrad(atlasSampler, float3(uv, slice), dx, dy);
 }
 
@@ -270,11 +278,12 @@ float4 PSTerrain(PSIn i) : SV_Target
 		if (e == 0xFFFF)
 			break;
 		uint slice = e & 0x3FFF;
+		uint art = (sliceArt[slice >> 4][(slice >> 2) & 3] >> ((slice & 3) * 8)) & 0xFF;
 		float4 s = tile(slice, e >> 14, uv, dx, dy);
-		float3 ds = details.Sample(detailSampler, float3(dp, slice >> 5)).rgb;
+		float3 ds = details.Sample(detailSampler, float3(dp, art)).rgb;
 		color = step == 0 ? s.rgb : lerp(color, s.rgb, s.a);
 		detail = step == 0 ? ds : lerp(detail, ds, s.a);
-		float4 gl = gridLines[min(slice >> 5, 63u)];
+		float4 gl = gridLines[min(art, 127u)];
 		float3 lc = lerp(s.rgb, gl.xxx, gl.y);
 		lineColor = step == 0 ? lc : lerp(lineColor, lc, s.a);
 		lineWidth = step == 0 ? gl.z : lerp(lineWidth, gl.z, s.a);
@@ -411,7 +420,8 @@ float4 PSBorder(PSIn i) : SV_Target
 			float waterZ;
 			uint32_t showFog, pad[3];
 			float playerColors[kMaxPlayers][4];
-			float gridLines[kGridTerrains][4];
+			float gridLines[kMaxTerrainArts][4];
+			uint32_t sliceArt[kMaxAtlasSlices / 16][4]; // a byte per atlas slice
 		};
 
 		// The water plane, as the original's Water.fx draws it: over the ground (the sea floor is
@@ -969,7 +979,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		SDL_GPUShader* waterPS = nullptr;
 		SDL_GPUGraphicsPipeline* waterPipeline = nullptr;
 		SDL_GPUSampler* waterSampler = nullptr;
-		std::shared_ptr<GpuImage> plotTex, cellTex, atlasTex, groundTex, decalTex, detailTex, borderTex;
+		std::shared_ptr<GpuImage> plotTex, cellTex, atlasTex, atlas2Tex, groundTex, decalTex, detailTex, borderTex;
 		// The culture borders: the original's tiles (borderArtTex, a slice each: no river, at sea,
 		// then the river pieces' BorderFiles, by riverBorderSlice), the river piece at each plot
 		// corner (cornerRiver: index into map.rivers and its turn in degrees; -1 none), and the
@@ -981,7 +991,11 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::vector<int16_t> borderOwners;
 		std::vector<uint8_t> borderWater;
 		std::vector<uint32_t> terrainColors; // BGRA: the average of each terrain's plain tile
-		std::vector<std::array<float, 4>> gridLines; // by terrain: grey, amount, width in plots (gridLines in the shader)
+		std::vector<std::array<uint16_t, kSlots>> terrainSlice; // by terrain and atlas slot: its slice of atlasTex
+		std::vector<uint8_t> terrainArt;  // by terrain: its art (terrains with the same textures share one)
+		std::vector<size_t> artTerrain;   // by art: the first terrain with it
+		std::vector<uint8_t> sliceArt;    // by slice of atlasTex: its art (sliceArt in the shader)
+		std::vector<std::array<float, 4>> gridLines; // by terrain art: grey, amount, width in plots (gridLines in the shader)
 		std::vector<uint8_t> minimapPixels;
 		uint64_t minimapVersion = 0;
 		std::vector<uint16_t> featureDecal; // by FeatureTypes: 1-based slice of decalTex, 0 none
@@ -1254,7 +1268,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			SDL_GPUDevice* dev = renderer.device();
 			const std::string source = std::string(kFrameConstantsHlsl) + kTerrainHlsl;
 			terrainVS = renderer.compile(source, "terrain.hlsl", "VSTerrain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 10, 0, 2);
+			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 11, 0, 2);
 			SDL_GPUGraphicsPipelineCreateInfo ci{};
 			// (drawn in the frame's 3D: with its samples)
 			pipelineSamples = renderer.samples();
@@ -1401,18 +1415,77 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 		}
 
-		// Every terrain's blend atlas as 32 tiles of kTile pixels in one texture array, so that
-		// tiles filter and mip without bleeding into each other.
+		// The terrains' blend atlases as tiles of kTile pixels in one texture array, so that tiles
+		// filter and mip without bleeding into each other. Only the tiles the terrains use, once
+		// each (terrainSlice: terrain and slot to slice): a mod with many terrains (Caveman2Cosmos:
+		// 102) would need more slices than a texture array may have (Metal: 2048) with 32 for each.
+		// The shader finds a slice's terrain art (detail texture, grid line) by sliceArt.
 		void buildAtlas()
 		{
 			const size_t count = map.terrains.size();
 			atlasTex.reset();
+			atlas2Tex.reset();
+			terrainSlice.assign(count, {});
+			terrainArt.assign(count, 0);
+			artTerrain.clear();
+			sliceArt.clear();
 			if (count == 0)
 				return;
-			std::vector<std::vector<uint8_t>> levels(count * kSlots * kTileMips);
-			gridLines.assign(count, kDefaultGridLine);
+			const auto slotIndex = [](int slot) { return uint32_t(std::clamp(slot - 1, 0, int(kSlots) - 1)); };
+			// The terrains' arts (detail texture and grid line by art): terrains of the same art share one.
+			{
+				std::unordered_map<std::string, uint8_t> artOf;
+				for (size_t t = 0; t < count; ++t)
+				{
+					const TerrainArt& art = map.terrains[t];
+					const auto [it, added] = artOf.try_emplace(art.blend + '\n' + art.grid + '\n' + art.detail, uint8_t(std::min<size_t>(artTerrain.size(), kMaxTerrainArts - 1)));
+					if (added && artTerrain.size() < kMaxTerrainArts)
+						artTerrain.push_back(t);
+					terrainArt[t] = it->second;
+				}
+				if (artOf.size() > kMaxTerrainArts)
+					problem(std::format("terrain art: {} different, more than {}: the rest with the {}th's detail and grid", artOf.size(), kMaxTerrainArts, kMaxTerrainArts));
+			}
+			// One slice per art and slot that a terrain of that art uses: those its blend rules name,
+			// and its plain tile's (its colour).
+			std::vector<std::array<int, kSlots>> artSlice(artTerrain.size());
+			for (auto& slices : artSlice)
+				slices.fill(-1);
+			uint32_t sliceCount = 0;
 			for (size_t t = 0; t < count; ++t)
 			{
+				auto& slices = artSlice[terrainArt[t]];
+				const auto use = [&](uint32_t s) {
+					if (slices[s] < 0)
+					{
+						slices[s] = int(sliceCount++);
+						sliceArt.push_back(terrainArt[t]);
+					}
+				};
+				for (const auto& rule : map.terrains[t].slots)
+					for (const auto& entry : rule)
+						use(slotIndex(entry.first));
+				const auto& plain = map.terrains[t].slots[15];
+				use(plain.empty() ? 0 : slotIndex(plain.front().first));
+			}
+			if (sliceCount > kMaxAtlasSlices)
+			{
+				problem(std::format("terrain atlas: {} tiles, more than {}: the rest drawn as the first", sliceCount, kMaxAtlasSlices));
+				sliceCount = kMaxAtlasSlices;
+				sliceArt.resize(sliceCount);
+			}
+			for (size_t t = 0; t < count; ++t)
+				for (uint32_t s = 0; s < kSlots; ++s)
+				{
+					const int slice = artSlice[terrainArt[t]][s];
+					terrainSlice[t][s] = uint16_t(slice >= 0 && uint32_t(slice) < sliceCount ? slice : 0);
+				}
+
+			std::vector<std::vector<uint8_t>> levels(size_t(sliceCount) * kTileMips);
+			gridLines.assign(artTerrain.size(), kDefaultGridLine);
+			for (size_t a = 0; a < artTerrain.size(); ++a)
+			{
+				const size_t t = artTerrain[a]; // the art's first terrain
 				std::vector<uint8_t> pixels;
 				uint32_t width = 0, height = 0;
 				const std::string& path = map.terrains[t].blend;
@@ -1432,11 +1505,14 @@ float4 PSWater(WaterOut i) : SV_Target
 						problem(std::format("terrain texture {}: {}", path, e.what()));
 				}
 				if (!pixels.empty() && !map.terrains[t].grid.empty())
-					gridLines[t] = measureGridLine(pixels, width, height, map.terrains[t].grid);
+					gridLines[a] = measureGridLine(pixels, width, height, map.terrains[t].grid);
 				const uint32_t tileSize = width / 4;
 				const uint32_t tiles = tileSize ? 4 * (height / tileSize) : 0;
 				for (uint32_t s = 0; s < kSlots; ++s)
 				{
+					const int slice = artSlice[a][s];
+					if (slice < 0 || uint32_t(slice) >= sliceCount)
+						continue;
 					std::vector<uint8_t> tile(kTile * kTile * 4, 128);
 					if (tiles > 0)
 					{
@@ -1463,7 +1539,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					else
 						for (size_t i = 3; i < tile.size(); i += 4)
 							tile[i] = 255;
-					const size_t base = (t * kSlots + s) * kTileMips;
+					const size_t base = size_t(slice) * kTileMips;
 					levels[base] = std::move(tile);
 					for (uint32_t mip = 1, size = kTile / 2; mip < kTileMips; ++mip, size /= 2)
 					{
@@ -1486,12 +1562,20 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (size_t t = 0; t < count; ++t)
 			{
 				const auto& plain = map.terrains[t].slots[15];
-				const size_t slot = plain.empty() ? 0 : size_t(std::clamp(plain.front().first - 1, 0, int(kSlots) - 1));
-				const auto& px = levels[(t * kSlots + slot) * kTileMips + kTileMips - 1];
+				const uint32_t slot = plain.empty() ? 0 : slotIndex(plain.front().first);
+				const auto& px = levels[size_t(terrainSlice[t][slot]) * kTileMips + kTileMips - 1];
 				std::memcpy(&terrainColors[t], px.data(), 4);
 			}
-			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-			atlasTex = renderer.createTexture(kTile, kTile, uint32_t(count * kSlots), kTileMips, TextureFormat::BGRA8, subresources);
+			// The first kArraySlices tiles in atlasTex, the rest in atlas2Tex; two slices each at least
+			// (one slice would make a plain texture: the shader samples arrays).
+			const auto makeArray = [&](size_t from, size_t to) {
+				std::vector<std::span<const uint8_t>> subresources(levels.begin() + from * kTileMips, levels.begin() + to * kTileMips);
+				while (subresources.size() < 2 * kTileMips)
+					subresources.insert(subresources.end(), levels.begin(), levels.begin() + kTileMips);
+				return renderer.createTexture(kTile, kTile, uint32_t(subresources.size() / kTileMips), kTileMips, TextureFormat::BGRA8, subresources);
+			};
+			atlasTex = makeArray(0, std::min<size_t>(sliceCount, kArraySlices));
+			atlas2Tex = makeArray(std::min<size_t>(sliceCount, kArraySlices), sliceCount);
 			buildDetails();
 
 		}
@@ -1557,8 +1641,14 @@ float4 PSWater(WaterOut i) : SV_Target
 			detailTex.reset();
 			constexpr uint32_t kSize = 256, kMips = 9;
 			std::vector<std::vector<uint8_t>> levels;
-			for (const TerrainArt& art : map.terrains)
+			// One slice per terrain art (the shader's sliceArt), two at least: one slice would make a
+			// plain texture.
+			std::vector<size_t> sliceTerrain(artTerrain);
+			if (sliceTerrain.size() == 1)
+				sliceTerrain.push_back(sliceTerrain[0]);
+			for (const size_t t : sliceTerrain)
 			{
+				const TerrainArt& art = map.terrains[t];
 				std::vector<uint8_t> top(kSize * kSize * 4, 128);
 				try
 				{
@@ -1595,7 +1685,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			if (levels.empty())
 				return;
 			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
-			detailTex = renderer.createTexture(kSize, kSize, uint32_t(map.terrains.size()), kMips, TextureFormat::BGRA8, subresources);
+			detailTex = renderer.createTexture(kSize, kSize, uint32_t(sliceTerrain.size()), kMips, TextureFormat::BGRA8, subresources);
 		}
 
 		// Features whose art is a texture (flood plains) are painted on the ground: one array
@@ -2534,7 +2624,7 @@ float4 PSWater(WaterOut i) : SV_Target
 								continue;
 							const size_t n = std::min<size_t>(slots.size(), 255);
 							const auto& [slot, degrees] = slots[tileHash(hx, hy, uint32_t(t)) % n];
-							const uint32_t slice = uint32_t(t) * kSlots + uint32_t(std::clamp(slot - 1, 0, int(kSlots) - 1));
+							const uint32_t slice = terrainSlice[size_t(t)][size_t(std::clamp(slot - 1, 0, int(kSlots) - 1))];
 							out[used++] = uint16_t(slice | uint32_t((degrees / 90 % 4 + 4) % 4) << 14);
 						}
 					};
@@ -3898,8 +3988,10 @@ float4 PSWater(WaterOut i) : SV_Target
 			tc.showBorders = options.borders;
 			tc.showFog = options.fog;
 			tc.waterZ = 0;
-			for (size_t t = 0; t < kGridTerrains; ++t)
-				std::memcpy(tc.gridLines[t], gridLines.empty() ? kDefaultGridLine.data() : gridLines[std::min(t, gridLines.size() - 1)].data(), sizeof(tc.gridLines[t]));
+			for (size_t a = 0; a < kMaxTerrainArts; ++a)
+				std::memcpy(tc.gridLines[a], gridLines.empty() ? kDefaultGridLine.data() : gridLines[std::min(a, gridLines.size() - 1)].data(), sizeof(tc.gridLines[a]));
+			for (size_t i = 0; i < sliceArt.size(); ++i)
+				tc.sliceArt[i / 16][i / 4 % 4] |= uint32_t(sliceArt[i]) << (i % 4 * 8);
 			for (size_t i = 0; i < std::min(map.players.size(), kMaxPlayers); ++i)
 			{
 				const Color& c = map.players[i].primary;
@@ -3923,14 +4015,14 @@ float4 PSWater(WaterOut i) : SV_Target
 				const Vec3 c{ worldW() / 2 + dx, worldH() / 2, 0 };
 				return frustum.sphere(c, length(Vec3{ worldW(), worldH(), 0 }) / 2 + map.peakScale * S());
 			};
-			const uint32_t count = pipeline == terrainPipeline ? 10 : 7;
+			const uint32_t count = pipeline == terrainPipeline ? 11 : 7;
 			renderer.reserveSamplers(count);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(pipeline);
-			const SDL_GPUTextureSamplerBinding textures[10] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
+			const SDL_GPUTextureSamplerBinding textures[11] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
 				{ decalTex->texture, detailWrap }, { detailTex->texture, detailWrap }, { cellTex->texture, sampler }, { borderTex->texture, sampler },
 				{ borderArtTex->texture, sampler }, { renderer.shadowImage()->texture, sampler }, { renderer.heightImage()->texture, sampler },
-				{ renderer.groundImage()->texture, sampler } };
+				{ renderer.groundImage()->texture, sampler }, { atlas2Tex->texture, sampler } };
 			SDL_BindGPUFragmentSamplers(pass, 0, textures, count);
 			const SDL_GPUBufferBinding vbb{ vb->buffer, 0 }, ibb{ ib->buffer, 0 };
 			SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
@@ -3948,7 +4040,7 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		void drawTerrain(const Frustum& frustum, const MapView::Options& options)
 		{
-			if (!vb || !atlasTex || !plotTex || !detailTex || !decalTex || !cellTex || !borderTex || !borderArtTex)
+			if (!vb || !atlasTex || !atlas2Tex || !plotTex || !detailTex || !decalTex || !cellTex || !borderTex || !borderArtTex)
 				return;
 			TerrainConstants tc = terrainConstants(options);
 			drawGround(frustum, terrainPipeline, tc);
