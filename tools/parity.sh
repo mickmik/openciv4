@@ -2,9 +2,11 @@
 # The parity bench: AI games played headless from fixed seeds (tests/parity/cases.txt), several
 # at once, each turn's sync checksum compared with tests/parity/reference.txt. A change that
 # should not touch the rules must leave every checksum as it was.
-#   tools/parity.sh [--civ4 <Civ4>] [--build build/linux] [--jobs N] [--only <pattern>] [--update]
+#   tools/parity.sh [--civ4 <Civ4>] [--build build/linux] [--jobs N] [--only <pattern>] [--mod <Mods/Name>] [--update]
 # <Civ4> is the install root (the folder with Assets, Warlords, Beyond the Sword); without
-# --civ4, $CIV4. --update writes the reference from this run instead of comparing.
+# --civ4, $CIV4. --update writes the reference from this run instead of comparing. --mod plays
+# the games with that mod (its own game core, if it has one): a mod that has changed nothing
+# yet must give the same checksums.
 #
 # The reference holds numbers only (turn, checksum); the games' own output stays in
 # build/parity/<case>/ and is never printed, as it can name the game's files.
@@ -16,6 +18,7 @@ build="$root/build/linux"
 jobs=$(nproc)
 only=""
 update=0
+mod=""
 cases="$root/tests/parity/cases.txt"
 reference="$root/tests/parity/reference.txt"
 while [[ $# -gt 0 ]]; do
@@ -24,8 +27,9 @@ while [[ $# -gt 0 ]]; do
 		--build) build="$2"; shift ;;
 		--jobs) jobs="$2"; shift ;;
 		--only) only="$2"; shift ;;
+		--mod) mod="$2"; shift ;;
 		--update) update=1 ;;
-		-h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,12p' "$0"; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
@@ -48,7 +52,7 @@ play() {
 	(
 		cd "$dir"
 		OC4_DOCUMENTS="$dir/documents" OC4_SOUND=0 \
-			"$exe" --civ4 "$civ4" --turns "$turns" --map "$map" --size "$size" --seed "$seed" >"$dir/output.log" 2>&1
+			"$exe" --civ4 "$civ4" ${mod:+--mod "$mod"} --turns "$turns" --map "$map" --size "$size" --seed "$seed" >"$dir/output.log" 2>&1
 	) || status=$?
 	# the autoplay's turn lines: turn, alive, cities, pop, units, checksum, ms
 	awk '/^ +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +[0-9A-F]{8} / { print $1, $6 }' "$dir/output.log" >"$dir/sums"
@@ -60,13 +64,13 @@ play() {
 	echo "$name: $(($(wc -l <"$dir/sums") - 1)) turns, exit $status"
 }
 export -f play
-export out exe civ4
+export out exe civ4 mod
 
 list=$(grep -v -e '^\s*#' -e '^\s*$' "$cases" | awk '{ print $1, $2, $3, $4 }')
 [[ -n "$only" ]] && list=$(grep -E -- "$only" <<<"$list" || true)
 [[ -n "$list" ]] || { echo "no case matches" >&2; exit 2; }
 count=$(wc -l <<<"$list")
-echo "$count games on $jobs processes ($(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+echo "$count games on $jobs processes ($(git -C "$root" rev-parse --short HEAD 2>/dev/null || echo '?')${mod:+, mod $mod})"
 start=$SECONDS
 xargs -P "$jobs" -L 1 bash -c 'play "$@"' _ <<<"$list"
 echo "played in $((SECONDS - start)) s"
