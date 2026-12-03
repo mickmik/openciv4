@@ -3,6 +3,7 @@
 #ifndef _WIN32
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,6 +15,10 @@
 #include <system_error>
 #include <unistd.h>
 #include <vector>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#endif
 
 // The game core is linked directly here: the host calls it by its symbols, and it answers the few
 // Windows questions it asks through the compatibility layer in gamecore/compat/posix.
@@ -36,6 +41,52 @@ namespace oc4::host
 			std::error_code ec;
 			return std::filesystem::equivalent(a, b, ec);
 		}
+
+		// Where the system looks for libraries first, before their own paths: a mod's own game core
+		// is found there by its name (the program's is the same name, elsewhere).
+#ifdef __APPLE__
+		constexpr const char* kLibraryPath = "DYLD_LIBRARY_PATH";
+#else
+		constexpr const char* kLibraryPath = "LD_LIBRARY_PATH";
+#endif
+
+		// This program, and the arguments it was started with.
+		std::string thisExecutable()
+		{
+#ifdef __APPLE__
+			uint32_t size = 0;
+			_NSGetExecutablePath(nullptr, &size);
+			std::string path(size, '\0');
+			if (_NSGetExecutablePath(path.data(), &size) != 0)
+				return {};
+			path.resize(std::strlen(path.c_str()));
+			std::error_code ec;
+			const std::filesystem::path real = std::filesystem::canonical(path, ec);
+			return ec ? path : real.string();
+#else
+			return "/proc/self/exe";
+#endif
+		}
+
+		std::vector<std::string> thisArguments()
+		{
+			std::vector<std::string> args;
+#ifdef __APPLE__
+			char** argv = *_NSGetArgv();
+			for (int i = 0; i < *_NSGetArgc(); ++i)
+				args.push_back(argv[i]);
+#else
+			std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
+			const std::string all((std::istreambuf_iterator<char>(cmdline)), std::istreambuf_iterator<char>());
+			for (size_t at = 0; at < all.size();)
+			{
+				const size_t end = all.find('\0', at);
+				args.push_back(all.substr(at, end - at));
+				at = end == std::string::npos ? all.size() : end + 1;
+			}
+#endif
+			return args;
+		}
 	}
 
 	std::filesystem::path modGameCoreFile(const std::filesystem::path& modAssets) { return modAssets / OC4_GAME_CORE_FILE; }
@@ -47,55 +98,53 @@ namespace oc4::host
 		std::error_code ec;
 		if (!fs::is_regular_file(own, ec) || sameFile(own, runningGameCore()))
 			return;
-#ifdef __linux__
-		// (once: a second start that still has another core says so below rather than looping)
+		// (once: a second start that still has another core says so rather than looping)
 		if (std::getenv("OC4_MOD_GAME_CORE"))
-			return;
-		std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
-		const std::string all((std::istreambuf_iterator<char>(cmdline)), std::istreambuf_iterator<char>());
-		std::vector<std::string> args;
-		for (size_t at = 0; at < all.size();)
 		{
-			const size_t end = all.find('\0', at);
-			args.push_back(all.substr(at, end - at));
-			at = end == std::string::npos ? all.size() : end + 1;
+			std::fprintf(stderr, "[oc4core] the mod's game core (%s) is not the one running (%s): the system did not take it\n",
+				own.string().c_str(), runningGameCore().string().c_str());
+			return;
+		}
+		std::vector<std::string> args = thisArguments();
+		const std::string exe = thisExecutable();
+		if (args.empty() || exe.empty())
+		{
+			std::fprintf(stderr, "[oc4core] cannot start again with the mod's game core (no program or arguments)\n");
+			return;
 		}
 		std::vector<char*> argv;
 		for (std::string& a : args)
 			argv.push_back(a.data());
 		argv.push_back(nullptr);
 		const std::string folder = fs::absolute(modAssets, ec).string();
-		const char* before = std::getenv("LD_LIBRARY_PATH");
+		const char* before = std::getenv(kLibraryPath);
 		const std::string path = before && *before ? folder + ":" + before : folder;
-		setenv("LD_LIBRARY_PATH", path.c_str(), 1);
+		setenv(kLibraryPath, path.c_str(), 1);
 		setenv("OC4_MOD_GAME_CORE", own.string().c_str(), 1);
 		std::fflush(stdout);
 		std::printf("\nthe mod's own game core: starting again with %s\n", own.string().c_str());
 		std::fflush(stdout);
-		execv("/proc/self/exe", argv.data());
+		execv(exe.c_str(), argv.data());
 		std::fprintf(stderr, "[oc4core] cannot start again with the mod's game core (%s)\n", std::strerror(errno));
-#endif
 	}
 
 	void forgetModGameCore()
 	{
-#ifdef __linux__
 		const char* own = std::getenv("OC4_MOD_GAME_CORE");
 		if (!own)
 			return;
 		// (its Assets folder, put first where libraries are looked for: taken out again)
 		std::error_code ec;
 		const std::string folder = std::filesystem::absolute(std::filesystem::path(own).parent_path(), ec).string();
-		if (const char* path = std::getenv("LD_LIBRARY_PATH"))
+		if (const char* path = std::getenv(kLibraryPath))
 		{
 			const std::string all = path;
 			if (all == folder)
-				unsetenv("LD_LIBRARY_PATH");
+				unsetenv(kLibraryPath);
 			else if (all.starts_with(folder + ":"))
-				setenv("LD_LIBRARY_PATH", all.substr(folder.size() + 1).c_str(), 1);
+				setenv(kLibraryPath, all.substr(folder.size() + 1).c_str(), 1);
 		}
 		unsetenv("OC4_MOD_GAME_CORE");
-#endif
 	}
 
 	std::filesystem::path loadGameCore(const std::optional<std::filesystem::path>& modAssets)
