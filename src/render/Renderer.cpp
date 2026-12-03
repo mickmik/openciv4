@@ -1478,13 +1478,13 @@ float4 PSOverlay(Out p) : SV_Target
 			std::memcpy(&fc.shadowProj, m_shadowProj, sizeof(m_shadowProj));
 			// (the bias: a little over a texel's depth step on the ground; shadows as dark as the
 			// direct light is strong against the ambient)
-			fc.shadowInfo = { 1, float(m_shadowSize), 0.0015f, 0.42f };
+			fc.shadowInfo = { 1, float(m_shadowSize), 0.0015f, m_shadowStrength };
 		}
 		if (m_heightMapOn)
 		{
 			std::memcpy(&fc.heightProj, m_heightMapProj, sizeof(m_heightMapProj));
 			fc.occlusionInfo = { 1, float(m_heightMapSize), m_heightMapTop, m_heightMapRange };
-			fc.occlusionSize = { m_fogPlot, 0.55f, 0, 0 };
+			fc.occlusionSize = { m_fogPlot, m_occlusionStrength, 0, 0 };
 		}
 		std::memcpy(m_frame, &fc, sizeof(fc));
 		if (m_pass)
