@@ -167,6 +167,10 @@ namespace oc4::host
 		unsigned m_diploVersion = 0;           // the talk the diplomacy screen shows
 		std::vector<std::pair<int, std::wstring>> m_talkAnswers; // the player's answers in it, last frame
 		long long m_minimapVersion = 0;        // the screen minimap the window has
+		// A mod's own additions to the main interface: its Python module OC4ModInterface, if it has
+		// one (looked for once), whose redraw() runs after each redraw of the main interface.
+		int m_modInterface = -1; // (-1 not looked for yet, 0 none, 1 there)
+		void redrawModInterface();
 		std::chrono::steady_clock::time_point m_lastUpdate; // when the screens were last updated
 		std::chrono::steady_clock::time_point m_nextMainUpdate; // when the main interface's next update is due
 		bool m_diploActive = false;

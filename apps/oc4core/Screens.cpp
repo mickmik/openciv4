@@ -781,6 +781,47 @@ if _walls:
 		return m_active;
 	}
 
+	// A mod may add to the main interface without changing the game's scripts: a module named
+	// OC4ModInterface among its Python files, whose redraw() runs after each redraw of the main
+	// interface (when the game marks something of it dirty, and once laid out again). It draws on
+	// the main interface's screen with the scripts' own calls. An error in it is told once, and the
+	// module is not called again.
+	void Screens::redrawModInterface()
+	{
+		if (m_modInterface == 0)
+			return;
+		try
+		{
+			py::module_ mod;
+			if (m_modInterface < 0)
+			{
+				m_modInterface = 0;
+				try
+				{
+					mod = py::module_::import("OC4ModInterface");
+				}
+				catch (py::error_already_set& e)
+				{
+					// (none: the usual; another import error is its own, told below)
+					if (e.matches(PyExc_ImportError) && std::string(e.what()).find("OC4ModInterface") != std::string::npos)
+						return;
+					throw;
+				}
+				m_modInterface = 1;
+				std::printf("  the mod's own main interface additions: OC4ModInterface\n");
+			}
+			else
+				mod = py::module_::import("OC4ModInterface");
+			if (py::hasattr(mod, "redraw"))
+				mod.attr("redraw")();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			m_modInterface = 0;
+		}
+	}
+
 	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable)
 	{
 		if (!m_menu)
@@ -1133,6 +1174,7 @@ if _walls:
 				py::module_::import("oc4net").attr("resized")();
 				m_utility.gameInterface().makeInterfaceDirty();
 				m_nextMainUpdate = {};
+				redrawModInterface();
 			}
 			screens.attr("setResolution")(m_laidOut.first, m_laidOut.second);
 			const auto [mouseX, mouseY] = window.mousePosition();
@@ -1183,7 +1225,10 @@ if _walls:
 				m_research = research;
 			}
 			if (ui.anyDirty())
+			{
 				entry.attr("forceScreenRedraw")(py::make_tuple(m_mainId));
+				redrawModInterface();
+			}
 			// Diplomacy: the next talk waiting, when nothing is up (the game's script says what the
 			// leader says and what the player can answer), and its screen again when it changed.
 			Diplomacy& diplomacy = m_utility.diplomacy();
