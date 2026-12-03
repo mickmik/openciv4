@@ -63,6 +63,31 @@ namespace oc4::host
 		// same), as one text; the host says it to each player who comes, a player to the host.
 		void setGame(std::string game) { m_game = std::move(game); }
 		const std::string& game() const { return m_game; }
+		// The waiting room before a new game: each seat (0 the host's), whether its player is there,
+		// and what it chose (LEADER_..., CIVILIZATION_...; empty: at random); mine, this player's.
+		struct LobbySeat
+		{
+			int seat = -1;
+			bool here = false;
+			std::string leader, civilization;
+		};
+		struct Lobby
+		{
+			int mine = -1;
+			std::vector<LobbySeat> seats;
+		};
+		// The host, listening already: the room for this many players in all, the host's choice
+		// first; then, each frame, lobbyFrame takes who comes and goes and what they choose, and
+		// tells them (true when something changed); launchLobby tells them to join again for their
+		// seats (Notice::Rehost: the game is made, then hosted from its save) and closes it.
+		void openLobby(int players, std::string leader, std::string civilization);
+		bool lobbyFrame();
+		void launchLobby();
+		// Either: this player's choice (a player's goes to the host). The room as it is now (a
+		// player's: as the host last told; none without a room, or before it is told).
+		void pickInLobby(std::string leader, std::string civilization);
+		std::optional<Lobby> lobby() const;
+
 		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).
 		struct OtherGame : std::runtime_error
 		{
@@ -119,6 +144,9 @@ namespace oc4::host
 	private:
 		struct Link;
 		Net() = default;
+		// The host: a player who came (its hello read, the host's game told); none when it is not
+		// one (no hello, another game: kept aside in m_gone).
+		std::unique_ptr<Link> greet(uintptr_t socket);
 		void readLoop(Link& link);
 		void produceLoop();
 		void broadcast(uint8_t type, const Bytes& payload);
@@ -151,5 +179,7 @@ namespace oc4::host
 		std::deque<Welcome> m_welcomes;
 		std::string m_game;                      // setGame
 		std::optional<std::string> m_hostGame;   // a player's: what the host said it plays with
+		Lobby m_lobby;                           // the waiting room before a new game
+		bool m_lobbyChanged = false;             // the host's: to tell the players
 	};
 }

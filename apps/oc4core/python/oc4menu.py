@@ -28,6 +28,10 @@ _state = {
 	'picked': {},  # the new game page's choices, kept across pages: dropdown name -> index
 	'custom': None, # the custom game page's choices (see _customDefaults)
 	'lists': {},   # the civilizations' and leaders' lists, made once a menu (key -> list)
+	'lobby': None, # the waiting room before a new game (setLobby), none outside it
+	'lobbyMine': None, # this player's (leader, civilization) chosen there, kept across redraws
+	'lobbyPick': None, # the same, for the program to take (takeLobbyPick)
+	'lobbyLaunch': False, # the host's Launch clicked, for the program (takeLobbyLaunch)
 }
 
 _DROPDOWNS = ('MenuLeader', 'MenuMap', 'MenuSize', 'MenuClimate', 'MenuSea', 'MenuEra', 'MenuSpeed', 'MenuHandicap')
@@ -297,11 +301,78 @@ def setWaiting(role, headline, lines, address, here, players):
 			_draw()
 
 
+# Its room before a new game: who is there and the leader each chose, this player's own choice,
+# and the host's Launch once everyone is there (the program reads them: takeLobbyPick,
+# takeLobbyLaunch).
+
+def setLobby(seats, mine, launchable):
+	lobby = {'seats': [(int(s), bool(h), _u(l), _u(c)) for s, h, l, c in seats], 'mine': int(mine), 'launchable': bool(launchable)}
+	if not lobby['seats']:
+		lobby = None
+	if lobby != _state.get('lobby'):
+		_state['lobby'] = lobby
+		if not lobby:
+			_state['lobbyMine'] = None
+		if _state['up'] and _state['page'] == 'wait':
+			_draw()
+
+
+def takeLobbyPick():
+	pick = _state.get('lobbyPick')
+	_state['lobbyPick'] = None
+	return pick
+
+
+def takeLobbyLaunch():
+	launch = _state.get('lobbyLaunch', False)
+	_state['lobbyLaunch'] = False
+	return launch
+
+
+def _leaderText(leader, civ):
+	"""A choice in the room, as the new game page lists it: 'Leader (Civilization)', or Random."""
+	gc = _gc()
+	l, c = gc.getInfoTypeForString(_u(leader).encode('utf-8')), gc.getInfoTypeForString(_u(civ).encode('utf-8'))
+	if l < 0 or c < 0:
+		return _t('TXT_KEY_MAIN_MENU_RANDOM', u'Random')
+	return u'%s (%s)' % (gc.getLeaderHeadInfo(l).getDescription(), gc.getCivilizationInfo(c).getShortDescription(0))
+
+
+def _lobbyRows(screen, lobby, x, at, w):
+	"""The room's seats from `at`: this player's with its list of leaders, the others' as chosen."""
+	general = _cpe.WidgetTypes.WIDGET_GENERAL
+	gc = _gc()
+	_label(screen, 'MenuLobbyTitle', u'<color=255,230,140>' + _own(u'Each player chooses a leader', u'Chacun choisit son dirigeant') + u'</color>',
+		x + w / 2, at, 3, 1 << 2)
+	at += 40
+	leaders = _leaders()
+	for k, (seat, here, leader, civ) in enumerate(lobby['seats']):
+		who = _own(u'Player %d', u'Joueur %d') % (seat + 1)
+		if seat == 0:
+			who += _own(u' (host)', u' (h\xf4te)')
+		if seat == lobby['mine']:
+			who += _own(u': you', u' : toi')
+		_label(screen, 'MenuLobbySeat%d' % k, who, x + 40, at + 4, 2)
+		if seat == lobby['mine']:
+			mine = _state.get('lobbyMine') or (leader, civ)
+			screen.addDropDownBoxGFC('MenuWaitLeader', x + w - 380, at, 340, general, -1, -1, _cpe.FontTypes.GAME_FONT)
+			screen.addPullDownString('MenuWaitLeader', _t('TXT_KEY_MAIN_MENU_RANDOM', u'Random'), 0, -1, not mine[0])
+			for i, (n, c, l, ci) in enumerate(leaders):
+				chosen = gc.getLeaderHeadInfo(l).getType() == mine[0] and gc.getCivilizationInfo(ci).getType() == mine[1]
+				screen.addPullDownString('MenuWaitLeader', u'%s (%s)' % (n, c), i + 1, i, chosen)
+		else:
+			text = _leaderText(leader, civ) if here else u'<color=150,150,150>' + _own(u'not here yet', u'pas encore l\xe0') + u'</color>'
+			_label(screen, 'MenuLobbyPick%d' % k, text, x + w - 380, at + 4, 2)
+		at += 40
+	return at
+
+
 def _waitPage(screen, W, H):
 	room = _state.get('room') or {'role': u'host', 'headline': u'', 'lines': [], 'address': u'', 'here': 0, 'players': 0, 'copied': False}
+	lobby = _state.get('lobby')
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	w = 720
-	h = 250 + 24 * len(room['lines']) + (110 if room['address'] else 0)
+	h = 250 + 24 * len(room['lines']) + (110 if room['address'] else 0) + (60 + 40 * len(lobby['seats']) if lobby else 0)
 	x, y = (W - w) / 2, max(70, (H - h) / 2)
 	screen.addPanel('MenuWaitPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuWaitHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer') + u'</font>',
@@ -326,7 +397,18 @@ def _waitPage(screen, W, H):
 	for i, line in enumerate(room['lines']):
 		screen.setLabel('MenuWaitLine%d' % i, 'Background', u'<font=2>' + line + u'</font>', 1 << 2, W / 2, at, 0, _cpe.FontTypes.GAME_FONT, general, -1, -1)
 		at += 24
-	_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), W / 2 - 100, y + h - 62, 200)
+	if lobby:
+		at = _lobbyRows(screen, lobby, x, at + 20, w)
+	if lobby and room['role'] == u'host':
+		# (Launch once everyone is there; Cancel beside it)
+		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), x + 30, y + h - 62, 200)
+		if lobby['launchable']:
+			_button(screen, 'MenuWaitLaunch', _t('TXT_KEY_MAIN_MENU_LAUNCH', u'Launch!'), x + w - 230, y + h - 62, 200)
+		else:
+			_label(screen, 'MenuWaitLaunchHint', u'<color=150,150,150>' + _own(u'Launch once everyone is here', u'Lancer quand tout le monde est l\xe0') +
+				u'</color>', x + w - 130, y + h - 52, 2, 1 << 2)
+	else:
+		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), W / 2 - 100, y + h - 62, 200)
 
 
 def _leaders():
@@ -1084,6 +1166,19 @@ def _launch():
 def handleInput(args):
 	"""A click (the host's arguments of CvScreensInterface.handleInput)."""
 	notify, data, function = args[0], args[1], args[5]
+	if _state['page'] == 'wait' and function == 'MenuWaitLeader' and notify == 11:
+		# (this player's leader in the room: kept here, and for the program to send)
+		screen = _screen()
+		i = screen.getPullDownData('MenuWaitLeader', screen.getSelectedPullDownID('MenuWaitLeader'))
+		gc = _gc()
+		leaders = _leaders()
+		pick = ('', '')
+		if 0 <= i < len(leaders):
+			n, c, l, ci = leaders[i]
+			pick = (gc.getLeaderHeadInfo(l).getType(), gc.getCivilizationInfo(ci).getType())
+		_state['lobbyMine'] = pick
+		_state['lobbyPick'] = (str(pick[0]), str(pick[1]))
+		return 1
 	if _state['page'] == 'custom' and function.startswith('CG'):
 		# (a pull down chosen, NOTIFY_LISTBOX_ITEM_SELECTED; a check box or its text clicked)
 		if notify == 11 or (notify == 0 and function in ('CGVictory', 'CGOption', 'CGVictoryLabel', 'CGOptionLabel')):
@@ -1143,6 +1238,9 @@ def handleInput(args):
 			pass
 	elif function == 'MenuWaitCancel':
 		_state['choice'] = ('exit',)
+	elif function == 'MenuWaitLaunch':
+		_state['lobbyLaunch'] = True
+		return 1
 	elif function == 'MenuJoin':
 		_state['address'] = _u(screen.getEditBoxString('MenuAddress')).strip()
 		if _state['address']:

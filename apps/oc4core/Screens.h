@@ -97,6 +97,19 @@ namespace oc4::host
 		// player's ("join"). Its Cancel is the menu's Exit choice.
 		void setWaiting(const std::string& role, const std::string& headline, const std::vector<std::string>& lines, const std::string& address,
 			int here, int players);
+		// Its room before a new game (none: seats empty): each seat, whether its player is there,
+		// and the leader and civilization chosen (types; empty: at random); this player's seat; and
+		// whether the host may launch the game now. What this player did there since: a leader and
+		// civilization chosen, the game launched (the host's).
+		struct LobbyRow
+		{
+			int seat = -1;
+			bool here = false;
+			std::string leader, civilization;
+		};
+		void setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable);
+		std::optional<std::pair<std::string, std::string>> takeLobbyPick();
+		bool takeLobbyLaunch();
 		void closeMenu();
 		// Every frame: the screens' update, their redraw when something is dirty, and what
 		// they draw for the window when it changed.
