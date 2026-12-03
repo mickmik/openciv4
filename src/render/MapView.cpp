@@ -33,6 +33,10 @@ namespace oc4::render
 		constexpr uint32_t kTile = 128;  // atlas tiles are resampled to this size
 		constexpr uint32_t kTileMips = 8; // 128 .. 1
 		constexpr uint32_t kSlots = 32;  // atlas slots per terrain
+		// The shores' tiles (shoreTex): how far, in texels of a tile, they tell the sand's end
+		// (kShoreRange in the shader, of a plot), and how much bluer than red the ground is there.
+		constexpr int kShoreTexels = 24;
+		constexpr float kShoreBlue = -0.08f;
 		constexpr int kSub = 8;          // terrain quads per plot side
 		constexpr size_t kMaxPlayers = 256;
 		constexpr std::array<float, 4> kDefaultGridLine = { 0, 0.5f, 1.0f / 128, 0 }; // a terrain without grid art: as BtS's land
@@ -58,12 +62,17 @@ cbuffer Terrain : register(b1, UNIFORMS)
 	float3 worldOffset;
 	float waterZ;
 	uint showFog;
-	uint3 terrainPad;
-	float4 playerColors[256];
+	float shoreFoam; // the froth on the beaches: how much (0 none)
+	float shoreTime; // seconds (wrapping every kWaterPeriod)
+	uint terrainPad;
 	// By terrain, its grid line as the original paints it into the terrain's grid texture
 	// (<Grid> in CIV4ArtDefines_Terrain.xml): the ground under the line goes towards grey x by
-	// y (land: black by half; coast and ocean: white), z the line's width in plots.
+	// y (land: black by half; coast and ocean: white), z the line's width in plots. And w, for
+	// a water terrain: where its tiles start in `shores`, plus one (0: a land terrain).
+	// (Before the players' colours: SDL's Vulkan backend lets a shader read the first 4096 bytes
+	// of a uniform buffer, which is all of these and the first 188 players.)
 	float4 gridLines[64];
+	float4 playerColors[256];
 };
 
 Texture2D plots : register(t0, space2);          // 16-bit unorm: terrain, overlay terrain (hills, peaks), owner + 1, flags
@@ -77,6 +86,28 @@ SamplerState atlasSampler : register(s1, space2);
 SamplerState borderArtSampler : register(s6, space2);
 SamplerState decalSampler : register(s2, space2);
 SamplerState detailSampler : register(s3, space2);
+// (7 to 9: the shadow map, the occlusion's height map, the terrain's heights: kFrameConstantsHlsl)
+// The water terrains' tiles again, for the froth: where the sand ends in each, as its art paints
+// it (r: how far that line is, 0.5 on it, more on the water's side, kShoreRange of a plot at 0
+// and 1; g, b: which way the water is from there, in the tile, around 0.5).
+Texture2DArray shores : register(t10, space2);
+// The froth's grain: the wisps of the rivers' rapids (RiverWisps02.dds by the rivers' models:
+// specks on black), repeating.
+Texture2D shoreWisps : register(t11, space2);
+SamplerState shoreSampler : register(s10, space2);
+SamplerState wispsSampler : register(s11, space2);
+
+static const float kShoreRange = 24.0 / 128;
+// The froth: from how far out a wave's froth comes in and how far up the sand it reaches at
+// most, of a plot; how long it trails behind its front; how many times the wisps' texture
+// repeats in a plot across the way it comes in and along the shore, and how fast the wisps
+// come in (repeats a second).
+static const float kFrothFrom = 0.07;
+static const float kFrothReach = 0.035;
+static const float kFrothTrail = 0.045;
+static const float kFrothAcross = 4.0;
+static const float kFrothAlong = 2.0;
+static const float kFrothSpeed = 0.07;
 
 struct VSIn
 {
@@ -116,8 +147,8 @@ int2 wrapPlot(int2 p)
 
 uint4 plotAt(int2 p) { return uint4(round(plots.Load(int3(wrapPlot(p), 0)) * 65535.0)); }
 
-// An atlas slice turned by quarter turns clockwise.
-float4 tile(uint slice, uint rotation, float2 uv, float2 dx, float2 dy)
+// A tile turned by quarter turns clockwise: where to read it.
+void turnTile(uint rotation, inout float2 uv, inout float2 dx, inout float2 dy)
 {
 	if (rotation == 1)
 	{
@@ -137,7 +168,29 @@ float4 tile(uint slice, uint rotation, float2 uv, float2 dx, float2 dy)
 		dx = float2(-dx.y, dx.x);
 		dy = float2(-dy.y, dy.x);
 	}
+}
+
+// An atlas slice turned by quarter turns clockwise.
+float4 tile(uint slice, uint rotation, float2 uv, float2 dx, float2 dy)
+{
+	turnTile(rotation, uv, dx, dy);
 	return atlas.SampleGrad(atlasSampler, float3(uv, slice), dx, dy);
+}
+
+// A shores' slice turned as its tile is: how far the sand's end is (as `shores` has it), and
+// which way the water is from there, in the unturned tile (around 0.5).
+float3 shoreTile(uint slice, uint rotation, float2 uv, float2 dx, float2 dy)
+{
+	turnTile(rotation, uv, dx, dy);
+	float3 v = shores.SampleGrad(shoreSampler, float3(uv, slice), dx, dy).rgb;
+	float2 g = v.gb - 0.5;
+	if (rotation == 1)
+		g = float2(-g.y, g.x);
+	else if (rotation == 2)
+		g = -g;
+	else if (rotation == 3)
+		g = float2(g.y, -g.x);
+	return float3(v.r, g + 0.5);
 }
 
 // Smooth noise in [0, 1] over the map, `scale` cells a plot: around a wrapping map without a seam.
@@ -228,6 +281,52 @@ float fogAt(float2 p)
 	return k.x * lerp(0.55, 1, k.y);
 }
 
+// The wisps as they come in: `across` plots from the sand's end (the water's side up), `along`
+// plots along the shore; two layers of the pattern that pass through each other, bright where
+// both are. `texel`: plots a pixel.
+float frothWisps(float across, float along, float texel)
+{
+	const float t = shoreTime * kFrothSpeed;
+	const float2 uv = float2(across * kFrothAcross + t, along * kFrothAlong);
+	const float2 gx = float2(kFrothAcross * texel, 0), gy = float2(0, kFrothAlong * texel);
+	return min(shoreWisps.SampleGrad(wispsSampler, uv, gx, gy).r * shoreWisps.SampleGrad(wispsSampler, uv * 0.61 + float2(0.4 * t, 0.23), gx * 0.61, gy * 0.61).r * 6, 1.5);
+}
+
+// Froth on the beaches, 0 to 1, at p (plots), d plots from where the sand ends (the water's side
+// above 0), the water that way (`seaward`, plots). Waves of it come in one after the other, not
+// together along the shore: each a white front that starts out on the shallows, runs up the
+// sand, then sinks into it where it stopped; behind its front it trails off in wisps (those of
+// the rivers' rapids). And a thin rim of it stays on the sand's end.
+float shoreFroth(float2 p, float d, float2 seaward, float texel)
+{
+	// (far away: as wide as a pixel at least, then none)
+	const float thin = max(texel * 1.2, 0.0001);
+	const float2 way = seaward * seaward / max(dot(seaward, seaward), 0.0001);
+	const float lace = way.x * frothWisps(d, p.y, texel) + way.y * frothWisps(d, p.x, texel);
+	// (a grain, its finer half only as far as a pixel shows it)
+	const float grain = 0.5 * valueNoise(p + float2(0.02, 0.011) * shoreTime, 26)
+		+ 0.5 * (0.5 + (valueNoise(p - float2(0.013, 0.02) * shoreTime, 55) - 0.5) * saturate(0.5 / (55 * texel)));
+	const float where = valueNoise(p, 2.3) * 1.6 + valueNoise(p, 9) * 0.25; // (when each stretch of shore has its wave)
+	const float reach = max(kFrothReach * (0.45 + 0.9 * valueNoise(p, 5)), thin);
+	float foam = 0;
+	[unroll] for (int k = 0; k < 2; ++k)
+	{
+		const float phase = frac(shoreTime / (k == 0 ? 5.0 : 7.5) + where + k * 0.37);
+		const float coming = saturate(phase / 0.55), sinking = saturate((phase - 0.55) / 0.45);
+		const float front = lerp(kFrothFrom, -reach * (k == 0 ? 1 : 0.6), 1 - (1 - coming) * (1 - coming));
+		const float behind = d - front;
+		// (whole at its front, the sand's side, then trailing off; wider as it sinks in)
+		const float trail = max(kFrothTrail * (0.5 + 0.8 * lace) * (1 + 0.8 * sinking), thin);
+		const float band = smoothstep(-0.5 * thin - 0.002, 0.5 * thin, behind) * exp(-max(behind, 0) / trail);
+		foam += band * smoothstep(0, 0.35, coming) * (1 - sinking) * (1 - sinking) * (k == 0 ? 1 : 0.7);
+	}
+	// (froth, not a haze: whole near a front, in shreds behind it, by the wisps and a fine grain)
+	foam = smoothstep(0.28, 0.5, foam * (0.2 + 1.2 * lace + 0.8 * grain));
+	// the rim
+	foam += 0.5 * smoothstep(-0.007 - thin, -0.001, d) * exp(-max(d, 0) / max(0.012, thin)) * (0.35 + 0.4 * lace + 0.7 * grain);
+	return saturate(foam) * saturate((0.07 - texel) / 0.03);
+}
+
 float4 PSTerrain(PSIn i) : SV_Target
 {
 	// The tile grid is offset by half a plot: each tile spans four plot centres.
@@ -241,11 +340,13 @@ float4 PSTerrain(PSIn i) : SV_Target
 
 	float2 known[4]; // revealed, visible
 	uint decal[4];   // 1-based decal of the plot's feature, 0 none
+	float sea = 0;   // 1 where a plot around is the sea's, 0 by a lake alone (its shore has little froth)
 	[unroll] for (int k = 0; k < 4; ++k)
 	{
 		uint4 d = plotAt(cell + kCorner[k]);
 		known[k] = float2((d.a & 4) ? 1 : 0, (d.a & 8) ? 1 : 0);
 		decal[k] = d.a >> 8;
+		sea = max(sea, (d.a & 64) ? 1 : 0);
 	}
 
 	// Nothing to blend where the team has been to none of the four plots: black, as the fog
@@ -263,6 +364,7 @@ float4 PSTerrain(PSIn i) : SV_Target
 	float3 lineColor = 0; // the ground as the grid texture has it under a grid line
 	float lineWidth = 0;
 	float3 detail = 0.5; // blended as the colours are
+	float3 shore = float3(0, 0.5, 0.5); // the sand's end, as `shores` has it, blended as the colours are (land: far from it)
 	float2 dp = p * 0.5; // detail repeats every 2 plots (the landscape's 4 plots a cell, texture scale 2)
 	[loop] for (int step = 0; step < 6; ++step)
 	{
@@ -275,6 +377,10 @@ float4 PSTerrain(PSIn i) : SV_Target
 		color = step == 0 ? s.rgb : lerp(color, s.rgb, s.a);
 		detail = step == 0 ? ds : lerp(detail, ds, s.a);
 		float4 gl = gridLines[min(slice >> 5, 63u)];
+		float3 sh = float3(0, 0.5, 0.5);
+		if (shoreFoam > 0 && gl.w > 0)
+			sh = shoreTile(uint(gl.w) - 1 + (slice & 31), e >> 14, uv, dx, dy);
+		shore = step == 0 ? sh : lerp(shore, sh, s.a);
 		float3 lc = lerp(s.rgb, gl.xxx, gl.y);
 		lineColor = step == 0 ? lc : lerp(lineColor, lc, s.a);
 		lineWidth = step == 0 ? gl.z : lerp(lineWidth, gl.z, s.a);
@@ -346,7 +452,21 @@ float4 PSTerrain(PSIn i) : SV_Target
 	float ndl = saturate(dot(n, -kGroundSun));
 	color = saturate(color + kGroundLight + (ndl - saturate(-kGroundSun.z)) * kSlopeLight);
 	// (in the shadow of what stands on it, and in its corners: darker)
-	color *= (1 - (1 - sunAt(i.drawn)) * shadowInfo.w) * occlusionAt(i.drawn, n);
+	const float shade = (1 - (1 - sunAt(i.drawn)) * shadowInfo.w) * occlusionAt(i.drawn, n);
+	color *= shade;
+
+	// The froth on the beaches (the water's own look): white, whatever the light's colour.
+	if (shoreFoam > 0)
+	{
+		const float toSand = (shore.r - 0.5) * 2 * kShoreRange;
+		if (toSand > -0.09 && toSand < 0.17)
+		{
+			const float texel = max(length(float2(dcx.x, dcy.x)), length(float2(dcx.y, dcy.y)));
+			// (the tile's way, north up, to the map's)
+			const float froth = shoreFroth(p, toSand, float2(shore.g - 0.5, 0.5 - shore.b), texel) * shoreFoam * lerp(0.3, 1, sea);
+			color = lerp(color, float3(0.97, 0.98, 0.98) * shade, saturate(froth));
+		}
+	}
 
 	float2 pw = fwidth(p);
 	if (showFog)
@@ -409,9 +529,11 @@ float4 PSBorder(PSIn i) : SV_Target
 			uint32_t terrainCount, showGrid, showBorders;
 			float offset[3];
 			float waterZ;
-			uint32_t showFog, pad[3];
-			float playerColors[kMaxPlayers][4];
+			uint32_t showFog;
+			float shoreFoam, shoreTime;
+			uint32_t pad;
 			float gridLines[kGridTerrains][4];
+			float playerColors[kMaxPlayers][4];
 		};
 
 		// The water plane, as the original's Water.fx draws it: over the ground (the sea floor is
@@ -420,10 +542,10 @@ float4 PSBorder(PSIn i) : SV_Target
 		// laid over the floor at the plane's material alpha, faded in from the shore. Unlit: no
 		// reflections, no sun glint. Darkened by the fog of war as the ground is.
 		// With the water's own look (Renderer::waterLook: as much of each part as it says), more
-		// than the original: clear and
-		// turquoise near the land, deep blue out at sea; a fringe of froth on the beaches, washing in
-		// and out; ripples (the texture's own pattern as bumps) lit by the ground's sun and reflecting
-		// the sky more as the eye looks across them; the shadows of what stands on it.
+		// than the original: clear and turquoise near the land, coming in gently over the shallows
+		// the ground paints, deep blue out at sea; ripples (the texture's own pattern as bumps) lit
+		// by the ground's sun and reflecting the sky more as the eye looks across them; the shadows
+		// of what stands on it. (Its froth is on the ground, where the sand ends: PSTerrain.)
 		constexpr char kWaterHlsl[] = R"hlsl(
 cbuffer Water : register(b1, UNIFORMS)
 {
@@ -442,7 +564,7 @@ cbuffer Water : register(b1, UNIFORMS)
 	float waterTime;    // seconds (wrapping every kWaterPeriod)
 	float waterPad3;
 	float waterColour;  // the water's own look, how much of each (0: the original's): its colour by how far the land is,
-	float waterFoam;    // its foam,
+	float waterPad4;    // (its froth is the ground's: PSTerrain)
 	float waterWaves;   // its waves and what they reflect
 	float waterPad0, waterPad1, waterPad2;
 };
@@ -457,22 +579,10 @@ static const float kWaterRipple = 1.5;
 static const float kWaterFacets = 0.6;
 static const float3 kWaterSky = float3(0.62, 0.74, 0.86);
 static const float kWaterGlint = 0.35;
-// The froth: how far up the sand it reaches at most and over how far it fades out on the water,
-// of a plot; how many times the wisps' texture repeats in a plot across the way it comes in and
-// along the shore, and how fast it comes in (repeats a second).
-static const float kFrothReach = 0.022;
-static const float kFrothFade = 0.04;
-static const float kFrothAcross = 10.0;
-static const float kFrothAlong = 5.0;
-static const float kFrothSpeed = 0.2;
-
 Texture2D waterTex : register(t0, space2);   // the water plane's base texture
 Texture2D waterPlots : register(t1, space2); // as the terrain's plots: flags in alpha (4 revealed, 8 visible)
 SamplerState waterSampler : register(s0, space2);
-// The froth's grain: the wisps of the rivers' rapids (RiverWisps02.dds by the rivers' models:
-// specks on black), read with the water's sampler.
-Texture2D waterWispsTex : register(t2, space2);
-// (slots 3 to 6 unused, 7 the shadow map: kFrameConstantsHlsl)
+// (slots 2 to 6 unused, 7 the shadow map: kFrameConstantsHlsl)
 
 struct WaterIn
 {
@@ -480,8 +590,6 @@ struct WaterIn
 	float depth : TEXCOORD1;  // of the land/water levels under it, world units
 	float bed : TEXCOORD2;    // how far a river's bed is carved below those levels there, world units
 	float open : TEXCOORD3;   // plots to the nearest land (up to kOpenWater)
-	float surf : TEXCOORD4;   // 1 by the sea, 0 by a lake (its shore has little froth)
-	float2 ashore : TEXCOORD5; // the ground's slope: the way up to the land, as steep as the ground is there (its level a world unit)
 };
 
 struct WaterOut
@@ -494,8 +602,6 @@ struct WaterOut
 	float bed : TEXCOORD4;
 	float3 drawn : TEXCOORD5; // (the distance fog's)
 	float open : TEXCOORD6;
-	float surf : TEXCOORD7;
-	float2 ashore : TEXCOORD8;
 };
 
 WaterOut VSWater(WaterIn i)
@@ -509,8 +615,6 @@ WaterOut VSWater(WaterIn i)
 	o.depth = i.depth;
 	o.bed = i.bed;
 	o.open = i.open;
-	o.surf = i.surf;
-	o.ashore = i.ashore;
 	return o;
 }
 
@@ -563,8 +667,7 @@ float2 waterSlope(float2 uv)
 		dot(waterTex.Sample(waterSampler, uv + float2(0, e)).rgb - waterTex.Sample(waterSampler, uv - float2(0, e)).rgb, w));
 }
 
-// foam: how much froth there is there (waterFroth).
-void waterLook(WaterOut i, float coast, float foam, inout float3 color, inout float alpha)
+void waterLook(WaterOut i, float coast, inout float3 color, inout float alpha)
 {
 	// clear and turquoise over the shallows, deep blue out at sea (the texture's pattern kept)
 	const float offshore = smoothstep(0.3, 1.8, i.open);
@@ -589,48 +692,6 @@ void waterLook(WaterOut i, float coast, float foam, inout float3 color, inout fl
 	}
 	// in the shadows of what stands on the water
 	color *= lerp(1 - shadowInfo.w, 1, lit);
-
-	// the froth: white, whatever the light's colour (as the water's own sparkles)
-	color = lerp(color, float3(0.97, 0.98, 0.98) * lerp(1 - shadowInfo.w, 1, lit), foam);
-	alpha = lerp(alpha, 1, foam);
-}
-
-// The wisps as they come in along +x of p (plots), drawn out across the way they go: two layers
-// of the denser pattern that pass through each other, bright where both are.
-float waterWisps(float2 p)
-{
-	const float t = waterTime * kFrothSpeed;
-	const float2 uv = float2(p.x * kFrothAcross - t, p.y * kFrothAlong);
-	return min(waterWispsTex.Sample(waterSampler, uv).r * waterWispsTex.Sample(waterSampler, uv * 0.61 + float2(-0.4 * t, 0.23)).r * 6, 1.5);
-}
-
-// Froth on the beach, 0 to 1: a soft white fringe right on the line where the sand meets the
-// water (where the ground is `edge` deep), never apart from it. It reaches a little up the sand,
-// more or less as the wash comes and goes, and trails off to sea; it is grained by the wisps of
-// the rivers' rapids as they come in and by a fine noise, and behind it, over the water, the
-// wisps alone thin out. Little by a lake, none in a river's mouth.
-float waterFroth(WaterOut i, float edge)
-{
-	// How far from that line, in plots (the sand's side below 0): the depth left to it over the
-	// ground's slope there, so that it is a true distance whatever the shore's shape.
-	const float slope = length(i.ashore);
-	if (slope < 0.004)
-		return 0; // (level ground: far from any shore)
-	const float d = (i.depth - edge) / (slope * waterPlotSize);
-	const float2 ashore = i.ashore / slope;
-	const float along = waterNoise(i.plot + float2(0.013, 0.008) * waterTime, 3);
-	const float wash = 0.5 + 0.5 * sin(waterTime * 0.9 + along * 12.566);
-	const float reach = kFrothReach * (0.3 + 0.7 * wash);
-	// (whole from the wash's end on the sand to the line, then fading out over the water)
-	const float body = smoothstep(-reach - 0.004, -reach + 0.003, d) * (d < 0 ? 1 : exp(-d / kFrothFade));
-	const float tail = d > 0 ? exp(-d / 0.08) * saturate(1 - d / 0.22) : 0;
-	// (the pattern going the way of the shore: along x, along y, as much of each as the shore faces it)
-	const float2 way = ashore * ashore;
-	const float lace = way.x * waterWisps(float2(i.plot.x * (ashore.x < 0 ? -1 : 1), i.plot.y))
-		+ way.y * waterWisps(float2(i.plot.y * (ashore.y < 0 ? -1 : 1), i.plot.x));
-	const float grain = 0.5 * waterNoise(i.plot + float2(0.02, 0.011) * waterTime, 60) + 0.5 * waterNoise(i.plot - float2(0.013, 0.02) * waterTime, 140);
-	const float foam = body * (0.75 + 0.25 * along) * (0.55 + 0.4 * lace + 0.5 * grain) + tail * 0.6 * saturate(lace * 1.3 - 0.15);
-	return saturate(foam * waterFoam * lerp(0.3, 1, i.surf)) * (1 - saturate(i.bed / (0.25 * waterShore)));
 }
 
 float4 PSWater(WaterOut i) : SV_Target
@@ -641,18 +702,18 @@ float4 PSWater(WaterOut i) : SV_Target
 	// (in a river's mouth the sea comes in gradually, over the river's own water)
 	float mouth = saturate(i.bed / (0.25 * waterShore)) * waterShore;
 	float coast = saturate((i.depth - waterShore * (1 + 0.2 * wobble) + mouth) / (waterShoreWidth + mouth));
-	// (the froth reaches up the beach, past the water's edge)
-	float foam = 0;
-	if (waterFoam > 0)
-		foam = waterFroth(i, waterShore * (1 + 0.2 * wobble));
-	clip(max(coast, foam) - 1.0 / 255);
+	// (with the water's own colour it comes in gently over the shallows the ground paints, from
+	// about where the sand ends, instead of ending on a line out on them)
+	if (waterColour > 0)
+		coast = lerp(coast, smoothstep(0, 1, saturate((i.depth - waterShore * (0.7 + 0.1 * wobble) + mouth) / (0.45 * waterShore + mouth))), saturate(waterColour));
+	clip(coast - 1.0 / 255);
 	float4 a = waterTex.Sample(waterSampler, i.uv1);
 	float4 b = waterTex.Sample(waterSampler, i.uv2);
 	// (less red than Water.dds gives: measured in the original over open sea, coast and lakes, the
 	// water 14/255 less red at its 0.5 alpha, its sparkles as white as here; cause not found)
 	float3 color = lerp(a.rgb, b.rgb, 0.5) - float3(kWaterRedOffset, 0, 0) + a.a * b.a * coast;
 	float alpha = waterAlpha * coast;
-	waterLook(i, coast, foam, color, alpha);
+	waterLook(i, coast, color, alpha);
 	if (waterShowFog)
 	{
 		// (as the terrain: blended between plot centres, black where never seen, dimmed where not seen now)
@@ -671,8 +732,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		struct WaterVertex
 		{
 			Vec3 position;
-			float depth, bed, open, surf;
-			float ashore[2];
+			float depth, bed, open;
 		};
 
 		struct WaterConstants
@@ -685,7 +745,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			uint32_t showFog;
 			float shore, shoreWidth;
 			float time, pad3;
-			float colour, foam, waves;
+			float colour, pad4, waves;
 			float pad[3];
 		};
 
@@ -964,6 +1024,8 @@ float4 PSWater(WaterOut i) : SV_Target
 		uint32_t waterIndexCount = 0;
 		std::shared_ptr<GpuImage> waterTex;
 		std::shared_ptr<GpuImage> wispsTex; // (the froth's grain: without it, no froth)
+		std::shared_ptr<GpuImage> shoreTex; // the water terrains' tiles as where the sand ends in them (`shores` in the shader); none without a water terrain
+		std::vector<uint8_t> seaPlots;      // by plot: 1 where its water is the sea's (buildWater)
 		SDL_GPUShader* waterVS = nullptr;
 		SDL_GPUShader* waterPS = nullptr;
 		SDL_GPUGraphicsPipeline* waterPipeline = nullptr;
@@ -1253,7 +1315,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			SDL_GPUDevice* dev = renderer.device();
 			const std::string source = std::string(kFrameConstantsHlsl) + kTerrainHlsl;
 			terrainVS = renderer.compile(source, "terrain.hlsl", "VSTerrain", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 10, 0, 2);
+			terrainPS = renderer.compile(source, "terrain.hlsl", "PSTerrain", SDL_GPU_SHADERSTAGE_FRAGMENT, 12, 0, 2);
 			SDL_GPUGraphicsPipelineCreateInfo ci{};
 			// (drawn in the frame's 3D: with its samples)
 			pipelineSamples = renderer.samples();
@@ -1307,10 +1369,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			const SDL_GPUVertexAttribute wattributes[] = { { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(WaterVertex, position) },
 				{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, depth) },
 				{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, bed) },
-				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) },
-				{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, surf) },
-				{ 5, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(WaterVertex, ashore) } };
-			ci.vertex_input_state = { &wvbd, 1, wattributes, 6 };
+				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) } };
+			ci.vertex_input_state = { &wvbd, 1, wattributes, 4 };
 			target.blend_state.enable_blend = true;
 			target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
 			target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1400,8 +1460,88 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 		}
 
+		// Where the sand ends in a water terrain's tile (kTile pixels a side, BGRA), as a tile of
+		// `shores`. The terrain's art paints its own shore: sand, then the turquoise of the
+		// shallows; the sand ends where the ground turns bluer than red by kShoreBlue (its grain
+		// smoothed out). Each texel: how far that line is (red: 0.5 on it, more on the water's
+		// side, kShoreTexels texels at 0 and 1) and which way the water is from there (green,
+		// blue: x, y in the tile, around 0.5). A tile without that line: all sand or all water.
+		static std::vector<uint8_t> shoreOf(const std::vector<uint8_t>& tile)
+		{
+			const int n = int(kTile);
+			const auto at = [n](int x, int y) { return size_t(std::clamp(y, 0, n - 1)) * size_t(n) + size_t(std::clamp(x, 0, n - 1)); };
+			std::vector<float> raw(size_t(n) * n), blue(size_t(n) * n);
+			for (size_t i = 0; i < raw.size(); ++i)
+				raw[i] = float(int(tile[i * 4]) - int(tile[i * 4 + 2])) / 255;
+			for (int y = 0; y < n; ++y)
+				for (int x = 0; x < n; ++x)
+				{
+					float sum = 0;
+					for (int j = -2; j <= 2; ++j)
+						for (int i = -2; i <= 2; ++i)
+							sum += raw[at(x + i, y + j)];
+					blue[at(x, y)] = sum / 25 - kShoreBlue;
+				}
+			// How far the line is, in texels: where it passes between two texels, how far from
+			// each; then from texel to texel, forth and back.
+			const float far = 4.0f * float(n);
+			std::vector<float> d(size_t(n) * n, far);
+			const auto cross = [&](size_t a, size_t b) {
+				if ((blue[a] > 0) == (blue[b] > 0))
+					return;
+				const float t = std::abs(blue[a]) / std::max(std::abs(blue[a]) + std::abs(blue[b]), 1e-6f);
+				d[a] = std::min(d[a], t);
+				d[b] = std::min(d[b], 1 - t);
+			};
+			for (int y = 0; y < n; ++y)
+				for (int x = 0; x < n; ++x)
+				{
+					if (x + 1 < n)
+						cross(at(x, y), at(x + 1, y));
+					if (y + 1 < n)
+						cross(at(x, y), at(x, y + 1));
+				}
+			const float diagonal = std::sqrt(2.0f);
+			const auto reach = [&](int x, int y, int ox, int oy, float step) {
+				if (x + ox >= 0 && x + ox < n && y + oy >= 0 && y + oy < n)
+					d[at(x, y)] = std::min(d[at(x, y)], d[at(x + ox, y + oy)] + step);
+			};
+			for (int y = 0; y < n; ++y)
+				for (int x = 0; x < n; ++x)
+					reach(x, y, -1, 0, 1), reach(x, y, 0, -1, 1), reach(x, y, -1, -1, diagonal), reach(x, y, 1, -1, diagonal);
+			for (int y = n - 1; y >= 0; --y)
+				for (int x = n - 1; x >= 0; --x)
+					reach(x, y, 1, 0, 1), reach(x, y, 0, 1, 1), reach(x, y, 1, 1, diagonal), reach(x, y, -1, 1, diagonal);
+			// (the water's side above 0; no further than the tiles tell; its steps smoothed out)
+			for (size_t i = 0; i < d.size(); ++i)
+				raw[i] = std::clamp(blue[i] > 0 ? d[i] : -d[i], -float(kShoreTexels), float(kShoreTexels));
+			for (int y = 0; y < n; ++y)
+				for (int x = 0; x < n; ++x)
+				{
+					float sum = 0;
+					for (int j = -1; j <= 1; ++j)
+						for (int i = -1; i <= 1; ++i)
+							sum += raw[at(x + i, y + j)];
+					d[at(x, y)] = sum / 9;
+				}
+			std::vector<uint8_t> out(size_t(n) * n * 4, 255);
+			for (int y = 0; y < n; ++y)
+				for (int x = 0; x < n; ++x)
+				{
+					float gx = d[at(x + 1, y)] - d[at(x - 1, y)], gy = d[at(x, y + 1)] - d[at(x, y - 1)];
+					const float steep = std::hypot(gx, gy);
+					gx = steep > 1e-4f ? gx / steep : 0, gy = steep > 1e-4f ? gy / steep : 0;
+					uint8_t* px = &out[at(x, y) * 4];
+					px[2] = uint8_t(std::lround((0.5f + d[at(x, y)] / float(2 * kShoreTexels)) * 255));
+					px[1] = uint8_t(std::lround(127.5f + 127.5f * gx));
+					px[0] = uint8_t(std::lround(127.5f + 127.5f * gy));
+				}
+			return out;
+		}
+
 		// Every terrain's blend atlas as 32 tiles of kTile pixels in one texture array, so that
-		// tiles filter and mip without bleeding into each other.
+		// tiles filter and mip without bleeding into each other. And the water terrains' tiles
+		// again as their shores (shoreOf), for the froth.
 		void buildAtlas()
 		{
 			const size_t count = map.terrains.size();
@@ -1409,6 +1549,25 @@ float4 PSWater(WaterOut i) : SV_Target
 			if (count == 0)
 				return;
 			std::vector<std::vector<uint8_t>> levels(count * kSlots * kTileMips);
+			std::vector<std::vector<uint8_t>> shoreLevels; // (the water terrains' tiles alone)
+			// (a tile's smaller levels, each the average of the one before)
+			const auto shrink = [](std::vector<std::vector<uint8_t>>& all, size_t base) {
+				for (uint32_t mip = 1, size = kTile / 2; mip < kTileMips; ++mip, size /= 2)
+				{
+					const auto& up = all[base + mip - 1];
+					std::vector<uint8_t> down(size_t(size) * size * 4);
+					for (uint32_t y = 0; y < size; ++y)
+						for (uint32_t x = 0; x < size; ++x)
+							for (int c = 0; c < 4; ++c)
+							{
+								const size_t u = size * 2;
+								const uint32_t v = up[((y * 2) * u + x * 2) * 4 + c] + up[((y * 2) * u + x * 2 + 1) * 4 + c] +
+									up[((y * 2 + 1) * u + x * 2) * 4 + c] + up[((y * 2 + 1) * u + x * 2 + 1) * 4 + c];
+								down[(size_t(y) * size + x) * 4 + c] = uint8_t((v + 2) / 4);
+							}
+					all[base + mip] = std::move(down);
+				}
+			};
 			gridLines.assign(count, kDefaultGridLine);
 			for (size_t t = 0; t < count; ++t)
 			{
@@ -1432,6 +1591,12 @@ float4 PSWater(WaterOut i) : SV_Target
 				}
 				if (!pixels.empty() && !map.terrains[t].grid.empty())
 					gridLines[t] = measureGridLine(pixels, width, height, map.terrains[t].grid);
+				// (a water terrain's tiles have their shores: where they start, for the shader)
+				// (the hills' and peaks' terrains are the game's water terrains too, and no ground's own)
+				const bool shores = map.terrains[t].water && int(t) != map.hillTerrain && int(t) != map.peakTerrain && !pixels.empty();
+				gridLines[t][3] = shores ? float(shoreLevels.size() / kTileMips + 1) : 0;
+				if (shores)
+					shoreLevels.resize(shoreLevels.size() + kSlots * kTileMips);
 				const uint32_t tileSize = width / 4;
 				const uint32_t tiles = tileSize ? 4 * (height / tileSize) : 0;
 				for (uint32_t s = 0; s < kSlots; ++s)
@@ -1462,23 +1627,15 @@ float4 PSWater(WaterOut i) : SV_Target
 					else
 						for (size_t i = 3; i < tile.size(); i += 4)
 							tile[i] = 255;
+					if (shores)
+					{
+						const size_t shoreBase = shoreLevels.size() - size_t(kSlots - s) * kTileMips;
+						shoreLevels[shoreBase] = shoreOf(tile);
+						shrink(shoreLevels, shoreBase);
+					}
 					const size_t base = (t * kSlots + s) * kTileMips;
 					levels[base] = std::move(tile);
-					for (uint32_t mip = 1, size = kTile / 2; mip < kTileMips; ++mip, size /= 2)
-					{
-						const auto& up = levels[base + mip - 1];
-						std::vector<uint8_t> down(size_t(size) * size * 4);
-						for (uint32_t y = 0; y < size; ++y)
-							for (uint32_t x = 0; x < size; ++x)
-								for (int c = 0; c < 4; ++c)
-								{
-									const size_t u = size * 2;
-									const uint32_t v = up[((y * 2) * u + x * 2) * 4 + c] + up[((y * 2) * u + x * 2 + 1) * 4 + c] +
-										up[((y * 2 + 1) * u + x * 2) * 4 + c] + up[((y * 2 + 1) * u + x * 2 + 1) * 4 + c];
-									down[(size_t(y) * size + x) * 4 + c] = uint8_t((v + 2) / 4);
-								}
-						levels[base + mip] = std::move(down);
-					}
+					shrink(levels, base);
 				}
 			}
 			terrainColors.assign(count, 0xFF808080);
@@ -1491,6 +1648,12 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 			const std::vector<std::span<const uint8_t>> subresources(levels.begin(), levels.end());
 			atlasTex = renderer.createTexture(kTile, kTile, uint32_t(count * kSlots), kTileMips, TextureFormat::BGRA8, subresources);
+			shoreTex.reset();
+			if (!shoreLevels.empty())
+			{
+				const std::vector<std::span<const uint8_t>> shoreSubresources(shoreLevels.begin(), shoreLevels.end());
+				shoreTex = renderer.createTexture(kTile, kTile, uint32_t(shoreLevels.size() / kTileMips), kTileMips, TextureFormat::BGRA8, shoreSubresources);
+			}
 			buildDetails();
 
 		}
@@ -2048,9 +2211,9 @@ float4 PSWater(WaterOut i) : SV_Target
 		// The water plane: a flat grid at the water's level over every tile (between four plot
 		// centres) with water at a corner, kSub quads a plot side as the ground (the globe view
 		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore,
-		// how far the nearest land is (up to kOpenWater plots), for its colour, and, for its froth,
-		// whether the water there is the sea's or a lake's (waters of up to kLakePlots plots) and
-		// the ground's slope.
+		// and how far the nearest land is (up to kOpenWater plots), for its colour. And, for the
+		// froth on the ground (seaPlots): which plots' water is the sea's, not a lake's (waters of
+		// up to kLakePlots plots).
 		void buildWater()
 		{
 			waterVb.reset();
@@ -2080,7 +2243,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			};
 			// (each water plot's water: 1 the sea's, 0 a lake's; a water that reaches the map's edge
 			// is the sea's)
-			std::vector<uint8_t> sea(size_t(W) * size_t(H), 0), seen(size_t(W) * size_t(H), 0);
+			std::vector<uint8_t>& sea = seaPlots;
+			sea.assign(size_t(W) * size_t(H), 0);
+			std::vector<uint8_t> seen(size_t(W) * size_t(H), 0);
 			for (int sy = 0; sy < H; ++sy)
 				for (int sx = 0; sx < W; ++sx)
 				{
@@ -2106,22 +2271,6 @@ float4 PSWater(WaterOut i) : SV_Target
 						for (const auto& [bx, by] : body)
 							sea[size_t(bx) + size_t(by) * size_t(W)] = 1;
 				}
-			// (at a vertex: the sea's if a plot round it is)
-			const auto surf = [&](float x, float y) {
-				const int cx = int(std::floor(x / S())), cy = int(std::floor(y / S()));
-				for (int dy = -1; dy <= 1; ++dy)
-					for (int dx = -1; dx <= 1; ++dx)
-					{
-						int nx = cx + dx, ny = cy + dy;
-						if (map.wrapX)
-							nx = (nx % W + W) % W;
-						if (map.wrapY)
-							ny = (ny % H + H) % H;
-						if (nx >= 0 && ny >= 0 && nx < W && ny < H && sea[size_t(nx) + size_t(ny) * size_t(W)])
-							return 1.0f;
-					}
-				return 0.0f;
-			};
 			std::vector<WaterVertex> vertices;
 			std::vector<uint32_t> indices;
 			// (tiles from the south-west corner's plot centre: -1 .. W-1, the map's edge included)
@@ -2139,12 +2288,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						{
 							const float x = x0 + (x1 - x0) * float(i) / float(nx), y = y0 + (y1 - y0) * float(j) / float(ny);
 							const float level = levelHeight(x, y);
-							// (the ground's slope there: the way up to the land, and how far the shore is
-							// from a depth)
-							const float e = 0.05f * S();
-							const float ax = (levelHeight(x + e, y) - levelHeight(x - e, y)) / (2 * e), ay = (levelHeight(x, y + e) - levelHeight(x, y - e)) / (2 * e);
-							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y), surf(x, y),
-								{ ax, ay } });
+							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y) });
 						}
 					for (int j = 0; j < ny; ++j)
 						for (int i = 0; i < nx; ++i)
@@ -2316,7 +2460,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				data[i * 4 + 2] = uint16_t(p.owner + 1);
 				const uint16_t decal = p.feature >= 0 && size_t(p.feature) < featureDecal.size() ? featureDecal[size_t(p.feature)] : 0;
 				data[i * 4 + 3] = uint16_t((p.water ? 1 : 0) | (p.riverSouth || p.riverEast ? 2 : 0) | (p.revealed ? 4 : 0) | (p.visible ? 8 : 0) |
-					(p.riverSouth ? 16 : 0) | (p.riverEast ? 32 : 0) | decal << 8);
+					(p.riverSouth ? 16 : 0) | (p.riverEast ? 32 : 0) | (i < seaPlots.size() && seaPlots[i] ? 64 : 0) | decal << 8);
 			}
 			if (!plotTex || plotTex->width != uint32_t(W) || plotTex->height != uint32_t(H))
 			{
@@ -3894,6 +4038,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			tc.showBorders = options.borders;
 			tc.showFog = options.fog;
 			tc.waterZ = 0;
+			tc.shoreFoam = shoreTex && wispsTex ? renderer.waterLook()[1] : 0;
+			tc.shoreTime = float(std::fmod(double(time), double(kWaterPeriod)));
 			for (size_t t = 0; t < kGridTerrains; ++t)
 				std::memcpy(tc.gridLines[t], gridLines.empty() ? kDefaultGridLine.data() : gridLines[std::min(t, gridLines.size() - 1)].data(), sizeof(tc.gridLines[t]));
 			for (size_t i = 0; i < std::min(map.players.size(), kMaxPlayers); ++i)
@@ -3909,7 +4055,8 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		// The ground's mesh, in every copy of the map in view (wrapping), with a pipeline whose
 		// fragment shader takes the terrain's seven textures (and, the ground's own, the shadow map,
-		// the occlusion's height map and the terrain's heights).
+		// the occlusion's height map, the terrain's heights, and the froth's: the shores' tiles and
+		// the wisps; without them, tiles and a texture that are not read).
 		void drawGround(const Frustum& frustum, SDL_GPUGraphicsPipeline* pipeline, TerrainConstants& tc)
 		{
 			std::vector<float> copies{ 0 };
@@ -3919,14 +4066,15 @@ float4 PSWater(WaterOut i) : SV_Target
 				const Vec3 c{ worldW() / 2 + dx, worldH() / 2, 0 };
 				return frustum.sphere(c, length(Vec3{ worldW(), worldH(), 0 }) / 2 + map.peakScale * S());
 			};
-			const uint32_t count = pipeline == terrainPipeline ? 10 : 7;
+			const uint32_t count = pipeline == terrainPipeline ? 12 : 7;
 			renderer.reserveSamplers(count);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(pipeline);
-			const SDL_GPUTextureSamplerBinding textures[10] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
+			const SDL_GPUTextureSamplerBinding textures[12] = { { plotTex->texture, sampler }, { atlasTex->texture, sampler },
 				{ decalTex->texture, detailWrap }, { detailTex->texture, detailWrap }, { cellTex->texture, sampler }, { borderTex->texture, sampler },
 				{ borderArtTex->texture, sampler }, { renderer.shadowImage()->texture, sampler }, { renderer.heightImage()->texture, sampler },
-				{ renderer.groundImage()->texture, sampler } };
+				{ renderer.groundImage()->texture, sampler }, { (shoreTex ? shoreTex : atlasTex)->texture, sampler },
+				{ (wispsTex ? wispsTex : plotTex)->texture, detailWrap } };
 			SDL_BindGPUFragmentSamplers(pass, 0, textures, count);
 			const SDL_GPUBufferBinding vbb{ vb->buffer, 0 }, ibb{ ib->buffer, 0 };
 			SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
@@ -3988,19 +4136,17 @@ float4 PSWater(WaterOut i) : SV_Target
 			wc.shoreWidth = kShoreWidth * S();
 			wc.time = float(std::fmod(double(time), double(kWaterPeriod)));
 			wc.colour = renderer.waterLook()[0];
-			wc.foam = wispsTex ? renderer.waterLook()[1] : 0;
 			wc.waves = renderer.waterLook()[2];
 
 			std::vector<float> copies{ 0 };
 			if (map.wrapX)
 				copies = { -worldW(), 0, worldW() };
-			// (2 the froth's wisps; slots 3 to 6 unused: the water's texture again; 7 the shadow map)
+			// (slots 2 to 6 unused: the water's texture again; 7 the shadow map)
 			renderer.reserveSamplers(8);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(waterPipeline);
 			const SDL_GPUTextureSamplerBinding w{ waterTex->texture, waterSampler };
-			const SDL_GPUTextureSamplerBinding textures[8] = { w, { plotTex->texture, sampler },
-				{ (wispsTex ? wispsTex : waterTex)->texture, waterSampler }, w, w, w, w,
+			const SDL_GPUTextureSamplerBinding textures[8] = { w, { plotTex->texture, sampler }, w, w, w, w, w,
 				{ renderer.shadowImage()->texture, sampler } };
 			SDL_BindGPUFragmentSamplers(pass, 0, textures, 8);
 			const SDL_GPUBufferBinding vbb{ waterVb->buffer, 0 }, ibb{ waterIb->buffer, 0 };
