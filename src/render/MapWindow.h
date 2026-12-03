@@ -304,7 +304,8 @@ namespace oc4::render
 		// (as many as the GPU takes); the most it takes, in the same steps.
 		void setAntiAliasing(int level);
 		// The options' render quality: high (0) the shadows from a map of 2048 texels a side and
-		// the corners' shade, medium (1) the shadows from a map of 1024, low (2) neither.
+		// the corners' shade, medium (1) the shadows from a map of 1024, low (2) neither; the
+		// water's own look at high and medium, the original's flat water at low.
 		void setRenderQuality(int level);
 		int maxAntiAliasing() const;
 		void setWorldBuilder(bool on);
