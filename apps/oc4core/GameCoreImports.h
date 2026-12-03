@@ -28,12 +28,13 @@ namespace oc4::host
 
 	// Off Windows the game core is linked into the program and found by its name: a mod's own
 	// (modGameCoreFile) is used by starting the program again, in place, with the mod's Assets folder
-	// first where libraries are looked for (Linux). Returns when the mod has none, when it is the one
-	// running, or when starting again failed (the vanilla one runs, saying so). Nothing on Windows,
-	// where loadGameCore loads the mod's.
+	// first where libraries are looked for (LD_LIBRARY_PATH on Linux, DYLD_LIBRARY_PATH on macOS).
+	// Returns when the mod has none, when it is the one running, or when starting again failed or
+	// did not take it (the vanilla one runs, saying so). Nothing on Windows, where loadGameCore
+	// loads the mod's.
 	void useModGameCore(const std::filesystem::path& modAssets);
 
 	// Before this program starts another (another mod, or none): what useModGameCore set for it
-	// undone, so that the other finds its own game core, not this mod's (Linux).
+	// undone, so that the other finds its own game core, not this mod's (off Windows).
 	void forgetModGameCore();
 }
