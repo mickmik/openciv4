@@ -1,8 +1,9 @@
 #!/bin/sh
-# The AppImage's entry: finds Beyond the Sword (a Steam library, or OC4_CIV4_DIR / CIV4), starts
-# the engine (its menu when no option is given), then waits for the copies of itself the engine
-# starts when it leaves a game for another (a load from the game, the main menu): the image is
-# unmounted when this script ends. First, an update, when the image has an address for them.
+# The AppImage's entry: finds Beyond the Sword (a Steam library, or OC4_CIV4_DIR / CIV4), installs
+# the mods it brings, starts the engine (its menu when no option is given), then waits for the
+# copies of itself the engine starts when it leaves a game for another (a load from the game, the
+# main menu): the image is unmounted when this script ends. First, an update, when the image has
+# an address for them.
 here=$(dirname "$(readlink -f "$0")")
 exe="$here/usr/bin/oc4core"
 game="Sid Meier's Civilization IV Beyond the Sword"
@@ -85,6 +86,25 @@ Relancez ensuite ce programme."
 	printf '%s\n' "$text" >&2
 	exit 1
 fi
+
+# The mods the image brings (make-appimage.sh --mod): into the game's Mods folder, where one is
+# not there in its version. Only its own files are written: nothing else of the folder is
+# touched. (Its version file goes first, and again if the copy fails: a copy cut short is made
+# again at the next start.)
+for bundled in "$here"/usr/share/openciv4/mods/*/; do
+	[ -d "$bundled" ] || continue
+	name=$(basename "$bundled")
+	target="$civ4/Beyond the Sword/Mods/$name"
+	want=$(cat "$bundled/Assets/oc4-mod-version.txt" 2>/dev/null)
+	[ -n "$want" ] && [ "$want" = "$(cat "$target/Assets/oc4-mod-version.txt" 2>/dev/null)" ] && continue
+	rm -f "$target/Assets/oc4-mod-version.txt" 2>/dev/null
+	if mkdir -p "$target" 2>/dev/null && cp -rf "$bundled". "$target/" 2>/dev/null; then
+		echo "OpenCiv4 : mod $name installé ($want)" >&2
+	else
+		rm -f "$target/Assets/oc4-mod-version.txt" 2>/dev/null
+		echo "OpenCiv4 : le mod $name n'a pas pu être installé dans $target" >&2
+	fi
+done
 
 if [ $# -eq 0 ]; then
 	set -- --menu
