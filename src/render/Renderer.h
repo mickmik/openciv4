@@ -327,6 +327,10 @@ float distanceFog(float3 p)
 		// The height map (slot 8) and the terrain's heights (slot 9) for other passes' pixel shaders.
 		const GpuImage* heightImage() const { return m_heightMapOn ? m_heightMap.get() : m_white.get(); }
 		const GpuImage* groundImage() const { return m_ground ? m_ground : m_noHeights.get(); }
+		// The water's own look (MapView): its colour by how far the land is, the foam on the shores, its
+		// waves catching the sun and the sky, the shadows on it (false: the original's flat water).
+		void setWaterDetail(bool on) { m_waterDetail = on; }
+		bool waterDetail() const { return m_waterDetail; }
 
 		// decalOverride replaces the model's decal maps (runtime civilization flags); its owner
 		// must keep the image alive while the uploaded model is used.
@@ -484,6 +488,7 @@ float distanceFog(float3 p)
 		SDL_GPUTextureFormat m_shadowFormat = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
 		bool m_shadowOn = false;   // (this frame's receivers read the shadow map)
 		bool m_shadowPass = false; // (drawing into it)
+		bool m_waterDetail = false;
 		float m_shadowProj[16]{};  // (row-major, as m_viewProj)
 		std::shared_ptr<GpuImage> m_heightMap; // (the occlusion's)
 		uint32_t m_heightMapSize = 0;

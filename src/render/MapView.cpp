@@ -419,6 +419,10 @@ float4 PSBorder(PSIn i) : SV_Target
 		// twice, scrolling, half and half; their alphas multiplied are added as sparkles; the whole
 		// laid over the floor at the plane's material alpha, faded in from the shore. Unlit: no
 		// reflections, no sun glint. Darkened by the fog of war as the ground is.
+		// With the water's own look (Renderer::waterDetail), more than the original: clear and
+		// turquoise near the land, deep blue out at sea; foam along the shores, its waves coming
+		// in; ripples (the texture's own pattern as bumps) lit by the ground's sun and reflecting
+		// the sky more as the eye looks across them; the shadows of what stands on it.
 		constexpr char kWaterHlsl[] = R"hlsl(
 cbuffer Water : register(b1, UNIFORMS)
 {
@@ -434,19 +438,34 @@ cbuffer Water : register(b1, UNIFORMS)
 	uint waterShowFog;
 	float waterShore;   // world units: how deep the ground is where the water's shore is
 	float waterShoreWidth; // world units of depth over which it fades in there
+	float waterTime;    // seconds (wrapping every kWaterPeriod)
+	float waterDeep;    // world units: how deep the ground is under a water plot's centre
+	uint waterDetail;   // 1: the water's own look (0: the original's)
+	float waterPad;
 };
 
 static const float kWaterRedOffset = 14.0 / 255;
+// The water's own look: its colour over the shallows and out at sea (the texture's times
+// these), how steep its ripples, how much the sun lights their slopes, the sky's colour, the
+// glints.
+static const float3 kWaterShallows = float3(0.8, 1.2, 1.05);
+static const float3 kWaterOpenSea = float3(0.55, 0.82, 1.0);
+static const float kWaterRipple = 1.5;
+static const float kWaterFacets = 0.6;
+static const float3 kWaterSky = float3(0.62, 0.74, 0.86);
+static const float kWaterGlint = 0.35;
 
 Texture2D waterTex : register(t0, space2);   // the water plane's base texture
 Texture2D waterPlots : register(t1, space2); // as the terrain's plots: flags in alpha (4 revealed, 8 visible)
 SamplerState waterSampler : register(s0, space2);
+// (slots 2 to 6 unused, 7 the shadow map: kFrameConstantsHlsl)
 
 struct WaterIn
 {
 	float3 pos : TEXCOORD0;   // world, at the water's level
 	float depth : TEXCOORD1;  // of the land/water levels under it, world units
 	float bed : TEXCOORD2;    // how far a river's bed is carved below those levels there, world units
+	float open : TEXCOORD3;   // plots to the nearest land (up to kOpenWater)
 };
 
 struct WaterOut
@@ -458,6 +477,7 @@ struct WaterOut
 	float depth : TEXCOORD3;
 	float bed : TEXCOORD4;
 	float3 drawn : TEXCOORD5; // (the distance fog's)
+	float open : TEXCOORD6;
 };
 
 WaterOut VSWater(WaterIn i)
@@ -470,6 +490,7 @@ WaterOut VSWater(WaterIn i)
 	o.plot = i.pos.xy / waterPlotSize;
 	o.depth = i.depth;
 	o.bed = i.bed;
+	o.open = i.open;
 	return o;
 }
 
@@ -512,6 +533,55 @@ float waterNoise(float2 p, float scale)
 	return lerp(lerp(v[0], v[1], f.x), lerp(v[2], v[3], f.x), f.y);
 }
 
+// The water's own look. Its ripples: the texture's pattern read as bumps (its brightness'
+// slope, in texture units over 1/256), both copies as they scroll.
+float2 waterSlope(float2 uv)
+{
+	const float e = 1.0 / 256;
+	const float3 w = float3(0.3, 0.59, 0.11);
+	return float2(dot(waterTex.Sample(waterSampler, uv + float2(e, 0)).rgb - waterTex.Sample(waterSampler, uv - float2(e, 0)).rgb, w),
+		dot(waterTex.Sample(waterSampler, uv + float2(0, e)).rgb - waterTex.Sample(waterSampler, uv - float2(0, e)).rgb, w));
+}
+
+// shore: 0 at the shore, 1 where the ground is as deep as under a water plot's centre (about a
+// quarter of a plot out from a straight coast; the ground's slope flattens out there, cubically).
+void waterLook(WaterOut i, float coast, float shore, inout float3 color, inout float alpha)
+{
+	// clear and turquoise over the shallows, deep blue out at sea (the texture's pattern kept)
+	const float offshore = smoothstep(0.3, 1.8, i.open);
+	color *= lerp(kWaterShallows, kWaterOpenSea, offshore);
+	alpha = saturate(alpha * lerp(1.0, 1.25, offshore));
+
+	// the ripples, lit by the ground's sun, in the shadows of what stands on the water
+	const float2 g = (waterSlope(i.uv1) + waterSlope(i.uv2)) * kWaterRipple;
+	const float3 n = normalize(float3(-g, 1));
+	const float3 toEye = normalize(eyePos - i.drawn);
+	const float3 sun = -kGroundSun;
+	const float lit = sunAt(i.drawn);
+	color *= 1 + kWaterFacets * (dot(n, sun) - sun.z);
+	// the sky, more as the eye looks across the water
+	const float f = 0.02 + 0.98 * pow(1 - saturate(dot(n, toEye)), 5);
+	color = lerp(color, kWaterSky * lightColor, f);
+	alpha = lerp(alpha, coast, f);
+	// glints, where a ripple turns the sun to the eye
+	color += lit * kWaterGlint * pow(saturate(dot(n, normalize(sun + toEye))), 64);
+	color *= lerp(1 - shadowInfo.w, 1, lit);
+
+	// foam: a thin broken line right at the shore, and thin broken crests coming in to it from
+	// half a plot out, each fading in and out as it goes
+	const float breakup = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 14) * 0.6
+		+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 31) * 0.4;
+	const float edge = (1 - smoothstep(0.03, 0.12, 1 - pow(1 - shore, 1.0 / 3))) * smoothstep(0.3, 0.6, breakup);
+	const float travel = i.open * 3 + waterTime / 6.0;
+	const float wave = frac(travel);
+	const float crest = smoothstep(0.0, 0.03, wave) * (1 - smoothstep(0.03, 0.1, wave))
+		* (1 - smoothstep(0.15, 0.55, i.open)) * smoothstep(0.5, 0.7, breakup) * (0.5 + 0.5 * sin(floor(travel) * 2.4));
+	float foam = max(edge * 0.75, crest * 0.6);
+	foam *= 1 - saturate(i.bed / (0.25 * waterShore)); // (not in a river's mouth)
+	color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
+	alpha = lerp(alpha, saturate(coast * 3), foam);
+}
+
 float4 PSWater(WaterOut i) : SV_Target
 {
 	// The shore: where the ground is that deep, a little in or out along it (the original's coast
@@ -526,6 +596,9 @@ float4 PSWater(WaterOut i) : SV_Target
 	// (less red than Water.dds gives: measured in the original over open sea, coast and lakes, the
 	// water 14/255 less red at its 0.5 alpha, its sparkles as white as here; cause not found)
 	float3 color = lerp(a.rgb, b.rgb, 0.5) - float3(kWaterRedOffset, 0, 0) + a.a * b.a * coast;
+	float alpha = waterAlpha * coast;
+	if (waterDetail)
+		waterLook(i, coast, saturate((i.depth - waterShore * (1 + 0.2 * wobble)) / max(waterDeep - waterShore, 1e-3)), color, alpha);
 	if (waterShowFog)
 	{
 		// (as the terrain: blended between plot centres, black where never seen, dimmed where not seen now)
@@ -537,14 +610,14 @@ float4 PSWater(WaterOut i) : SV_Target
 		color *= k.x * lerp(0.55, 1, k.y);
 	}
 	// (D3D fogs a pixel before blending it: the water darkens over a floor darkened as much)
-	return float4(saturate(color) * distanceFog(i.drawn), waterAlpha * coast);
+	return float4(saturate(color) * distanceFog(i.drawn), alpha);
 }
 )hlsl";
 
 		struct WaterVertex
 		{
 			Vec3 position;
-			float depth, bed;
+			float depth, bed, open;
 		};
 
 		struct WaterConstants
@@ -556,6 +629,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			float plotSize;
 			uint32_t showFog;
 			float shore, shoreWidth;
+			float time, deep;
+			uint32_t detail;
+			float pad;
 		};
 
 		uint32_t mix(uint32_t h)
@@ -1168,14 +1244,15 @@ float4 PSWater(WaterOut i) : SV_Target
 			// seen through the sea's.
 			const std::string waterSource = std::string(kFrameConstantsHlsl) + kWaterHlsl;
 			waterVS = renderer.compile(waterSource, "water.hlsl", "VSWater", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2);
-			waterPS = renderer.compile(waterSource, "water.hlsl", "PSWater", SDL_GPU_SHADERSTAGE_FRAGMENT, 2, 0, 2);
+			waterPS = renderer.compile(waterSource, "water.hlsl", "PSWater", SDL_GPU_SHADERSTAGE_FRAGMENT, 8, 0, 2);
 			ci.vertex_shader = waterVS;
 			ci.fragment_shader = waterPS;
 			const SDL_GPUVertexBufferDescription wvbd{ 0, sizeof(WaterVertex), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 };
 			const SDL_GPUVertexAttribute wattributes[] = { { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(WaterVertex, position) },
 				{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, depth) },
-				{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, bed) } };
-			ci.vertex_input_state = { &wvbd, 1, wattributes, 3 };
+				{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, bed) },
+				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) } };
+			ci.vertex_input_state = { &wvbd, 1, wattributes, 4 };
 			target.blend_state.enable_blend = true;
 			target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
 			target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1796,7 +1873,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		float baseLevel(int x, int y) const
 		{
 			const PlotView* p = map.plot(x, y);
-			return p && p->water ? -0.05f * S() : 0.012f * S();
+			return p && p->water ? kWaterPlotLevel * S() : 0.012f * S();
 		}
 
 		// Height of the ground in world units: land and water levels blended between plot
@@ -1901,7 +1978,8 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		// The water plane: a flat grid at the water's level over every tile (between four plot
 		// centres) with water at a corner, kSub quads a plot side as the ground (the globe view
-		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore.
+		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore,
+		// and how far the nearest land is (up to kOpenWater plots), for its colour.
 		void buildWater()
 		{
 			waterVb.reset();
@@ -1912,6 +1990,22 @@ float4 PSWater(WaterOut i) : SV_Target
 			const auto water = [&](int x, int y) {
 				const PlotView* p = map.plot(x, y);
 				return p && p->water;
+			};
+			const auto open = [&](float x, float y) {
+				const float px = x / S(), py = y / S();
+				const int cx = int(std::floor(px)), cy = int(std::floor(py)), r = int(kOpenWater);
+				float nearest = kOpenWater;
+				for (int dy = -r; dy <= r; ++dy)
+					for (int dx = -r; dx <= r; ++dx)
+					{
+						const PlotView* p = map.plot(cx + dx, cy + dy);
+						if (!p || p->water)
+							continue;
+						const float ex = std::max({ float(cx + dx) - px, 0.0f, px - float(cx + dx + 1) });
+						const float ey = std::max({ float(cy + dy) - py, 0.0f, py - float(cy + dy + 1) });
+						nearest = std::min(nearest, std::hypot(ex, ey));
+					}
+				return nearest;
 			};
 			std::vector<WaterVertex> vertices;
 			std::vector<uint32_t> indices;
@@ -1930,7 +2024,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						{
 							const float x = x0 + (x1 - x0) * float(i) / float(nx), y = y0 + (y1 - y0) * float(j) / float(ny);
 							const float level = levelHeight(x, y);
-							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f) });
+							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y) });
 						}
 					for (int j = 0; j < ny; ++j)
 						for (int i = 0; i < nx; ++i)
@@ -1947,6 +2041,8 @@ float4 PSWater(WaterOut i) : SV_Target
 		}
 
 		static constexpr float kWaterLevel = 0; // world units: the ground's level between land (above) and water plots
+		static constexpr float kOpenWater = 2;  // plots: how far from the land the water looks for it (the open sea from 1.8)
+		static constexpr float kWaterPlotLevel = -0.05f; // of a plot: the ground's level at a water plot's centre
 
 		// The land and water levels alone, blended between plot centres as the ground's are: how
 		// deep the sea is from the shore out (hills, river beds and the like left out: the ground
@@ -3769,15 +3865,21 @@ float4 PSWater(WaterOut i) : SV_Target
 			wc.showFog = options.fog;
 			wc.shore = kShoreDepth * S();
 			wc.shoreWidth = kShoreWidth * S();
+			wc.time = float(std::fmod(double(time), double(kWaterPeriod)));
+			wc.deep = kWaterLevel - kWaterPlotLevel * S();
+			wc.detail = renderer.waterDetail();
 
 			std::vector<float> copies{ 0 };
 			if (map.wrapX)
 				copies = { -worldW(), 0, worldW() };
-			renderer.reserveSamplers(2);
+			// (slots 2 to 6 unused: the water's texture again; 7 the shadow map)
+			renderer.reserveSamplers(8);
 			SDL_GPURenderPass* pass = renderer.pass();
 			renderer.bindPipeline(waterPipeline);
-			const SDL_GPUTextureSamplerBinding textures[2] = { { waterTex->texture, waterSampler }, { plotTex->texture, sampler } };
-			SDL_BindGPUFragmentSamplers(pass, 0, textures, 2);
+			const SDL_GPUTextureSamplerBinding w{ waterTex->texture, waterSampler };
+			const SDL_GPUTextureSamplerBinding textures[8] = { w, { plotTex->texture, sampler }, w, w, w, w, w,
+				{ renderer.shadowImage()->texture, sampler } };
+			SDL_BindGPUFragmentSamplers(pass, 0, textures, 8);
 			const SDL_GPUBufferBinding vbb{ waterVb->buffer, 0 }, ibb{ waterIb->buffer, 0 };
 			SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
 			SDL_BindGPUIndexBuffer(pass, &ibb, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -3793,6 +3895,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		}
 
 		static constexpr float kWaterFrames = 30; // a second: the plane's scroll rates are per frame
+		static constexpr float kWaterPeriod = 3600; // seconds: the water's own look's clock wraps
 		// Of a plot: how deep the ground is under the shore, and over how much more depth the water
 		// fades in there. Measured in the original: on a straight coast the water ends about a quarter
 		// of a plot inside the water plot (the sand between is the coast's ground), and a lake of one

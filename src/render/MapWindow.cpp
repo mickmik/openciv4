@@ -2919,6 +2919,7 @@ namespace oc4::render
 	{
 		m->renderer->setShadowSize(level <= 0 ? 2048u : level == 1 ? 1024u : 0u);
 		m->renderer->setOcclusionSize(level <= 0 ? 1024u : 0u);
+		m->renderer->setWaterDetail(level <= 1);
 	}
 	int MapWindow::maxAntiAliasing() const { return std::countr_zero(m->renderer->maxSamples()); }
 	void MapWindow::setUiScale(int percent)
