@@ -10,6 +10,13 @@ import CvPythonExtensions as _cpe
 import oc4host
 
 _gc = _cpe.CyGlobalContext()
+
+
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
 _COLUMNS = 7         # items to a row of a palette
 _CELL = 35           # from one to the next
 _ICON = 31
@@ -269,7 +276,7 @@ def _items(ctrl):
 				out.append((3, i, gc.getRouteInfo(i).getButton(), gc.getRouteInfo(i).getDescription(), sel(3, i)))
 			out.append((3, gc.getNumRouteInfos(), _art('WORLDBUILDER_RIVER_PLACEMENT'), u'River', sel(3, gc.getNumRouteInfos())))
 		elif tab == 3:
-			for i in range(gc.getMAX_CIV_PLAYERS()):
+			for i in range(_maxCivPlayers(gc)):
 				p = gc.getPlayer(i)
 				if p.isEverAlive():
 					civ = gc.getCivilizationInfo(p.getCivilizationType())

@@ -37,6 +37,13 @@ def _gc():
 	return _cpe.CyGlobalContext()
 
 
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
+
+
 def _t(key, fallback):
 	text = _cpe.CyTranslator().getText(key, ())
 	return text if text and text != key else fallback
@@ -528,7 +535,7 @@ def _customDefaults():
 		'mapOptions': {},
 		'victories': [gc.getVictoryInfo(i).getType() for i in range(gc.getNumVictoryInfos())],
 		'options': [gc.getGameOptionInfo(i).getType() for i in range(gc.getNumGameOptionInfos()) if gc.getGameOptionInfo(i).getDefault()],
-		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(gc.getMAX_CIV_PLAYERS())],
+		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(_maxCivPlayers(gc))],
 		'touched': False,
 		'startPoints': 600,
 	}
@@ -695,7 +702,7 @@ def _customPage(screen, W, H):
 	# (the rows give way to the options below: their check boxes need perColumn rows)
 	options = _gameOptions()
 	box = 20
-	perColumn = (len(options) + 1) / 2
+	perColumn = min((len(options) + 1) / 2, 16) # (more are paged: see the options below)
 	below = 80 + perColumn * (box + 1) + 16
 	# (more rows than fit at the smallest height: as many as fit, paged with the arrows)
 	fit = max(2, (y + h - 72 - 12 - ptop - below) / 26)
@@ -811,8 +818,26 @@ def _customPage(screen, W, H):
 	avail = bbottom - otop - 8
 	columns = (len(options) * (box + 6) > avail) and 2 or 1
 	perColumn = (len(options) + columns - 1) / columns
+	# (more than two columns hold, as a mod with many options has (Caveman2Cosmos: 103): a page
+	# of them at a time, turned with the arrows by the panel's title)
+	shownOptions = options
+	fitRows = max(1, avail / (box + 1))
+	if perColumn > fitRows:
+		perPage = 2 * fitRows
+		pages = (len(options) + perPage - 1) / perPage
+		page = max(0, min(_state.get('customOptionsPage', 0), pages - 1))
+		shownOptions = options[page * perPage:(page + 1) * perPage]
+		perColumn = fitRows
+		right = bx[1] + bwidths[1]
+		_label(screen, 'CGOptionsPage', u'%d / %d' % (page + 1, pages), right - 96, btop + 10, 2, 1 << 1)
+		_button(screen, 'MenuOptionsUp', u'^', right - 84, btop + 4, 32, 28)
+		_button(screen, 'MenuOptionsDown', u'v', right - 46, btop + 4, 32, 28)
+		screen.enable('MenuOptionsUp', page > 0)
+		screen.enable('MenuOptionsDown', page < pages - 1)
+		_state['customOptionsPage'] = page
+	_state['customOptionsShown'] = shownOptions
 	oh = max(box + 1, min(box + 16, avail / max(1, perColumn)))
-	for k, o in enumerate(options):
+	for k, o in enumerate(shownOptions):
 		info = gc.getGameOptionInfo(o)
 		cx = ox + (k / perColumn) * ((bwidths[1] - 24) / columns)
 		cy = otop + (k % perColumn) * oh
@@ -878,7 +903,7 @@ def _keepCustom():
 		c['startPoints'] = min(999999, max(0, int(points or u'0')))
 	except (ValueError, TypeError, AttributeError):
 		pass
-	shown = set(_gameOptions())
+	shown = set(_state.get('customOptionsShown', _gameOptions())) # (the page of them shown)
 	c['options'] = [gc.getGameOptionInfo(o).getType() for o in range(gc.getNumGameOptionInfos())
 		if (screen.getCheckBoxState('CGOption%d' % o) if o in shown else gc.getGameOptionInfo(o).getType() in c['options'])]
 
@@ -1041,6 +1066,9 @@ def handleInput(args):
 	elif function == 'MenuCustom':
 		_state['message'] = u''
 		_state['page'] = 'custom'
+	elif function in ('MenuOptionsUp', 'MenuOptionsDown'):
+		_keepCustom()
+		_state['customOptionsPage'] = _state.get('customOptionsPage', 0) + (function == 'MenuOptionsUp' and -1 or 1)
 	elif function in ('MenuRowsUp', 'MenuRowsDown'):
 		_keepCustom()
 		_state['customFirstRow'] = _state.get('customFirstRow', 0) + (function == 'MenuRowsUp' and -1 or 1)
