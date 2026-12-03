@@ -2915,11 +2915,19 @@ namespace oc4::render
 	uint32_t MapWindow::width() const { return uint32_t(uiUnits(m->renderer->width(), m->overlay->scale())); }
 	uint32_t MapWindow::height() const { return uint32_t(uiUnits(m->renderer->height(), m->overlay->scale())); }
 	void MapWindow::setAntiAliasing(int level) { m->renderer->setSamples(level > 0 ? 1u << std::min(level, 3) : 1u); }
-	void MapWindow::setRenderQuality(int level)
+	void MapWindow::setEffects(const std::array<int, 6>& levels)
 	{
-		m->renderer->setShadowSize(level <= 0 ? 2048u : level == 1 ? 1024u : 0u);
-		m->renderer->setOcclusionSize(level <= 0 ? 1024u : 0u);
-		m->renderer->setWaterDetail(level <= 1);
+		// (light, normal, strong)
+		const auto amount = [&](size_t i, float light, float normal, float strong) {
+			const int level = std::clamp(levels[i], 0, 3);
+			return level == 0 ? 0.0f : level == 1 ? light : level == 2 ? normal : strong;
+		};
+		const float shadows = amount(0, 0.28f, 0.42f, 0.58f), corners = amount(2, 0.3f, 0.55f, 0.8f);
+		m->renderer->setShadowSize(shadows <= 0 ? 0u : levels[1] <= 0 ? 1024u : 2048u);
+		m->renderer->setShadowStrength(shadows);
+		m->renderer->setOcclusionSize(corners <= 0 ? 0u : 1024u);
+		m->renderer->setOcclusionStrength(corners);
+		m->renderer->setWaterLook(amount(3, 0.5f, 1.0f, 1.5f), amount(4, 0.5f, 1.0f, 1.5f), amount(5, 0.5f, 1.0f, 1.6f));
 	}
 	int MapWindow::maxAntiAliasing() const { return std::countr_zero(m->renderer->maxSamples()); }
 	void MapWindow::setUiScale(int percent)

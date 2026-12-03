@@ -303,10 +303,12 @@ namespace oc4::render
 		// Anti-aliasing as the options choose it: 0 none, 1 two samples a pixel, 2 four, 3 eight
 		// (as many as the GPU takes); the most it takes, in the same steps.
 		void setAntiAliasing(int level);
-		// The options' render quality: high (0) the shadows from a map of 2048 texels a side and
-		// the corners' shade, medium (1) the shadows from a map of 1024, low (2) neither; the
-		// water's own look at high and medium, the original's flat water at low.
-		void setRenderQuality(int level);
+		// The effects the options choose, each on its own: 0 none, 1 light, 2 normal, 3 strong.
+		// In this order: the shadows from the ground's sun (how dark they are), their detail (0 a
+		// map of 1024 texels a side, 1 of 2048), the corners' shade, and the water's own look: its
+		// colour by how far the land is, its foam, its waves and what they reflect. All none: the
+		// original's look.
+		void setEffects(const std::array<int, 6>& levels);
 		int maxAntiAliasing() const;
 		void setWorldBuilder(bool on);
 

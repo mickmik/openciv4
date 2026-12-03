@@ -419,7 +419,8 @@ float4 PSBorder(PSIn i) : SV_Target
 		// twice, scrolling, half and half; their alphas multiplied are added as sparkles; the whole
 		// laid over the floor at the plane's material alpha, faded in from the shore. Unlit: no
 		// reflections, no sun glint. Darkened by the fog of war as the ground is.
-		// With the water's own look (Renderer::waterDetail), more than the original: clear and
+		// With the water's own look (Renderer::waterLook: as much of each part as it says), more
+		// than the original: clear and
 		// turquoise near the land, deep blue out at sea; foam along the shores, its waves coming
 		// in; ripples (the texture's own pattern as bumps) lit by the ground's sun and reflecting
 		// the sky more as the eye looks across them; the shadows of what stands on it.
@@ -440,8 +441,10 @@ cbuffer Water : register(b1, UNIFORMS)
 	float waterShoreWidth; // world units of depth over which it fades in there
 	float waterTime;    // seconds (wrapping every kWaterPeriod)
 	float waterDeep;    // world units: how deep the ground is under a water plot's centre
-	uint waterDetail;   // 1: the water's own look (0: the original's)
-	float waterPad;
+	float waterColour;  // the water's own look, how much of each (0: the original's): its colour by how far the land is,
+	float waterFoam;    // its foam,
+	float waterWaves;   // its waves and what they reflect
+	float waterPad0, waterPad1, waterPad2;
 };
 
 static const float kWaterRedOffset = 14.0 / 255;
@@ -549,37 +552,44 @@ void waterLook(WaterOut i, float coast, float shore, inout float3 color, inout f
 {
 	// clear and turquoise over the shallows, deep blue out at sea (the texture's pattern kept)
 	const float offshore = smoothstep(0.3, 1.8, i.open);
-	color *= lerp(kWaterShallows, kWaterOpenSea, offshore);
-	alpha = saturate(alpha * lerp(1.0, 1.25, offshore));
+	color *= lerp(float3(1, 1, 1), lerp(kWaterShallows, kWaterOpenSea, offshore), waterColour);
+	alpha = saturate(alpha * lerp(1, lerp(1.0, 1.25, offshore), waterColour));
 
-	// the ripples, lit by the ground's sun, in the shadows of what stands on the water
-	const float2 g = (waterSlope(i.uv1) + waterSlope(i.uv2)) * kWaterRipple;
-	const float3 n = normalize(float3(-g, 1));
-	const float3 toEye = normalize(eyePos - i.drawn);
-	const float3 sun = -kGroundSun;
 	const float lit = sunAt(i.drawn);
-	color *= 1 + kWaterFacets * (dot(n, sun) - sun.z);
-	// the sky, more as the eye looks across the water
-	const float f = 0.02 + 0.98 * pow(1 - saturate(dot(n, toEye)), 5);
-	color = lerp(color, kWaterSky * lightColor, f);
-	alpha = lerp(alpha, coast, f);
-	// glints, where a ripple turns the sun to the eye
-	color += lit * kWaterGlint * pow(saturate(dot(n, normalize(sun + toEye))), 64);
+	if (waterWaves > 0)
+	{
+		// the ripples, lit by the ground's sun
+		const float2 g = (waterSlope(i.uv1) + waterSlope(i.uv2)) * kWaterRipple * waterWaves;
+		const float3 n = normalize(float3(-g, 1));
+		const float3 toEye = normalize(eyePos - i.drawn);
+		const float3 sun = -kGroundSun;
+		color *= 1 + kWaterFacets * (dot(n, sun) - sun.z);
+		// the sky, more as the eye looks across the water
+		const float f = (0.02 + 0.98 * pow(1 - saturate(dot(n, toEye)), 5)) * saturate(waterWaves);
+		color = lerp(color, kWaterSky * lightColor, f);
+		alpha = lerp(alpha, coast, f);
+		// glints, where a ripple turns the sun to the eye
+		color += lit * kWaterGlint * waterWaves * pow(saturate(dot(n, normalize(sun + toEye))), 64);
+	}
+	// in the shadows of what stands on the water
 	color *= lerp(1 - shadowInfo.w, 1, lit);
 
-	// foam: a thin broken line right at the shore, and thin broken crests coming in to it from
-	// half a plot out, each fading in and out as it goes
-	const float breakup = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 14) * 0.6
-		+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 31) * 0.4;
-	const float edge = (1 - smoothstep(0.03, 0.12, 1 - pow(1 - shore, 1.0 / 3))) * smoothstep(0.3, 0.6, breakup);
-	const float travel = i.open * 3 + waterTime / 6.0;
-	const float wave = frac(travel);
-	const float crest = smoothstep(0.0, 0.03, wave) * (1 - smoothstep(0.03, 0.1, wave))
-		* (1 - smoothstep(0.15, 0.55, i.open)) * smoothstep(0.5, 0.7, breakup) * (0.5 + 0.5 * sin(floor(travel) * 2.4));
-	float foam = max(edge * 0.75, crest * 0.6);
-	foam *= 1 - saturate(i.bed / (0.25 * waterShore)); // (not in a river's mouth)
-	color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
-	alpha = lerp(alpha, saturate(coast * 3), foam);
+	if (waterFoam > 0)
+	{
+		// foam: a thin broken line right at the shore, and thin broken crests coming in to it from
+		// half a plot out, each fading in and out as it goes
+		const float breakup = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 14) * 0.6
+			+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 31) * 0.4;
+		const float edge = (1 - smoothstep(0.03, 0.12, 1 - pow(1 - shore, 1.0 / 3))) * smoothstep(0.3, 0.6, breakup);
+		const float travel = i.open * 3 + waterTime / 6.0;
+		const float wave = frac(travel);
+		const float crest = smoothstep(0.0, 0.03, wave) * (1 - smoothstep(0.03, 0.1, wave))
+			* (1 - smoothstep(0.15, 0.55, i.open)) * smoothstep(0.5, 0.7, breakup) * (0.5 + 0.5 * sin(floor(travel) * 2.4));
+		float foam = saturate(max(edge * 0.75, crest * 0.6) * waterFoam);
+		foam *= 1 - saturate(i.bed / (0.25 * waterShore)); // (not in a river's mouth)
+		color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
+		alpha = lerp(alpha, saturate(coast * 3), foam);
+	}
 }
 
 float4 PSWater(WaterOut i) : SV_Target
@@ -597,8 +607,7 @@ float4 PSWater(WaterOut i) : SV_Target
 	// water 14/255 less red at its 0.5 alpha, its sparkles as white as here; cause not found)
 	float3 color = lerp(a.rgb, b.rgb, 0.5) - float3(kWaterRedOffset, 0, 0) + a.a * b.a * coast;
 	float alpha = waterAlpha * coast;
-	if (waterDetail)
-		waterLook(i, coast, saturate((i.depth - waterShore * (1 + 0.2 * wobble)) / max(waterDeep - waterShore, 1e-3)), color, alpha);
+	waterLook(i, coast, saturate((i.depth - waterShore * (1 + 0.2 * wobble)) / max(waterDeep - waterShore, 1e-3)), color, alpha);
 	if (waterShowFog)
 	{
 		// (as the terrain: blended between plot centres, black where never seen, dimmed where not seen now)
@@ -630,8 +639,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			uint32_t showFog;
 			float shore, shoreWidth;
 			float time, deep;
-			uint32_t detail;
-			float pad;
+			float colour, foam, waves;
+			float pad[3];
 		};
 
 		uint32_t mix(uint32_t h)
@@ -3867,7 +3876,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			wc.shoreWidth = kShoreWidth * S();
 			wc.time = float(std::fmod(double(time), double(kWaterPeriod)));
 			wc.deep = kWaterLevel - kWaterPlotLevel * S();
-			wc.detail = renderer.waterDetail();
+			wc.colour = renderer.waterLook()[0];
+			wc.foam = renderer.waterLook()[1];
+			wc.waves = renderer.waterLook()[2];
 
 			std::vector<float> copies{ 0 };
 			if (map.wrapX)

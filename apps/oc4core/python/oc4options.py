@@ -46,6 +46,7 @@ _profile = {
 	'player': {},
 	'clock': False, 'hours24': False,
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 2, 'uiScale': 0,
+	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 2, 'foam': 2, 'waves': 2,
 	'speakers': '', 'musicPath': '', 'voice': False,
 	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True,
 	'language': -1, # the game's (the options' pull down), -1 the computer's
@@ -53,6 +54,22 @@ _profile = {
 
 # The game's languages, in its order (CivilizationIV.ini's Language: English 0, French 1, ...).
 _LANGUAGES = ('en', 'fr', 'de', 'it', 'es')
+
+# The effects, each chosen on its own on the graphics tab, where the original has its one render
+# quality: the profile's keys in the host's order (set_effect), their levels as they start, and
+# what the tab shows for each (English, French): its label and its levels' names.
+_EFFECTS = ('shadows', 'shadowDetail', 'corners', 'waterColour', 'foam', 'waves')
+_EFFECT_DEFAULTS = (2, 1, 2, 2, 2, 2)
+# (what the one render quality gave: high, medium, low)
+_EFFECTS_BY_QUALITY = ((2, 1, 2, 2, 2, 2), (2, 0, 0, 2, 2, 2), (0, 0, 0, 0, 0, 0))
+_EFFECT_TEXTS = (
+	((u'Shadows', u'None', u'Light', u'Normal', u'Strong'), (u'Ombres port\xe9es', u'Aucune', u'L\xe9g\xe8res', u'Normales', u'Fortes')),
+	((u'Shadow detail', u'Normal', u'High'), (u'Finesse des ombres', u'Normale', u'Haute')),
+	((u'Corner shade', u'None', u'Light', u'Normal', u'Strong'), (u'Ombre des recoins', u'Aucune', u'L\xe9g\xe8re', u'Normale', u'Forte')),
+	((u'Water colour', u'Original', u'Light', u'Normal', u'Strong'), (u"Couleur de l'eau", u"D'origine", u'L\xe9g\xe8re', u'Normale', u'Forte')),
+	((u'Foam', u'None', u'Light', u'Normal', u'Strong'), (u'\xc9cume', u'Aucune', u'L\xe9g\xe8re', u'Normale', u'Forte')),
+	((u'Waves and reflections', u'None', u'Light', u'Normal', u'Strong'), (u'Vagues et reflets', u'Aucuns', u'L\xe9gers', u'Normaux', u'Forts')),
+)
 
 
 def _path():
@@ -70,6 +87,7 @@ def _load():
 		f = open(path, 'r')
 	except IOError:
 		return
+	seen = set()
 	try:
 		for line in f:
 			if '=' not in line:
@@ -85,14 +103,19 @@ def _load():
 					_profile[parts[0]][int(parts[1])] = value == '1'
 				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
 					_profile[parts[0]] = value == '1'
-				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
+				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 					_profile[parts[0]] = int(value)
+					seen.add(parts[0])
 				elif parts[0] in ('name', 'speakers', 'musicPath'):
 					_profile[parts[0]] = value
 			except (ValueError, IndexError):
 				pass
 	finally:
 		f.close()
+	# (a profile from before the effects were chosen each on its own: what its render quality gave)
+	if 'renderQuality' in seen and not seen.intersection(_EFFECTS):
+		for key, level in zip(_EFFECTS, _EFFECTS_BY_QUALITY[max(0, min(2, _profile['renderQuality']))]):
+			_profile[key] = level
 
 
 def _save():
@@ -104,7 +127,7 @@ def _save():
 		lines.append('%s=%s' % (key, _profile[key]))
 	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
-	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language'):
+	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 		lines.append('%s=%d' % (key, _profile[key]))
 	for v in _VOLUMES:
 		lines.append('volume.%s=%d' % (v, _profile['volume'][v]))
@@ -151,7 +174,8 @@ def _applyGraphics():
 			oc4host.set_graphic_option(int(i), bool(on))
 		oc4host.set_ui_scale(_profile['uiScale'])
 		oc4host.set_antialiasing(_profile['antiAliasing'])
-		oc4host.set_render_quality(_profile['renderQuality'])
+		for i, key in enumerate(_EFFECTS):
+			oc4host.set_effect(i, _profile[key])
 		oc4host.set_wasd_pan(_profile['wasdPan'])
 		oc4host.set_auto_end_turn(_profile['autoEndTurn'])
 		oc4host.set_edge_scroll(_profile['edgeScroll'])
@@ -284,6 +308,26 @@ def _keepAttackerOn():
 		return _profile['keepAttacker']
 
 
+# The effects' pull downs on the graphics tab: kept in the profile and taken at once.
+_EFFECT_DROPDOWN = 'Oc4Effect%dDropdownBox'
+
+
+def _effectTexts(i):
+	return _EFFECT_TEXTS[i][1 if _language() == 1 else 0]
+
+
+def handleEffectDropdownInput(args):
+	level, name = int(args[0]), str(args[1])
+	for i, key in enumerate(_EFFECTS):
+		if name == _EFFECT_DROPDOWN % i:
+			_profile[key] = max(0, min(len(_EFFECT_TEXTS[i][0]) - 2, level))
+			_save()
+			try:
+				oc4host.set_effect(i, _profile[key])
+			except Exception:
+				pass
+
+
 def _graphicDefault(i):
 	try:
 		return bool(_cpe.CyGlobalContext().getGraphicOptionInfo(int(i)).getDefault())
@@ -325,6 +369,11 @@ class _UserProfile(object):
 	def resetOptions(self, eTab):
 		if eTab == _cpe.TabGroupTypes.TABGROUP_GRAPHICS:
 			_profile['graphic'].clear()
+			for i, key in enumerate(_EFFECTS):
+				_profile[key] = _EFFECT_DEFAULTS[i]
+				if _state['ctrl'] is not None:
+					_state['ctrl'].setValue(_EFFECT_DROPDOWN % i, _profile[key])
+			_save()
 			_applyGraphics()
 		elif eTab == _cpe.TabGroupTypes.TABGROUP_AUDIO:
 			for v in _VOLUMES:
@@ -341,15 +390,8 @@ class _UserProfile(object):
 	def getGraphicsLevel(self): return _profile['graphicsLevel']
 	def setGraphicsLevel(self, i): _profile['graphicsLevel'] = int(i)
 	def getRenderQualityLevel(self): return _profile['renderQuality']
-	# (high and medium: shadows, from a finer or a coarser map; low: none; taken at once)
-	def setRenderQualityLevel(self, i):
-		if int(i) != _profile['renderQuality']:
-			_profile['renderQuality'] = int(i)
-			_save()
-			try:
-				oc4host.set_render_quality(int(i))
-			except Exception:
-				pass
+	# (kept for the scripts, without an effect: the effects are chosen each on its own)
+	def setRenderQualityLevel(self, i): _profile['renderQuality'] = int(i)
 	def getGlobeViewRenderLevel(self): return _profile['globeView']
 	def setGlobeViewRenderLevel(self, i): _profile['globeView'] = int(i)
 	def getMovieQualityLevel(self): return _profile['movieQuality']
@@ -580,6 +622,13 @@ class CyGTabCtrl(object):
 	def attachVSeparator(self, parent, name): self._node('vsep', parent, name)
 
 	def attachLabel(self, parent, name, text):
+		# (where the original has its one render quality: the effects, each on its own)
+		if str(name) == 'GraphicsQualityLabel':
+			for i in range(len(_EFFECTS)):
+				n = self._node('label', parent, 'Oc4Effect%dLabel' % i)
+				n.text = _effectTexts(i)[0]
+				n.flags.add('CF_LABEL_DEFAULTSIZE')
+			return
 		self._node('label', parent, name).text = _text(text)
 
 	def attachImage(self, parent, name, path):
@@ -606,6 +655,12 @@ class CyGTabCtrl(object):
 		self._callback(n, module, function, arg)
 
 	def attachDropDown(self, parent, name, desc, items, module, function, arg, iValue):
+		if str(name) == 'RenderQualityDropdownBox':
+			for i, key in enumerate(_EFFECTS):
+				n = self._node('dropdown', parent, _EFFECT_DROPDOWN % i)
+				n.items, n.value = tuple(_effectTexts(i)[1:]), _profile[key]
+				self._callback(n, 'oc4options', 'handleEffectDropdownInput', n.name)
+			return
 		n = self._node('dropdown', parent, name)
 		n.items, n.value = tuple(_text(i) for i in items), int(iValue)
 		self._callback(n, module, function, arg)
