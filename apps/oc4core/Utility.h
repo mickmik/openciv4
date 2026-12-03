@@ -357,6 +357,11 @@ namespace oc4::host
 		void sendRenegotiateThisItem(PlayerTypes, TradeableItems, int) override {}
 		void sendExitTrade() override;
 		void sendChat(const CvWString& szChatString, ChatTargetTypes eTarget) override;
+		// Multiplayer: the Pause key (the game paused for all, or resumed), the player's Retire,
+		// and a popup to another player (a human vassal asked for tribute).
+		void sendPause(int iPauseID) override;
+		void sendMPRetire() override;
+		void sendPopup(PlayerTypes ePlayer, CvPopupInfo* pInfo) override;
 		// The modifier keys of the player's input being handled (set by the host around it; the
 		// game's actions read them: Shift queues a mission, Alt applies to the whole stack).
 		// A single player game: everyone is connected.

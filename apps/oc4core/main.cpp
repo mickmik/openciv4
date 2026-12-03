@@ -822,6 +822,13 @@ namespace
 			return best;
 		};
 		const auto press = [&](const render::MapWindow::KeyPress& k) {
+			// The Pause key in a multiplayer game: the game paused for everyone (or resumed), as the
+			// original's.
+			if (k.key == render::key::Pause && host::Net::get().active())
+			{
+				utility.sendPause(-1);
+				return;
+			}
 			// In a talk the advisors' and the Civilopedia's keys still open them, over it, as the
 			// original's do (seen in Wine: F1, F5, F6, F8, F9, F12 from an AI's talk); the talk
 			// stays under them and has its keys back when they close.
@@ -1046,8 +1053,26 @@ namespace
 					saved(file);
 					return file;
 				};
+				// (paused by a player's Pause key: the game core's pause player, which the interface shows)
+				if (net.active() && game.getPausePlayer() != static_cast<PlayerTypes>(net.userPause()))
+				{
+					game.setPausePlayer(static_cast<PlayerTypes>(net.userPause()));
+					ui.makeInterfaceDirty();
+				}
 				if (net.active() && net.isHost())
 				{
+					// (a player who retired: the AI's at once, everyone told)
+					if (const std::vector<int> retired = net.takeRetiredSeats(); !retired.empty())
+					{
+						for (const int seat : retired)
+						{
+							utility.sendMakeAI(static_cast<PlayerTypes>(seat));
+							ui.addMessage(game.getActivePlayer(), true, 10,
+								gDLL->getText("TXT_KEY_CONN_UPDATE_RETIRED", CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(seat)).getName()), nullptr,
+								MESSAGE_TYPE_INFO, nullptr, NO_COLOR, -1, -1, false, false);
+						}
+						net.notify(host::Net::Notice::Retired, retired);
+					}
 					for (const int seat : net.takeLostSeats())
 						awaited.push_back(seat);
 					if (awaited.size() != awaitedShown)
@@ -1584,6 +1609,9 @@ namespace
 			{
 				if (player.isTurnActive() || utility.diplomacy().active())
 					press(key);
+				// (the Pause key of a multiplayer game whenever, as the original's)
+				else if (key.key == render::key::Pause && host::Net::get().active())
+					utility.sendPause(-1);
 				// (out of its turn Esc still closes the screen on top: an advisor opened while the
 				// others move)
 				else if (key.key == render::key::Escape)
@@ -2411,6 +2439,9 @@ namespace
 					played.game.slots[seat.seat] = slot;
 				}
 			}
+		// (the original staging room's default: simultaneous turns)
+		if (played.game.mpOptions.empty())
+			played.game.mpOptions = { "MPOPTION_SIMULTANEOUS_TURNS" };
 		net.launchLobby();
 		return true;
 	}

@@ -14,6 +14,7 @@
 #include "CvInitCore.h"
 #include "CvMessageData.h"
 #include "CvPlayerAI.h"
+#include "CvPopupInfo.h"
 
 #include <algorithm>
 #include <chrono>
@@ -180,6 +181,7 @@ namespace oc4::host
 			TradeOffer,    // a player offers their table as it is, or takes the offer back
 			TradeExit,     // the talk ends
 			Chat,          // what a player says (to all, its team, or a player)
+			Popup,         // a popup to a player (CvPopupInfo, queued for it in every game)
 		};
 
 		struct CommandWriter
@@ -363,6 +365,37 @@ namespace oc4::host
 		Net::get().submit(std::move(w.b));
 	}
 
+	void Utility::sendPause(int)
+	{
+		if (Net::get().active())
+			Net::get().requestPause(int(GC.getGame().getActivePlayer()));
+	}
+
+	void Utility::sendMPRetire()
+	{
+		// (the host hears it before the link goes: the AI takes the seat, nobody waits)
+		Net::get().retire();
+	}
+
+	void Utility::sendPopup(PlayerTypes ePlayer, CvPopupInfo* pInfo)
+	{
+		if (!pInfo)
+			return;
+		if (!networked())
+		{
+			if (CvDLLInterfaceIFaceBase* ui = getInterfaceIFace())
+				ui->addPopup(pInfo, ePlayer, false, false);
+			return;
+		}
+		CommandWriter w(Command::Popup, GC.getGame().getActivePlayer());
+		w.i32(ePlayer);
+		MemoryStream stream;
+		pInfo->write(stream);
+		w.b.insert(w.b.end(), stream.data().begin(), stream.data().end());
+		delete pInfo;
+		Net::get().submit(std::move(w.b));
+	}
+
 	void Utility::chatReceived(PlayerTypes from, int target, const std::wstring& line)
 	{
 		const PlayerTypes me = GC.getGame().getActivePlayer();
@@ -499,6 +532,20 @@ namespace oc4::host
 			for (int i = 0; i < n; ++i)
 				line.push_back(wchar_t(r.i32()));
 			chatReceived(player, target, line);
+			break;
+		}
+		case Command::Popup:
+		{
+			const PlayerTypes to = PlayerTypes(r.i32());
+			if (to < 0 || to >= GC.getMAX_PLAYERS())
+				break;
+			MemoryStream stream(std::vector<std::byte>(command.begin() + ptrdiff_t(r.at), command.end()));
+			auto* info = new CvPopupInfo();
+			info->read(stream);
+			if (CvDLLInterfaceIFaceBase* ui = getInterfaceIFace())
+				ui->addPopup(info, to, false, false);
+			else
+				delete info;
 			break;
 		}
 		case Command::MakeAI:

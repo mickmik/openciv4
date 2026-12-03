@@ -133,10 +133,13 @@ namespace oc4::host
 	{
 		CvInitCore& ic = GC.getInitCore();
 		ic.init(GAMEMODE_NORMAL); // game options to their XML defaults
-		ic.setType(GAME_SP_NEW);
+		// (a game made to be hosted is a multiplayer one, as the original's staging room makes it:
+		// CvGame::init turns a single player game's multiplayer options off)
+		const GameType type = s.mpOptions.empty() ? GAME_SP_NEW : GAME_MP_NEW;
+		ic.setType(type);
 		// The "loaded" init core describes the game being played too: a new one (AND2 asks it
 		// whether the game is new before it offers to recalculate an old save's modifiers).
-		GC.getLoadedInitCore().setType(GAME_SP_NEW);
+		GC.getLoadedInitCore().setType(type);
 
 		// Python's own random module from the game's seed: mods' scripts draw from it (CoM's
 		// natural wonders), seeded by the clock it would make each game of a seed another.
@@ -167,6 +170,13 @@ namespace oc4::host
 
 		for (const auto& [name, on] : s.options)
 			ic.setOption(static_cast<GameOptionTypes>(infoType(name)), on);
+		static constexpr std::pair<const char*, MultiplayerOptionTypes> kMPOptions[] = { { "MPOPTION_SIMULTANEOUS_TURNS", MPOPTION_SIMULTANEOUS_TURNS },
+			{ "MPOPTION_TAKEOVER_AI", MPOPTION_TAKEOVER_AI }, { "MPOPTION_SHUFFLE_TEAMS", MPOPTION_SHUFFLE_TEAMS }, { "MPOPTION_ANONYMOUS", MPOPTION_ANONYMOUS },
+			{ "MPOPTION_TURN_TIMER", MPOPTION_TURN_TIMER } };
+		for (const std::string& name : s.mpOptions)
+			for (const auto& [type, option] : kMPOptions)
+				if (name == type)
+					ic.setMPOption(option, true);
 		if (optionOn(ic, "GAMEOPTION_ADVANCED_START"))
 			ic.setNumAdvancedStartPoints(s.advancedStartPoints >= 0 ? s.advancedStartPoints : 600);
 

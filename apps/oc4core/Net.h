@@ -50,6 +50,8 @@ namespace oc4::host
 			Retired = 2, // these seats are the AI's from now on, the game goes on
 			HostQuit = 3, // the host saved the game and ended it
 			Rehost = 4,  // the host starts the game again from a save: join it again
+			Paused = 5,  // a player paused the game (its seat): no frames until one resumes it
+			Resumed = 6, // the game goes on
 		};
 		struct Told
 		{
@@ -138,6 +140,14 @@ namespace oc4::host
 		// The host: tells every player; a player: what the host told, oldest first.
 		void notify(Notice what, const std::vector<int>& seats = {});
 		std::optional<Told> takeNotice();
+		// The Pause key, any player's: the game paused (by it) or, paused, resumed; who paused it
+		// (-1 none: the game core's pause player, which the interface shows).
+		void requestPause(int seat);
+		int userPause() const { return m_userPause; }
+		// A player who retires (the game's Retire): the host hears it before the link goes, and its
+		// seat is the AI's at once, nobody waiting for it (takeRetiredSeats, the host's).
+		void retire();
+		std::vector<int> takeRetiredSeats();
 		// For the window's caption: the players, a game out of sync, a lost host.
 		std::string status() const;
 
@@ -178,6 +188,9 @@ namespace oc4::host
 		uint32_t m_matched = 0;                  // the host's: checksums that agreed
 		std::deque<Welcome> m_welcomes;
 		std::string m_game;                      // setGame
+		std::atomic<int> m_userPause = -1;       // requestPause
+		std::vector<int> m_retiredSeats;         // the host's: takeRetiredSeats
+		void togglePause(int seat);
 		std::optional<std::string> m_hostGame;   // a player's: what the host said it plays with
 		Lobby m_lobby;                           // the waiting room before a new game
 		bool m_lobbyChanged = false;             // the host's: to tell the players
