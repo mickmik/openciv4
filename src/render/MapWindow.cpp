@@ -2114,8 +2114,11 @@ namespace oc4::render
 							bubbles.push_back({ sx, sy, ic, bubbleSide(size_t(x) + size_t(y) * size_t(map.width), sx) });
 					if (low && layers.yields)
 					{
-						// (a row a yield, as many of its symbol as it gives: five and more as a number)
-						const float size = 11 * zoom;
+						// (a row a yield, as many of its symbol as it gives: five and more as a number; on
+						// the plot, as the original lays them, so as large as the plot shows on the screen)
+						float ex = sx, ey = sy;
+						toScreen((float(x) + 1.5f) * plot(), (float(y) + 0.5f) * plot(), 0, ex, ey);
+						const float size = std::max(9.0f, 0.1f * std::hypot(ex - sx, ey - sy));
 						float ry = sy - size * 0.5f * float(int(p.yields[0] > 0) + int(p.yields[1] > 0) + int(p.yields[2] > 0)) * 1.1f;
 						for (int k = 0; k < 3; ++k)
 						{
