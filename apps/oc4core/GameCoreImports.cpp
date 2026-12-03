@@ -77,6 +77,27 @@ namespace oc4::host
 #endif
 	}
 
+	void forgetModGameCore()
+	{
+#ifdef __linux__
+		const char* own = std::getenv("OC4_MOD_GAME_CORE");
+		if (!own)
+			return;
+		// (its Assets folder, put first where libraries are looked for: taken out again)
+		std::error_code ec;
+		const std::string folder = std::filesystem::absolute(std::filesystem::path(own).parent_path(), ec).string();
+		if (const char* path = std::getenv("LD_LIBRARY_PATH"))
+		{
+			const std::string all = path;
+			if (all == folder)
+				unsetenv("LD_LIBRARY_PATH");
+			else if (all.starts_with(folder + ":"))
+				setenv("LD_LIBRARY_PATH", all.substr(folder.size() + 1).c_str(), 1);
+		}
+		unsetenv("OC4_MOD_GAME_CORE");
+#endif
+	}
+
 	std::filesystem::path loadGameCore(const std::optional<std::filesystem::path>& modAssets)
 	{
 		const std::filesystem::path running = runningGameCore();
@@ -291,6 +312,7 @@ namespace oc4::host
 	std::filesystem::path modGameCoreFile(const std::filesystem::path& modAssets) { return modAssets / OC4_GAME_CORE_DLL; }
 
 	void useModGameCore(const std::filesystem::path&) {}
+	void forgetModGameCore() {}
 }
 
 extern "C" const PfnDliHook __pfnDliNotifyHook2 = oc4::host::delayLoadHook;

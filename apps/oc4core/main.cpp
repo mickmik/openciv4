@@ -2028,6 +2028,8 @@ namespace
 		for (std::string& a : strings)
 			argv.push_back(a.data());
 		argv.push_back(nullptr);
+		// (it chooses its own game core: this mod's, if it is one, only if it plays this mod too)
+		host::forgetModGameCore();
 		pid_t child = 0;
 		if (posix_spawn(&child, argv[0], nullptr, nullptr, argv.data(), environ) != 0)
 			std::fprintf(stderr, "cannot start %s\n", argv[0]);
