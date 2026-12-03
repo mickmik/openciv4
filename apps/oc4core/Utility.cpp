@@ -15,7 +15,9 @@
 #include "CvMessageData.h"
 #include "CvPlayerAI.h"
 
+#include <algorithm>
 #include <chrono>
+#include <format>
 #include <cstdio>
 #include <ctime>
 #include <set>
@@ -172,6 +174,12 @@ namespace oc4::host
 			KillDeal,      // a deal cancelled
 			PlayerOption,  // one of the player's options
 			MakeAI,        // a player who left: the AI plays on
+			Contact,       // a player asks another to talk, answers, or is busy (NetContactTypes)
+			TradeToggle,   // an item onto the table of two humans' talk, or off it
+			TradeClear,    // their table cleared
+			TradeOffer,    // a player offers their table as it is, or takes the offer back
+			TradeExit,     // the talk ends
+			Chat,          // what a player says (to all, its team, or a player)
 		};
 
 		struct CommandWriter
@@ -281,6 +289,113 @@ namespace oc4::host
 			deal->kill();
 	}
 
+	void Utility::sendContactCiv(NetContactTypes eContactType, PlayerTypes eWho)
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked())
+			return;
+		CommandWriter w(Command::Contact, active);
+		w.i32(eWho);
+		w.i32(eContactType);
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::sendToggleTradeMessage(PlayerTypes eWho, TradeableItems eItemType, int iData, int iOtherWho, bool, bool)
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked())
+			return;
+		CommandWriter w(Command::TradeToggle, active);
+		for (const int v : { iOtherWho, int(eWho), int(eItemType), iData })
+			w.i32(v);
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::sendClearTableMessage(PlayerTypes eWhoTradingWith)
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked())
+			return;
+		CommandWriter w(Command::TradeClear, active);
+		w.i32(eWhoTradingWith);
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::sendOffer()
+	{
+		// (the player's offer of the table, or, offered already, taken back)
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked() || !m_diplomacy.human())
+			return;
+		CommandWriter w(Command::TradeOffer, active);
+		w.i32(m_diplomacy.who());
+		w.i32(m_diplomacy.weOffer() ? 0 : 1);
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::sendRenegotiate(PlayerTypes eWhoTradingWith)
+	{
+		// (the original's system message to the other: the deals in force are looked at again)
+		sendChat(gDLL->getText("TXT_KEY_MP_RENEGOTIATE"), static_cast<ChatTargetTypes>(eWhoTradingWith));
+	}
+
+	void Utility::sendExitTrade()
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked() || !m_diplomacy.human())
+			return;
+		CommandWriter w(Command::TradeExit, active);
+		w.i32(m_diplomacy.who());
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::sendChat(const CvWString& szChatString, ChatTargetTypes eTarget)
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER || !networked())
+			return;
+		CommandWriter w(Command::Chat, active);
+		w.i32(eTarget);
+		const std::wstring line = szChatString.GetCString();
+		w.i32(int(line.size()));
+		for (const wchar_t c : line)
+			w.i32(int(c));
+		Net::get().submit(std::move(w.b));
+	}
+
+	void Utility::chatReceived(PlayerTypes from, int target, const std::wstring& line)
+	{
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		if (me == NO_PLAYER || from < 0 || from >= GC.getMAX_PLAYERS() || line.empty())
+			return;
+		// (to a player, while the two talk: their talk's)
+		if (target >= 0 && m_diplomacy.human() && ((me == from && m_diplomacy.who() == target) || (me == target && m_diplomacy.who() == from)))
+		{
+			m_diplomacy.netChat(from, PlayerTypes(target), line);
+			return;
+		}
+		const CvPlayerAI& sender = CvPlayerAI::getPlayerNonInl(from);
+		const bool toMe = target == CHATTARGET_ALL || (target == CHATTARGET_TEAM && CvPlayerAI::getPlayerNonInl(me).getTeam() == sender.getTeam()) ||
+			(target >= 0 && (me == target || me == from));
+		if (!toMe)
+			return;
+		// (as the original shows it: the sender in its colour, to whom when not to all)
+		const NiColorA c = GC.getColorInfo(static_cast<ColorTypes>(GC.getPlayerColorInfo(sender.getPlayerColor()).getColorTypePrimary())).getColor();
+		const bool french = getCurrentLanguage() == 1;
+		std::wstring to;
+		if (target == CHATTARGET_TEAM)
+			to = french ? L" (\u00e9quipe)" : L" (team)";
+		else if (target >= 0)
+			to = french ? L" (priv\u00e9)" : L" (private)";
+		const std::wstring text = std::format(L"<color={},{},{},255>{}{}</color> : {}", int(c.r * 255), int(c.g * 255), int(c.b * 255),
+			std::wstring(sender.getName()), to, line);
+		if (CvDLLInterfaceIFaceBase* ui = getInterfaceIFace())
+		{
+			ui->addMessage(me, true, GC.getEVENT_MESSAGE_TIME(), CvWString(text.c_str()), nullptr, MESSAGE_TYPE_CHAT, nullptr, NO_COLOR, -1, -1, false, false);
+			ui->dirtyTurnLog(me);
+		}
+	}
+
 	void Utility::sendMessageData(CvMessageData* pData)
 	{
 		if (!pData)
@@ -348,6 +463,42 @@ namespace oc4::host
 			const int option = r.i32(), value = r.i32();
 			if (player >= 0 && player < GC.getMAX_PLAYERS())
 				CvPlayerAI::getPlayerNonInl(player).setOption(PlayerOptionTypes(option), value != 0);
+			break;
+		}
+		case Command::Contact:
+		{
+			const PlayerTypes to = PlayerTypes(r.i32());
+			const int kind = r.i32();
+			m_diplomacy.netContact(player, to, kind);
+			break;
+		}
+		case Command::TradeToggle:
+		{
+			const PlayerTypes to = PlayerTypes(r.i32()), owner = PlayerTypes(r.i32());
+			const int type = r.i32(), data = r.i32();
+			m_diplomacy.netToggle(player, to, owner, type, data);
+			break;
+		}
+		case Command::TradeClear:
+			m_diplomacy.netClear(player, PlayerTypes(r.i32()));
+			break;
+		case Command::TradeOffer:
+		{
+			const PlayerTypes to = PlayerTypes(r.i32());
+			m_diplomacy.netOffer(player, to, r.i32() != 0);
+			break;
+		}
+		case Command::TradeExit:
+			m_diplomacy.netExit(player, PlayerTypes(r.i32()));
+			break;
+		case Command::Chat:
+		{
+			const int target = r.i32();
+			const int n = std::clamp(r.i32(), 0, 1000);
+			std::wstring line;
+			for (int i = 0; i < n; ++i)
+				line.push_back(wchar_t(r.i32()));
+			chatReceived(player, target, line);
 			break;
 		}
 		case Command::MakeAI:

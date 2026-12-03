@@ -3,6 +3,7 @@
 #include "GameFont.h"
 #include "Interface.h"
 #include "MapCapture.h"
+#include "Net.h"
 #include "Utility.h"
 #include "Sounds.h"
 
@@ -543,6 +544,24 @@ namespace oc4::host
 		});
 		host.def("diplo_toggle", [&diplo](bool theirs, bool fromOffer, int type, int data, int amount) { diplo.toggle(theirs, fromOffer, type, data, amount); });
 		host.def("diplo_max_gold", [&diplo](bool theirs, bool perTurn) { return diplo.maxGold(theirs, perTurn); });
+		// A talk with another human (multiplayer): whether it is one, an answer of the engine's own,
+		// an item clicked, a line said; where the offers stand.
+		host.def("diplo_human", [&diplo] { return diplo.human(); });
+		host.def("diplo_answer", [&diplo](int which) { diplo.answer(which); });
+		host.def("diplo_human_toggle", [&diplo](bool theirs, bool fromOffer, int type, int data, int amount) { diplo.humanToggle(theirs, fromOffer, type, data, amount); });
+		host.def("diplo_say", [&diplo](py::object text) { diplo.say(toWide(text)); });
+		// Multiplayer: whether this game is one; a line said to all, the team or a player; whether a
+		// player flashes in the scoreboard (it asked to talk).
+		host.def("is_multiplayer", [] { return Net::get().active(); });
+		host.def("chat_send", [](py::object text, int target) {
+			const std::wstring line = toWide(text);
+			if (!line.empty())
+				gDLL->sendChat(CvWString(line.c_str()), static_cast<ChatTargetTypes>(target));
+		});
+		host.def("is_flashing", [](int player) {
+			CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace();
+			return ui && player >= 0 && ui->isFlashing(static_cast<PlayerTypes>(player));
+		});
 
 		// how wide a text is (CyInterface.determineWidth), in the window's font
 		host.def("ui_text_width", [](py::object text, int font) {
@@ -1194,7 +1213,7 @@ if _walls:
 			switch (ui.turnLogRequest.exchange(Interface::TurnLog::None))
 			{
 			case Interface::TurnLog::Toggle: py::module_::import("oc4turnlog").attr("toggle")(); break;
-			case Interface::TurnLog::Show: py::module_::import("oc4turnlog").attr("show")(); break;
+			case Interface::TurnLog::Show: py::module_::import("oc4turnlog").attr("show")(ui.chatTarget.load()); break;
 			case Interface::TurnLog::Refresh: py::module_::import("oc4turnlog").attr("refresh")(); break;
 			default: break;
 			}

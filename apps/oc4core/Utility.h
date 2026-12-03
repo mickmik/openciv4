@@ -290,6 +290,9 @@ namespace oc4::host
 		void pumpMessages();
 		// Multiplayer (Net): a frame's command run, and a player who left made an AI player.
 		void runCommand(const std::vector<std::byte>& command);
+		// What a player said (sendChat), for this game's player if it is one it was said to: in
+		// their talk's chat if it is the two's, else in the messages and the turn log.
+		void chatReceived(PlayerTypes from, int target, const std::wstring& line);
 		void sendMakeAI(PlayerTypes ePlayer);
 
 		// Diplomacy (the screen: Diplomacy; no multiplayer one)
@@ -344,6 +347,16 @@ namespace oc4::host
 		void sendDiploEvent(PlayerTypes eWhoTradingWith, DiploEventTypes eDiploEvent, int iData1, int iData2) override;
 		void sendImplementDealMessage(PlayerTypes eOtherWho, CLinkList<TradeData>* pOurList, CLinkList<TradeData>* pTheirList) override;
 		void sendKillDeal(int iDealID, bool bFromDiplomacy) override;
+		// A talk between two human players (multiplayer): the contact, the table's changes, the
+		// offers, its end, and what they say (Diplomacy's human talk). Through the frames.
+		void sendContactCiv(NetContactTypes eContactType, PlayerTypes eWho) override;
+		void sendToggleTradeMessage(PlayerTypes eWho, TradeableItems eItemType, int iData, int iOtherWho, bool bAIOffer, bool bSendToAll) override;
+		void sendClearTableMessage(PlayerTypes eWhoTradingWith) override;
+		void sendOffer() override;
+		void sendRenegotiate(PlayerTypes eWhoTradingWith) override;
+		void sendRenegotiateThisItem(PlayerTypes, TradeableItems, int) override {}
+		void sendExitTrade() override;
+		void sendChat(const CvWString& szChatString, ChatTargetTypes eTarget) override;
 		// The modifier keys of the player's input being handled (set by the host around it; the
 		// game's actions read them: Shift queues a mission, Alt applies to the whole stack).
 		// A single player game: everyone is connected.

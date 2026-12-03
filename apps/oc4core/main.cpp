@@ -497,10 +497,12 @@ namespace
 		return std::ranges::find(kScreens, control) != std::end(kScreens);
 	}
 
-	// Of the game's controls, those the host can do: all but the multiplayer game's (chat,
-	// pings, its administration) and the map's signs.
+	// Of the game's controls, those the host can do: all but the multiplayer game's administration,
+	// pings and the map's signs; its chat (Tab, Shift+Tab: the turn log, to write) in a multiplayer game.
 	bool playableControl(std::string_view control)
 	{
+		if ((control == "CONTROL_CHAT_ALL" || control == "CONTROL_CHAT_TEAM") && host::Net::get().active())
+			return true;
 		static constexpr std::string_view kNot[] = { "CONTROL_PING", "CONTROL_SIGN", "CONTROL_CHAT_ALL", "CONTROL_CHAT_TEAM", "CONTROL_ADMIN_DETAILS",
 			"CONTROL_DIPLOMACY", "CONTROL_ORTHO_CAMERA", "CONTROL_CYCLE_CAMERA_FLYING_MODES", "CONTROL_FLYING_CAMERA", "CONTROL_MOUSE_FLYING_CAMERA" };
 		return std::ranges::find(kNot, control) == std::end(kNot);
@@ -1829,9 +1831,10 @@ namespace
 			last = now;
 			// Not our turn: the others move, a tenth of a second of the game at a time (or one of
 			// its updates, however long), then the map is captured again.
-			// (a leader talking to the player holds them until the talk is over, as the original's)
+			// (a leader talking to the player holds them until the talk is over, as the original's;
+			// not in a multiplayer game, where the others' frames go on, the talk's own among them)
 			if (!CvPlayerAI::getPlayerNonInl(game.getActivePlayer()).isTurnActive() && game.getGameState() != GAMESTATE_OVER &&
-				!utility.diplomacy().active())
+				(!utility.diplomacy().active() || host::Net::get().active()))
 			{
 				// (a move shown: the next update a slice after the last, the window live meanwhile)
 				if (Clock::now() >= nextShownMoveUpdate)

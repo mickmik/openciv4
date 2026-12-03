@@ -1975,24 +1975,37 @@ def editFocused():
 	return _focusedEdit() is not None
 
 
+_editEnter = {} # (file id, edit box name) -> what Enter in it does (onEditEnter)
+
+
+def onEditEnter(fileId, name, fn):
+	"""Enter in that edit box does this, after its typing ends (a chat line sent)."""
+	_editEnter[(int(fileId), _str(name))] = fn
+
+
 def typeIntoEdit(text):
 	"""Typed while an edit box has the keys: characters go in, Backspace takes the last out,
-	Enter or Esc ends the typing."""
+	Enter or Esc ends the typing (Enter then does what onEditEnter said, if anything)."""
 	w = _focusedEdit()
 	if w is None:
 		_editFocus[0] = None
 		return
+	focused = _editFocus[0]
 	value = w.text
+	entered = False
 	for c in _text(text):
 		if c == u'\b':
 			value = value[:-1]
 		elif c in (u'\r', u'\x1b'):
 			_editFocus[0] = None
+			entered = c == u'\r'
 			break # (the rest of the keys are not the edit box's)
 		elif c >= u' ' and (w.allowed is None or c in w.allowed) and (not w.maxChars or len(value) < w.maxChars):
 			value += c
 	_set(w, 'text', value)
 	_changed()
+	if entered and focused in _editEnter:
+		_editEnter[focused]()
 
 
 def closeDropdown():
@@ -2410,8 +2423,9 @@ class CyInterface(object):
 	def shouldShowResearchButtons(self): return oc4host.ui_should_show_research()
 	def shouldShowChangeResearchButton(self): return False
 	def shouldShowYieldVisibleButton(self): return False
-	def shouldFlash(self, iPlayer): return False
-	def isFlashingPlayer(self, iPlayer): return False
+	# (a player who asked to talk, its leader flashing in the scoreboard: shown every other half second)
+	def shouldFlash(self, iPlayer): return int(time.time() * 2) % 2 == 0
+	def isFlashingPlayer(self, iPlayer): return bool(oc4host.is_flashing(int(iPlayer)))
 	def isFlashing(self): return False
 	def checkFlashUpdate(self): return False
 	def checkFlashReset(self, ePlayer): pass
@@ -3117,16 +3131,30 @@ def diploShow():
 		attitude = gc.getAttitudeInfo(them.AI_getAttitude(me)).getDescription()
 	except Exception:
 		attitude = u''
+	human = bool(oc4host.diplo_human())
 	title = u'%s - %s' % (them.getName(), them.getCivilizationDescription(0))
-	if attitude:
+	if attitude and not human:
 		title += u' (%s)' % attitude
 	screen.setText('DiploTitle', 'Background', u'<font=3b>' + title + u'</font>', _FONT_LEFT, cx + 8, fy(_FRAME_TOP) + (fy(_FRAME_WINDOW[1]) - fy(_FRAME_TOP) - 22) / 2,
 		-0.1, FontTypes.TITLE_FONT, WidgetTypes.WIDGET_LEADERHEAD, who, me)
 
 	# what the leader says
 	sy0, sy1 = fy(_FRAME_SPEECH[0]), fy(_FRAME_SPEECH[1])
-	screen.addMultilineText('DiploAIText', u'<font=3>' + oc4host.diplo_ai_text() + u'</font>', cx + 16, sy0 + 14, CW - 32, sy1 - sy0 - 20,
-		WidgetTypes.WIDGET_GENERAL, -1, -1, _FONT_LEFT)
+	# (with another human: where the offers stand and what the two said, and a line to say more,
+	# the original's "Diplomacy Chat")
+	chatH = 30 if human else 0
+	top = sy0 + (8 if human else 14)
+	screen.addMultilineText('DiploAIText', u'<font=%d>' % (2 if human else 3) + oc4host.diplo_ai_text() + u'</font>', cx + 16, top, CW - 32,
+		sy1 - top - 6 - chatH, WidgetTypes.WIDGET_GENERAL, -1, -1, _FONT_LEFT)
+	if human:
+		screen.addEditBoxGFC('DiploChatEdit', cx + 16, sy1 - chatH - 4, CW - 140, 26, WidgetTypes.WIDGET_GENERAL, -1, -1, FontTypes.GAME_FONT)
+		onEditEnter(_DIPLO, 'DiploChatEdit', _diploSay)
+		send = translator.getText('TXT_KEY_SEND', ())
+		if not send or send.startswith(u'TXT_KEY'):
+			send = gc.getGame().getCurrentLanguage() == 1 and u'Envoyer' or u'Send'
+		screen.setButtonGFC('DiploChatSend', u'<font=2>' + send + u'</font>', '', cx + CW - 120, sy1 - chatH - 4,
+			104, 26, WidgetTypes.WIDGET_GENERAL, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
+
 
 	# the answers, one under the other in the middle (gold under the mouse); they scroll when many
 	ay0, ay1 = fy(_FRAME_ANSWERS[0]) + 8, fy(_FRAME_ANSWERS[1])
@@ -3164,10 +3192,15 @@ def diploShow():
 		w = s.widgets.get(n)
 		if w is not None:
 			w.offset, w.hoffset = offset, hoffset
+	# (with another human: its newest lines in view, at the bottom)
+	if human and s.widgets.get('DiploAIText') is not None:
+		s.widgets['DiploAIText'].offset = 1 << 30
 	screen.showScreen(0, False)
 
 def _diploRefresh():
 	"""The trade table changed: the script's answers for it again (the original's refresh)."""
+	if oc4host.diplo_human():
+		return # (with another human, the engine's own)
 	import CvDiplomacyInterface
 	CvDiplomacyInterface.refresh((oc4host.diplo_comment(),))
 
@@ -3187,6 +3220,9 @@ def _diploGold(theirs, itemType, text):
 	def answered(answer):
 		amount = answer.getSpinnerWidgetValue(0)
 		if amount > 0 and oc4host.diplo_who() >= 0:
+			if oc4host.diplo_human():
+				oc4host.diplo_human_toggle(bool(theirs), False, itemType, 0, amount)
+				return
 			oc4host.diplo_toggle(bool(theirs), False, itemType, 0, amount)
 			_diploRefresh()
 
@@ -3199,7 +3235,7 @@ def _diploTrade():
 	"""An item taken while the leader only talks, or makes its own offer: now they trade (the
 	script's answers for AI_DIPLOCOMMENT_TRADING, both lists open)."""
 	trading, showAll, current = oc4host.diplo_trading()
-	if trading and showAll and not current:
+	if (trading and showAll and not current) or oc4host.diplo_human():
 		return
 	import CvDiplomacy
 	CvDiplomacy.CvDiplomacy().setAIComment(_cpe.CyGlobalContext().getInfoTypeForString('AI_DIPLOCOMMENT_TRADING'))
@@ -3228,10 +3264,17 @@ def diploClick(name, part, right=False, shift=False):
 	name = _str(name)
 	if right:
 		return
+	human = bool(oc4host.diplo_human())
+	if name == 'DiploChatSend':
+		_diploSay()
+		return
 	if name.startswith('DiploAnswer') and name[11:].isdigit():
 		answers = _diplo.get('answers', [])
 		if int(name[11:]) < len(answers):
-			_diploAnswer(answers[int(name[11:])])
+			if human:
+				oc4host.diplo_answer(answers[int(name[11:])][0])
+			else:
+				_diploAnswer(answers[int(name[11:])])
 		return
 	rows = _diplo.get(name)
 	row = int(part) >> 8
@@ -3251,7 +3294,7 @@ def diploClick(name, part, right=False, shift=False):
 	# (the current deals shown: a click on one of their items cancels its deal, as it may)
 	if offered and oc4host.diplo_trading()[2]:
 		done, reason = oc4host.diplo_cancel(itemType, data)
-		if done:
+		if done and not human:
 			import CvDiplomacyInterface
 			CvDiplomacyInterface.dealCanceled()
 		elif reason:
@@ -3262,8 +3305,20 @@ def diploClick(name, part, right=False, shift=False):
 	if not offered and itemType in (int(_cpe.TradeableItems.TRADE_GOLD), int(_cpe.TradeableItems.TRADE_GOLD_PER_TURN)):
 		_diploGold(theirs, itemType, text)
 		return
+	if human:
+		oc4host.diplo_human_toggle(bool(theirs), bool(offered), itemType, data, 0)
+		return
 	oc4host.diplo_toggle(bool(theirs), bool(offered), itemType, data, 0)
 	_diploRefresh()
+
+
+def _diploSay():
+	"""The line typed in the talk with another human: said to it."""
+	screen = CyGInterfaceScreen('DiplomacyScreen', _DIPLO)
+	line = screen.getEditBoxString('DiploChatEdit')
+	if line:
+		oc4host.diplo_say(line)
+		screen.setEditBoxString('DiploChatEdit', u'')
 
 
 # (Esc goes back a step first: "Never mind" from the trade table, the deals or "something else" to the
@@ -3291,6 +3346,9 @@ def _diploPick(kinds):
 def diploEscape():
 	"""Esc in a talk: back to the menu it came from, else its way out, or a no (never war); the talk
 	keeps the key either way."""
+	if oc4host.diplo_human():
+		oc4host.diplo_answer(_DIPLO_HUMAN_EXIT)
+		return True
 	gc = _cpe.CyGlobalContext()
 	comment = oc4host.diplo_comment()
 	if comment >= 0 and gc.getDiplomacyInfo(comment).getType() in _DIPLO_SOMETHING_ELSE_MENUS:
@@ -3300,9 +3358,20 @@ def diploEscape():
 	return True
 
 
+_DIPLO_HUMAN_EXIT = -95 # (Diplomacy::kExit)
+
+
 def diploKey(key):
 	"""The host: a key (a Windows key code) while a talk is up, which keeps it. Enter: a yes; 1 to 9
-	the answer so numbered."""
+	the answer so numbered. With another human: Enter says the line typed, Esc ends the talk, the
+	other keys are the line's."""
+	if oc4host.diplo_human():
+		if key == 0x0D:
+			_diploSay()
+			return True
+		if key == 0x1B:
+			return diploEscape()
+		return False
 	if key == 0x0D:
 		_diploPick(_DIPLO_ENTER)
 	elif 0x31 <= key <= 0x39:
