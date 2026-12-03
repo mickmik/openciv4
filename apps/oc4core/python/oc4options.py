@@ -693,6 +693,24 @@ _GAP = 3
 _PAD = 8
 
 
+def _rows(n, w):
+	"""Columns side by side (an horizontal box of vertical ones: the graphics tab's labels and
+	their pull downs) share their rows, each as high as its highest: a label stays level with
+	the pull down it names, as in the original. None for any other box."""
+	if n.kind != 'hbox' or len(n.children) < 2 or any(c.kind != 'vbox' for c in n.children):
+		return None
+	widths = _shares(n, w)
+	rows = []
+	for c, cw in zip(n.children, widths):
+		for i, r in enumerate(c.children):
+			h = _height(r, cw)
+			if i < len(rows):
+				rows[i] = max(rows[i], h)
+			else:
+				rows.append(h)
+	return rows
+
+
 def _height(n, w):
 	k = n.kind
 	if k in _ROW:
@@ -700,6 +718,9 @@ def _height(n, w):
 	if k == 'vslider':
 		return 4 * (n.maximum - n.minimum + 1) + 4
 	if k == 'hbox':
+		rows = _rows(n, w)
+		if rows is not None:
+			return sum(rows) + _GAP * max(0, len(rows) - 1)
 		widths = _shares(n, w)
 		return max([_height(c, cw) for c, cw in zip(n.children, widths)] or [0])
 	pad = _PAD if k == 'panel' else 0
@@ -724,6 +745,9 @@ def _shares(n, w):
 		for c in n.children:
 			if c.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in c.flags:
 				fixed[c.id] = min(_natural(c), w / 2)
+			# (a column of such labels, beside what they name: as wide as the widest)
+			elif c.kind == 'vbox' and c.children and all(r.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in r.flags for r in c.children):
+				fixed[c.id] = min(max(_natural(r) for r in c.children), w * 0.6)
 	others = [c for c in n.children if c.id not in fixed]
 	rest = max(0, w - sum(fixed.values()) - _GAP * max(0, len(n.children) - 1))
 	each = rest / max(1, len(others))
@@ -736,9 +760,18 @@ def _place(screen, n, x, y, w, h):
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	font = _cpe.FontTypes.GAME_FONT
 	if k == 'hbox':
+		rows = _rows(n, w)
 		cx = x
 		for c, cw in zip(n.children, _shares(n, w)):
-			_place(screen, c, cx, y, cw, _height(c, cw))
+			if rows is None:
+				_place(screen, c, cx, y, cw, _height(c, cw))
+			else:
+				cy = y
+				for r, rh in zip(c.children, rows):
+					# (a label in the middle of its row's height: level with its pull down's text)
+					dy = (rh - _ROW['label']) // 2 if r.kind == 'label' else 0
+					_place(screen, r, cx, cy + dy, cw, rh - dy)
+					cy += rh + _GAP
 			cx += cw + _GAP
 		return
 	if k in ('vbox', 'form', 'panel'):
