@@ -95,6 +95,7 @@ namespace oc4::host
 		constexpr int kDiplomacyScreen = 9000;
 		constexpr int kTurnLogScreen = 31001; // python/oc4turnlog.py's
 		constexpr int kOptionsScreen = 31002; // python/oc4options.py's
+		constexpr int kNetScreen = 31003;     // python/oc4net.py's
 
 		std::string narrow(py::handle o)
 		{
@@ -798,6 +799,47 @@ if _walls:
 		}
 	}
 
+	void Screens::showNetDialog(const std::string& kind, const std::vector<int>& seats)
+	{
+		try
+		{
+			py::list who;
+			for (const int seat : seats)
+				who.append(seat);
+			py::module_::import("oc4net").attr("show")(kind, who);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	void Screens::closeNetDialog()
+	{
+		try
+		{
+			py::module_::import("oc4net").attr("close")();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	std::string Screens::takeNetChoice()
+	{
+		try
+		{
+			const py::object c = py::module_::import("oc4net").attr("takeChoice")();
+			return c.is_none() ? std::string() : c.cast<std::string>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return {};
+		}
+	}
+
 	std::optional<MenuChoice> Screens::takeMenuChoice()
 	{
 		if (!m_menu)
@@ -1002,6 +1044,7 @@ if _walls:
 					screens.attr("setResolution")(width, height);
 					py::module_::import("oc4menu").attr("relayout")();
 					py::module_::import("oc4options").attr("resized")();
+					py::module_::import("oc4net").attr("resized")();
 				}
 				const auto [mouseX, mouseY] = window.mousePosition();
 				screens.attr("setMouse")(std::max(mouseX, 0), std::max(mouseY, 0));
@@ -1036,6 +1079,7 @@ if _walls:
 				screens.attr("setResolution")(width, height);
 				py::module_::import("CvScreensInterface").attr("showMainInterface")();
 				py::module_::import("oc4options").attr("resized")();
+				py::module_::import("oc4net").attr("resized")();
 				m_utility.gameInterface().makeInterfaceDirty();
 				m_nextMainUpdate = {};
 			}
@@ -1538,7 +1582,7 @@ if _walls:
 		try
 		{
 			// (the host's own screens: the menu's, the turn log's)
-			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : m_menu ? "oc4menu" :
+			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : it.screen == kNetScreen ? "oc4net" : m_menu ? "oc4menu" :
 				it.screen == kTurnLogScreen ? "oc4turnlog" : "CvScreensInterface";
 			// The name's first digits are its item id, and what comes before them its function
 			// ("CityTab2": "CityTab", 2; a name without them 0, as BUG's domestic advisor finds its
