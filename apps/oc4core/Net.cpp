@@ -34,6 +34,7 @@ namespace oc4::host
 			kAck = 5,     // a player to the host: a frame run (with the checksum, now and then)
 			kPing = 6,    // either way, every second: still here (read and dropped)
 			kNotice = 7,  // the host to everyone: of the game itself (Net::Notice, the seats it is about)
+			kGame = 8,    // the host to a player who said hello: what its game is played with (Net::setGame)
 		};
 
 		// A link that says nothing for this long is gone, though its socket is still open: a
@@ -128,7 +129,19 @@ namespace oc4::host
 				at += n;
 				return out;
 			}
+			std::string text()
+			{
+				const Net::Bytes t = bytes(u32());
+				return std::string(reinterpret_cast<const char*>(t.data()), t.size());
+			}
 		};
+
+		void putText(Net::Bytes& b, const std::string& text)
+		{
+			put32(b, uint32_t(text.size()));
+			for (const char c : text)
+				b.push_back(std::byte(c));
+		}
 
 		// Whether a send or a receive that failed was only cut short by a signal (a child process
 		// that ended, say): with the timeouts set the system does not start it again by itself, off
@@ -320,8 +333,29 @@ namespace oc4::host
 				--i;
 				continue;
 			}
+			// (its game: what it plays with, when it says; an older player says nothing of it)
+			std::optional<std::string> game;
 			if (Cursor c{ payload }; payload.size() >= 4)
+			{
 				link->wanted = int(c.u32());
+				if (payload.size() > 4)
+					if (std::string g = c.text(); c.ok)
+						game = std::move(g);
+			}
+			// The host's own game, for the player to see whether it plays with the same. A player
+			// with another is not one of the game's: it goes once it has heard (the link kept aside
+			// until then: closed now, what it is sent might not reach it).
+			Bytes ours;
+			putText(ours, m_game);
+			link->send(kGame, ours);
+			if (game && *game != m_game)
+			{
+				std::printf("  multiplayer: a player with another game came, and goes again\n");
+				std::lock_guard lock(m_mutex);
+				m_gone.push_back(std::move(link));
+				--i;
+				continue;
+			}
 			std::printf("  multiplayer: player %d joined\n", i + 2);
 			{
 				std::lock_guard lock(m_mutex);
@@ -385,6 +419,7 @@ namespace oc4::host
 			m_welcomes.clear();
 			m_notices.clear();
 			m_rehost = false;
+			m_hostGame.reset();
 		}
 		// (the host may still be loading its game: half a minute of tries, each given up after a few
 		// seconds, and all of them as soon as the player cancels: cancelJoin)
@@ -418,6 +453,7 @@ namespace oc4::host
 		link->socket = s;
 		Bytes hello;
 		put32(hello, uint32_t(wantedSeat));
+		putText(hello, m_game);
 		link->send(kHello, hello);
 		{
 			std::lock_guard lock(m_mutex);
@@ -448,7 +484,10 @@ namespace oc4::host
 	Net::Welcome Net::awaitWelcome()
 	{
 		std::unique_lock lock(m_mutex);
-		g_welcomed.wait(lock, [&] { return !m_welcomes.empty() || m_rehost || (!m_links.empty() && !m_links.front()->alive); });
+		const auto otherGame = [&] { return m_hostGame && *m_hostGame != m_game; };
+		g_welcomed.wait(lock, [&] { return !m_welcomes.empty() || m_rehost || otherGame() || (!m_links.empty() && !m_links.front()->alive); });
+		if (m_welcomes.empty() && otherGame())
+			throw OtherGame(*m_hostGame);
 		if (m_welcomes.empty() && m_rehost)
 			throw std::runtime_error("multiplayer: rehost");
 		if (m_welcomes.empty())
@@ -505,7 +544,16 @@ namespace oc4::host
 		while (link.receive(type, payload))
 		{
 			Cursor c{ payload };
-			if (type == kWelcome && !m_host)
+			if (type == kGame && !m_host)
+			{
+				std::string game = c.text();
+				if (!c.ok)
+					break;
+				std::lock_guard lock(m_mutex);
+				m_hostGame = std::move(game);
+				g_welcomed.notify_all();
+			}
+			else if (type == kWelcome && !m_host)
 			{
 				Welcome w;
 				w.seat = int(c.u32());
