@@ -1931,7 +1931,7 @@ struct Water
     float waterShore;
     float waterShoreWidth;
     float waterTime;
-    float waterDeep;
+    float waterPad3;
     float waterColour;
     float waterFoam;
     float waterWaves;
@@ -1949,6 +1949,7 @@ struct VSWater_out
     float _entryPointOutput_bed [[user(locn4)]];
     float3 _entryPointOutput_drawn [[user(locn5)]];
     float _entryPointOutput_open [[user(locn6)]];
+    float _entryPointOutput_surf [[user(locn7)]];
     float4 gl_Position [[position]];
 };
 
@@ -1958,46 +1959,48 @@ struct VSWater_in
     float i_depth [[attribute(1)]];
     float i_bed [[attribute(2)]];
     float i_open [[attribute(3)]];
+    float i_surf [[attribute(4)]];
 };
 
 vertex VSWater_out VSWater(VSWater_in in [[stage_in]], constant Frame& _25 [[buffer(0)]], constant Water& _129 [[buffer(1)]])
 {
     VSWater_out out = {};
-    float3 _310 = in.i_pos + float3(_129.waterOffset);
-    float3 _544;
+    float3 _322 = in.i_pos + float3(_129.waterOffset);
+    float3 _570;
     do
     {
         if (_25.globe.z <= 0.0)
         {
-            _544 = _310;
+            _570 = _322;
             break;
         }
-        float2 _402 = _310.xy - _25.globe.xy;
-        float2 _543;
+        float2 _417 = _322.xy - _25.globe.xy;
+        float2 _569;
         if (_25.globe.w > 0.0)
         {
-            float2 _541 = _402;
-            _541.x = _402.x - (_25.globe.w * rint(_402.x / _25.globe.w));
-            _543 = _541;
+            float2 _567 = _417;
+            _567.x = _417.x - (_25.globe.w * rint(_417.x / _25.globe.w));
+            _569 = _567;
         }
         else
         {
-            _543 = _402;
+            _569 = _417;
         }
-        float _422 = length(_543);
-        float _427 = fast::min(_422 / _25.globe.z, 3.141590118408203125);
-        float _440 = _25.globe.z + _310.z;
-        _544 = float3(_25.globe.xy + ((select(float2(0.0), _543 / float2(_422), bool2(_422 > 9.9999997473787516355514526367188e-05)) * _440) * sin(_427)), (_440 * cos(_427)) - _25.globe.z);
+        float _437 = length(_569);
+        float _442 = fast::min(_437 / _25.globe.z, 3.141590118408203125);
+        float _455 = _25.globe.z + _322.z;
+        _570 = float3(_25.globe.xy + ((select(float2(0.0), _569 / float2(_437), bool2(_437 > 9.9999997473787516355514526367188e-05)) * _455) * sin(_442)), (_455 * cos(_442)) - _25.globe.z);
         break;
     } while(false);
-    out.gl_Position = float4(_544, 1.0) * _25.viewProj;
+    out.gl_Position = float4(_570, 1.0) * _25.viewProj;
     out._entryPointOutput_uv1 = float2(dot(in.i_pos.xy, _129.waterUv1.xy), dot(in.i_pos.xy, _129.waterUv1.zw)) + _129.waterScroll.xy;
     out._entryPointOutput_uv2 = float2(dot(in.i_pos.xy, _129.waterUv2.xy), dot(in.i_pos.xy, _129.waterUv2.zw)) + _129.waterScroll.zw;
     out._entryPointOutput_plot = in.i_pos.xy / float2(_129.waterPlotSize);
     out._entryPointOutput_depth = in.i_depth;
     out._entryPointOutput_bed = in.i_bed;
-    out._entryPointOutput_drawn = _544;
+    out._entryPointOutput_drawn = _570;
     out._entryPointOutput_open = in.i_open;
+    out._entryPointOutput_surf = in.i_surf;
     return out;
 }
 
@@ -2090,7 +2093,7 @@ struct Water
     float waterShore;
     float waterShoreWidth;
     float waterTime;
-    float waterDeep;
+    float waterPad3;
     float waterColour;
     float waterFoam;
     float waterWaves;
@@ -2113,273 +2116,340 @@ struct PSWater_in
     float i_bed [[user(locn4)]];
     float3 i_drawn [[user(locn5)]];
     float i_open [[user(locn6)]];
+    float i_surf [[user(locn7)]];
 };
 
-fragment PSWater_out PSWater(PSWater_in in [[stage_in]], constant Frame& _57 [[buffer(0)]], constant Water& _268 [[buffer(1)]], texture2d<float> waterTex [[texture(0)]], texture2d<float> waterPlots [[texture(1)]], texture2d<float> shadowMap [[texture(7)]], sampler waterSampler [[sampler(0)]])
+fragment PSWater_out PSWater(PSWater_in in [[stage_in]], constant Frame& _61 [[buffer(0)]], constant Water& _272 [[buffer(1)]], texture2d<float> waterTex [[texture(0)]], texture2d<float> waterPlots [[texture(1)]], texture2d<float> shadowMap [[texture(7)]], sampler waterSampler [[sampler(0)]])
 {
     PSWater_out out = {};
-    float2 _1269 = in.i_plot * 1.5;
-    float2 _1271 = floor(_1269);
-    float2 _1274 = _1269 - _1271;
-    float2 _1282 = (_1274 * _1274) * (float2(3.0) - (_1274 * 2.0));
-    float2 _1287 = float2(_268.waterMapSize) * 1.5;
-    spvUnsafeArray<float, 4> _1264;
-    for (int _2966 = 0; _2966 < 4; _2966++)
+    float2 _1285 = in.i_plot * 1.5;
+    float2 _1287 = floor(_1285);
+    float2 _1290 = _1285 - _1287;
+    float2 _1298 = (_1290 * _1290) * (float2(3.0) - (_1290 * 2.0));
+    float2 _1303 = float2(_272.waterMapSize) * 1.5;
+    spvUnsafeArray<float, 4> _1280;
+    for (int _3306 = 0; _3306 < 4; _3306++)
     {
-        float2 _1301 = _1271 + float2(float(_2966 & 1), float(_2966 >> 1));
-        float2 _3006;
-        if (_268.waterWrapX != int(0u))
+        float2 _1317 = _1287 + float2(float(_3306 & 1), float(_3306 >> 1));
+        float2 _3351;
+        if (_272.waterWrapX != int(0u))
         {
-            float2 _2804 = _1301;
-            _2804.x = _1301.x - (_1287.x * floor(_1301.x / _1287.x));
-            _3006 = _2804;
+            float2 _3111 = _1317;
+            _3111.x = _1317.x - (_1303.x * floor(_1317.x / _1303.x));
+            _3351 = _3111;
         }
         else
         {
-            _3006 = _1301;
+            _3351 = _1317;
         }
-        float2 _3007;
-        if (_268.waterWrapY != int(0u))
+        float2 _3352;
+        if (_272.waterWrapY != int(0u))
         {
-            float2 _2810 = _3006;
-            _2810.y = _3006.y - (_1287.y * floor(_3006.y / _1287.y));
-            _3007 = _2810;
+            float2 _3117 = _3351;
+            _3117.y = _3351.y - (_1303.y * floor(_3351.y / _1303.y));
+            _3352 = _3117;
         }
         else
         {
-            _3007 = _3006;
+            _3352 = _3351;
         }
-        uint _1346 = (uint(_3007.x) * 2654435761u) ^ (uint(_3007.y) * 2246822519u);
-        uint _1352 = (_1346 ^ (_1346 >> uint(15))) * 739982445u;
-        _1264[_2966] = float((_1352 ^ (_1352 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        uint _1362 = (uint(_3352.x) * 2654435761u) ^ (uint(_3352.y) * 2246822519u);
+        uint _1368 = (_1362 ^ (_1362 >> uint(15))) * 739982445u;
+        _1280[_3306] = float((_1368 ^ (_1368 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
     }
-    float2 _1396 = in.i_plot * 4.0;
-    float2 _1398 = floor(_1396);
-    float2 _1401 = _1396 - _1398;
-    float2 _1409 = (_1401 * _1401) * (float2(3.0) - (_1401 * 2.0));
-    float2 _1414 = float2(_268.waterMapSize) * 4.0;
-    spvUnsafeArray<float, 4> _1391;
-    for (int _2967 = 0; _2967 < 4; _2967++)
+    float2 _1412 = in.i_plot * 4.0;
+    float2 _1414 = floor(_1412);
+    float2 _1417 = _1412 - _1414;
+    float2 _1425 = (_1417 * _1417) * (float2(3.0) - (_1417 * 2.0));
+    float2 _1430 = float2(_272.waterMapSize) * 4.0;
+    spvUnsafeArray<float, 4> _1407;
+    for (int _3307 = 0; _3307 < 4; _3307++)
     {
-        float2 _1428 = _1398 + float2(float(_2967 & 1), float(_2967 >> 1));
-        float2 _3002;
-        if (_268.waterWrapX != int(0u))
+        float2 _1444 = _1414 + float2(float(_3307 & 1), float(_3307 >> 1));
+        float2 _3347;
+        if (_272.waterWrapX != int(0u))
         {
-            float2 _2821 = _1428;
-            _2821.x = _1428.x - (_1414.x * floor(_1428.x / _1414.x));
-            _3002 = _2821;
+            float2 _3128 = _1444;
+            _3128.x = _1444.x - (_1430.x * floor(_1444.x / _1430.x));
+            _3347 = _3128;
         }
         else
         {
-            _3002 = _1428;
+            _3347 = _1444;
         }
-        float2 _3003;
-        if (_268.waterWrapY != int(0u))
+        float2 _3348;
+        if (_272.waterWrapY != int(0u))
         {
-            float2 _2827 = _3002;
-            _2827.y = _3002.y - (_1414.y * floor(_3002.y / _1414.y));
-            _3003 = _2827;
+            float2 _3134 = _3347;
+            _3134.y = _3347.y - (_1430.y * floor(_3347.y / _1430.y));
+            _3348 = _3134;
         }
         else
         {
-            _3003 = _3002;
+            _3348 = _3347;
         }
-        uint _1473 = (uint(_3003.x) * 2654435761u) ^ (uint(_3003.y) * 2246822519u);
-        uint _1479 = (_1473 ^ (_1473 >> uint(15))) * 739982445u;
-        _1391[_2967] = float((_1479 ^ (_1479 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        uint _1489 = (uint(_3348.x) * 2654435761u) ^ (uint(_3348.y) * 2246822519u);
+        uint _1495 = (_1489 ^ (_1489 >> uint(15))) * 739982445u;
+        _1407[_3307] = float((_1495 ^ (_1495 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
     }
-    float _1106 = ((0.64999997615814208984375 * mix(mix(_1264[0], _1264[1], _1282.x), mix(_1264[2], _1264[3], _1282.x), _1282.y)) + (0.3499999940395355224609375 * mix(mix(_1391[0], _1391[1], _1409.x), mix(_1391[2], _1391[3], _1409.x), _1409.y))) - 0.5;
-    float _1116 = fast::clamp(in.i_bed / (0.25 * _268.waterShore), 0.0, 1.0) * _268.waterShore;
-    float _1133 = fast::clamp(((in.i_depth - (_268.waterShore * (1.0 + (0.20000000298023223876953125 * _1106)))) + _1116) / (_268.waterShoreWidth + _1116), 0.0, 1.0);
-    if ((_1133 - 0.0039215688593685626983642578125) < 0.0)
+    float _1139 = fast::clamp(in.i_bed / (0.25 * _272.waterShore), 0.0, 1.0) * _272.waterShore;
+    float _1156 = fast::clamp(((in.i_depth - (_272.waterShore * (1.0 + (0.20000000298023223876953125 * (((0.64999997615814208984375 * mix(mix(_1280[0], _1280[1], _1298.x), mix(_1280[2], _1280[3], _1298.x), _1298.y)) + (0.3499999940395355224609375 * mix(mix(_1407[0], _1407[1], _1425.x), mix(_1407[2], _1407[3], _1425.x), _1425.y))) - 0.5))))) + _1139) / (_272.waterShoreWidth + _1139), 0.0, 1.0);
+    float _3312;
+    if (_272.waterFoam > 0.0)
+    {
+        float2 _1649 = (in.i_plot + (float2(0.0130000002682209014892578125, 0.008000000379979610443115234375) * _272.waterTime)) * 3.0;
+        float2 _1651 = floor(_1649);
+        float2 _1654 = _1649 - _1651;
+        float2 _1662 = (_1654 * _1654) * (float2(3.0) - (_1654 * 2.0));
+        float2 _1667 = float2(_272.waterMapSize) * 3.0;
+        spvUnsafeArray<float, 4> _1644;
+        for (int _3308 = 0; _3308 < 4; _3308++)
+        {
+            float2 _1681 = _1651 + float2(float(_3308 & 1), float(_3308 >> 1));
+            float2 _3343;
+            if (_272.waterWrapX != int(0u))
+            {
+                float2 _3145 = _1681;
+                _3145.x = _1681.x - (_1667.x * floor(_1681.x / _1667.x));
+                _3343 = _3145;
+            }
+            else
+            {
+                _3343 = _1681;
+            }
+            float2 _3344;
+            if (_272.waterWrapY != int(0u))
+            {
+                float2 _3151 = _3343;
+                _3151.y = _3343.y - (_1667.y * floor(_3343.y / _1667.y));
+                _3344 = _3151;
+            }
+            else
+            {
+                _3344 = _3343;
+            }
+            uint _1726 = (uint(_3344.x) * 2654435761u) ^ (uint(_3344.y) * 2246822519u);
+            uint _1732 = (_1726 ^ (_1726 >> uint(15))) * 739982445u;
+            _1644[_3308] = float((_1732 ^ (_1732 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        }
+        float _1567 = mix(0.034000001847743988037109375, 0.0199999995529651641845703125, 0.5 + (0.5 * sin((_272.waterTime * 0.89999997615814208984375) + (mix(mix(_1644[0], _1644[1], _1662.x), mix(_1644[2], _1644[3], _1662.x), _1662.y) * 12.5659999847412109375))));
+        float _1573 = ((in.i_depth / _272.waterPlotSize) - _1567) / (0.0489999987185001373291015625 - _1567);
+        float _1580 = smoothstep(-0.100000001490116119384765625, 0.02999999932944774627685546875, _1573) * powr(fast::clamp(1.0 - _1573, 0.0, 1.0), 1.5);
+        float2 _1776 = (in.i_plot + (float2(0.0309999994933605194091796875, 0.0170000009238719940185546875) * _272.waterTime)) * 23.0;
+        float2 _1778 = floor(_1776);
+        float2 _1781 = _1776 - _1778;
+        float2 _1789 = (_1781 * _1781) * (float2(3.0) - (_1781 * 2.0));
+        float2 _1794 = float2(_272.waterMapSize) * 23.0;
+        spvUnsafeArray<float, 4> _1771;
+        for (int _3309 = 0; _3309 < 4; _3309++)
+        {
+            float2 _1808 = _1778 + float2(float(_3309 & 1), float(_3309 >> 1));
+            float2 _3339;
+            if (_272.waterWrapX != int(0u))
+            {
+                float2 _3162 = _1808;
+                _3162.x = _1808.x - (_1794.x * floor(_1808.x / _1794.x));
+                _3339 = _3162;
+            }
+            else
+            {
+                _3339 = _1808;
+            }
+            float2 _3340;
+            if (_272.waterWrapY != int(0u))
+            {
+                float2 _3168 = _3339;
+                _3168.y = _3339.y - (_1794.y * floor(_3339.y / _1794.y));
+                _3340 = _3168;
+            }
+            else
+            {
+                _3340 = _3339;
+            }
+            uint _1853 = (uint(_3340.x) * 2654435761u) ^ (uint(_3340.y) * 2246822519u);
+            uint _1859 = (_1853 ^ (_1853 >> uint(15))) * 739982445u;
+            _1771[_3309] = float((_1859 ^ (_1859 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        }
+        float2 _1903 = (in.i_plot - (float2(0.02300000004470348358154296875, 0.041000001132488250732421875) * _272.waterTime)) * 41.0;
+        float2 _1905 = floor(_1903);
+        float2 _1908 = _1903 - _1905;
+        float2 _1916 = (_1908 * _1908) * (float2(3.0) - (_1908 * 2.0));
+        float2 _1921 = float2(_272.waterMapSize) * 41.0;
+        spvUnsafeArray<float, 4> _1898;
+        for (int _3310 = 0; _3310 < 4; _3310++)
+        {
+            float2 _1935 = _1905 + float2(float(_3310 & 1), float(_3310 >> 1));
+            float2 _3335;
+            if (_272.waterWrapX != int(0u))
+            {
+                float2 _3179 = _1935;
+                _3179.x = _1935.x - (_1921.x * floor(_1935.x / _1921.x));
+                _3335 = _3179;
+            }
+            else
+            {
+                _3335 = _1935;
+            }
+            float2 _3336;
+            if (_272.waterWrapY != int(0u))
+            {
+                float2 _3185 = _3335;
+                _3185.y = _3335.y - (_1921.y * floor(_3335.y / _1921.y));
+                _3336 = _3185;
+            }
+            else
+            {
+                _3336 = _3335;
+            }
+            uint _1980 = (uint(_3336.x) * 2654435761u) ^ (uint(_3336.y) * 2246822519u);
+            uint _1986 = (_1980 ^ (_1980 >> uint(15))) * 739982445u;
+            _1898[_3310] = float((_1986 ^ (_1986 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        }
+        float2 _2030 = (in.i_plot + (float2(-0.0500000007450580596923828125, 0.02999999932944774627685546875) * _272.waterTime)) * 67.0;
+        float2 _2032 = floor(_2030);
+        float2 _2035 = _2030 - _2032;
+        float2 _2043 = (_2035 * _2035) * (float2(3.0) - (_2035 * 2.0));
+        float2 _2048 = float2(_272.waterMapSize) * 67.0;
+        spvUnsafeArray<float, 4> _2025;
+        for (int _3311 = 0; _3311 < 4; _3311++)
+        {
+            float2 _2062 = _2032 + float2(float(_3311 & 1), float(_3311 >> 1));
+            float2 _3331;
+            if (_272.waterWrapX != int(0u))
+            {
+                float2 _3196 = _2062;
+                _3196.x = _2062.x - (_2048.x * floor(_2062.x / _2048.x));
+                _3331 = _3196;
+            }
+            else
+            {
+                _3331 = _2062;
+            }
+            float2 _3332;
+            if (_272.waterWrapY != int(0u))
+            {
+                float2 _3202 = _3331;
+                _3202.y = _3331.y - (_2048.y * floor(_3331.y / _2048.y));
+                _3332 = _3202;
+            }
+            else
+            {
+                _3332 = _3331;
+            }
+            uint _2107 = (uint(_3332.x) * 2654435761u) ^ (uint(_3332.y) * 2246822519u);
+            uint _2113 = (_2107 ^ (_2107 >> uint(15))) * 739982445u;
+            _2025[_3311] = float((_2113 ^ (_2113 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
+        }
+        float _1627 = fast::clamp((((smoothstep(0.579999983310699462890625 - (0.300000011920928955078125 * _1580), 0.7400000095367431640625 - (0.300000011920928955078125 * _1580), ((mix(mix(_1771[0], _1771[1], _1789.x), mix(_1771[2], _1771[3], _1789.x), _1789.y) * 0.4000000059604644775390625) + (mix(mix(_1898[0], _1898[1], _1916.x), mix(_1898[2], _1898[3], _1916.x), _1916.y) * 0.3499999940395355224609375)) + (mix(mix(_2025[0], _2025[1], _2043.x), mix(_2025[2], _2025[3], _2043.x), _2043.y) * 0.25)) * smoothstep(0.0, 0.25, _1580)) * 0.89999997615814208984375) * _272.waterFoam) * mix(0.300000011920928955078125, 1.0, in.i_surf), 0.0, 1.0);
+        _3312 = _1627 * (1.0 - fast::clamp(in.i_bed / (0.25 * _272.waterShore), 0.0, 1.0));
+    }
+    else
+    {
+        _3312 = 0.0;
+    }
+    if ((fast::max(_1156, _3312) - 0.0039215688593685626983642578125) < 0.0)
     {
         discard_fragment();
     }
-    float4 _1144 = waterTex.sample(waterSampler, in.i_uv1);
-    float4 _1150 = waterTex.sample(waterSampler, in.i_uv2);
-    float _1533 = smoothstep(0.300000011920928955078125, 1.7999999523162841796875, in.i_open);
-    float3 _1542 = ((mix(_1144.xyz, _1150.xyz, float3(0.5)) - float3(0.0549019612371921539306640625, 0.0, 0.0)) + float3((_1144.w * _1150.w) * _1133)) * mix(float3(1.0), mix(float3(0.800000011920928955078125, 1.2000000476837158203125, 1.0499999523162841796875), float3(0.550000011920928955078125, 0.819999992847442626953125, 1.0), float3(_1533)), float3(_268.waterColour));
-    float _1550 = fast::clamp((_268.waterAlpha * _1133) * mix(1.0, mix(1.0, 1.25, _1533), _268.waterColour), 0.0, 1.0);
-    float _2973;
+    float4 _1176 = waterTex.sample(waterSampler, in.i_uv1);
+    float4 _1182 = waterTex.sample(waterSampler, in.i_uv2);
+    float _2157 = smoothstep(0.300000011920928955078125, 1.7999999523162841796875, in.i_open);
+    float3 _2166 = ((mix(_1176.xyz, _1182.xyz, float3(0.5)) - float3(0.0549019612371921539306640625, 0.0, 0.0)) + float3((_1176.w * _1182.w) * _1156)) * mix(float3(1.0), mix(float3(0.800000011920928955078125, 1.2000000476837158203125, 1.0499999523162841796875), float3(0.550000011920928955078125, 0.819999992847442626953125, 1.0), float3(_2157)), float3(_272.waterColour));
+    float _2174 = fast::clamp((_272.waterAlpha * _1156) * mix(1.0, mix(1.0, 1.25, _2157), _272.waterColour), 0.0, 1.0);
+    float _3318;
     do
     {
-        if (_57.shadowInfo.x <= 0.0)
+        if (_61.shadowInfo.x <= 0.0)
         {
-            _2973 = 1.0;
+            _3318 = 1.0;
             break;
         }
-        float4 _1764 = float4(in.i_drawn, 1.0) * _57.shadowProj;
-        float2 _1773 = float2((_1764.x * 0.5) + 0.5, 0.5 - (_1764.y * 0.5));
-        float2 _1778 = fast::min(_1773, float2(1.0) - _1773);
-        if (((_1778.x <= 0.0) || (_1778.y <= 0.0)) || (_1764.z >= 1.0))
+        float4 _2305 = float4(in.i_drawn, 1.0) * _61.shadowProj;
+        float2 _2314 = float2((_2305.x * 0.5) + 0.5, 0.5 - (_2305.y * 0.5));
+        float2 _2319 = fast::min(_2314, float2(1.0) - _2314);
+        if (((_2319.x <= 0.0) || (_2319.y <= 0.0)) || (_2305.z >= 1.0))
         {
-            _2973 = 1.0;
+            _3318 = 1.0;
             break;
         }
-        float2 _1798 = (_1773 * _57.shadowInfo.y) - float2(0.5);
-        int2 _1801 = int2(floor(_1798));
-        float2 _1805 = _1798 - float2(_1801);
-        float _1810 = _1764.z - _57.shadowInfo.z;
-        int _2968;
-        float _2969;
-        _2969 = 0.0;
-        _2968 = -1;
-        float _2972;
-        for (; _2968 <= 2; _2969 = _2972, _2968++)
+        float2 _2339 = (_2314 * _61.shadowInfo.y) - float2(0.5);
+        int2 _2342 = int2(floor(_2339));
+        float2 _2346 = _2339 - float2(_2342);
+        float _2351 = _2305.z - _61.shadowInfo.z;
+        int _3313;
+        float _3314;
+        _3314 = 0.0;
+        _3313 = -1;
+        float _3317;
+        for (; _3313 <= 2; _3314 = _3317, _3313++)
         {
-            _2972 = _2969;
-            for (int _2970 = -1; _2970 <= 2; )
+            _3317 = _3314;
+            for (int _3315 = -1; _3315 <= 2; )
             {
-                _2972 += ((((_2970 == (-1)) ? (1.0 - _1805.x) : ((_2970 == 2) ? _1805.x : 1.0)) * ((_2968 == (-1)) ? (1.0 - _1805.y) : ((_2968 == 2) ? _1805.y : 1.0))) * float(int(_1810 <= shadowMap.read(uint2(int3(clamp(_1801 + int2(_2970, _2968), int2(0), int2(int(_57.shadowInfo.y) - 1)), 0).xy), 0).x)));
-                _2970++;
+                _3317 += ((((_3315 == (-1)) ? (1.0 - _2346.x) : ((_3315 == 2) ? _2346.x : 1.0)) * ((_3313 == (-1)) ? (1.0 - _2346.y) : ((_3313 == 2) ? _2346.y : 1.0))) * float(int(_2351 <= shadowMap.read(uint2(int3(clamp(_2342 + int2(_3315, _3313), int2(0), int2(int(_61.shadowInfo.y) - 1)), 0).xy), 0).x)));
+                _3315++;
                 continue;
             }
         }
-        _2973 = mix(1.0, _2969 * 0.111111111938953399658203125, fast::clamp(fast::min(_1778.x, _1778.y) * 20.0, 0.0, 1.0));
+        _3318 = mix(1.0, _3314 * 0.111111111938953399658203125, fast::clamp(fast::min(_2319.x, _2319.y) * 20.0, 0.0, 1.0));
         break;
     } while(false);
-    float3 _2980;
-    float _2987;
-    if (_268.waterWaves > 0.0)
+    float3 _3325;
+    float _3326;
+    if (_272.waterWaves > 0.0)
     {
-        float3 _1574 = fast::normalize(float3(-(((float2(dot(waterTex.sample(waterSampler, (in.i_uv1 + float2(0.00390625, 0.0))).xyz - waterTex.sample(waterSampler, (in.i_uv1 - float2(0.00390625, 0.0))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)), dot(waterTex.sample(waterSampler, (in.i_uv1 + float2(0.0, 0.00390625))).xyz - waterTex.sample(waterSampler, (in.i_uv1 - float2(0.0, 0.00390625))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375))) + float2(dot(waterTex.sample(waterSampler, (in.i_uv2 + float2(0.00390625, 0.0))).xyz - waterTex.sample(waterSampler, (in.i_uv2 - float2(0.00390625, 0.0))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)), dot(waterTex.sample(waterSampler, (in.i_uv2 + float2(0.0, 0.00390625))).xyz - waterTex.sample(waterSampler, (in.i_uv2 - float2(0.0, 0.00390625))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)))) * 1.5) * _268.waterWaves), 1.0));
-        float3 _1580 = fast::normalize(float3(_57.eyePos) - in.i_drawn);
-        float _1599 = (0.0199999995529651641845703125 + (0.980000019073486328125 * powr(1.0 - fast::clamp(dot(_1574, _1580), 0.0, 1.0), 5.0))) * fast::clamp(_268.waterWaves, 0.0, 1.0);
-        _2987 = mix(_1550, _1133, _1599);
-        _2980 = mix(_1542 * (1.0 + (0.60000002384185791015625 * (dot(_1574, float3(0.38999998569488525390625, -0.589999973773956298828125, 0.699999988079071044921875)) - 0.699999988079071044921875))), float3(0.62000000476837158203125, 0.7400000095367431640625, 0.86000001430511474609375) * float3(_57.lightColor), float3(_1599)) + float3(((_2973 * 0.3499999940395355224609375) * _268.waterWaves) * powr(fast::clamp(dot(_1574, fast::normalize(float3(0.38999998569488525390625, -0.589999973773956298828125, 0.699999988079071044921875) + _1580)), 0.0, 1.0), 64.0));
+        float3 _2198 = fast::normalize(float3(-(((float2(dot(waterTex.sample(waterSampler, (in.i_uv1 + float2(0.00390625, 0.0))).xyz - waterTex.sample(waterSampler, (in.i_uv1 - float2(0.00390625, 0.0))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)), dot(waterTex.sample(waterSampler, (in.i_uv1 + float2(0.0, 0.00390625))).xyz - waterTex.sample(waterSampler, (in.i_uv1 - float2(0.0, 0.00390625))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375))) + float2(dot(waterTex.sample(waterSampler, (in.i_uv2 + float2(0.00390625, 0.0))).xyz - waterTex.sample(waterSampler, (in.i_uv2 - float2(0.00390625, 0.0))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)), dot(waterTex.sample(waterSampler, (in.i_uv2 + float2(0.0, 0.00390625))).xyz - waterTex.sample(waterSampler, (in.i_uv2 - float2(0.0, 0.00390625))).xyz, float3(0.300000011920928955078125, 0.589999973773956298828125, 0.10999999940395355224609375)))) * 1.5) * _272.waterWaves), 1.0));
+        float3 _2204 = fast::normalize(float3(_61.eyePos) - in.i_drawn);
+        float _2223 = (0.0199999995529651641845703125 + (0.980000019073486328125 * powr(1.0 - fast::clamp(dot(_2198, _2204), 0.0, 1.0), 5.0))) * fast::clamp(_272.waterWaves, 0.0, 1.0);
+        _3326 = mix(_2174, _1156, _2223);
+        _3325 = mix(_2166 * (1.0 + (0.60000002384185791015625 * (dot(_2198, float3(0.38999998569488525390625, -0.589999973773956298828125, 0.699999988079071044921875)) - 0.699999988079071044921875))), float3(0.62000000476837158203125, 0.7400000095367431640625, 0.86000001430511474609375) * float3(_61.lightColor), float3(_2223)) + float3(((_3318 * 0.3499999940395355224609375) * _272.waterWaves) * powr(fast::clamp(dot(_2198, fast::normalize(float3(0.38999998569488525390625, -0.589999973773956298828125, 0.699999988079071044921875) + _2204)), 0.0, 1.0), 64.0));
     }
     else
     {
-        _2987 = _1550;
-        _2980 = _1542;
+        _3326 = _2174;
+        _3325 = _2166;
     }
-    float3 _1634 = _2980 * mix(1.0 - _57.shadowInfo.w, 1.0, _2973);
-    float3 _2988;
-    float _2989;
-    if (_268.waterFoam > 0.0)
+    float3 _2271 = mix(_3325 * mix(1.0 - _61.shadowInfo.w, 1.0, _3318), (float3(0.89999997615814208984375, 0.939999997615814208984375, 0.949999988079071044921875) * float3(_61.lightColor)) * mix(1.0 - _61.shadowInfo.w, 1.0, _3318), float3(_3312));
+    float3 _3327;
+    if (_272.waterShowFog != 0u)
     {
-        float2 _1977 = (in.i_plot + (float2(0.0309999994933605194091796875, 0.0170000009238719940185546875) * _268.waterTime)) * 14.0;
-        float2 _1979 = floor(_1977);
-        float2 _1982 = _1977 - _1979;
-        float2 _1990 = (_1982 * _1982) * (float2(3.0) - (_1982 * 2.0));
-        float2 _1995 = float2(_268.waterMapSize) * 14.0;
-        spvUnsafeArray<float, 4> _1972;
-        for (int _2981 = 0; _2981 < 4; _2981++)
-        {
-            float2 _2009 = _1979 + float2(float(_2981 & 1), float(_2981 >> 1));
-            float2 _2998;
-            if (_268.waterWrapX != int(0u))
-            {
-                float2 _2852 = _2009;
-                _2852.x = _2009.x - (_1995.x * floor(_2009.x / _1995.x));
-                _2998 = _2852;
-            }
-            else
-            {
-                _2998 = _2009;
-            }
-            float2 _2999;
-            if (_268.waterWrapY != int(0u))
-            {
-                float2 _2858 = _2998;
-                _2858.y = _2998.y - (_1995.y * floor(_2998.y / _1995.y));
-                _2999 = _2858;
-            }
-            else
-            {
-                _2999 = _2998;
-            }
-            uint _2054 = (uint(_2999.x) * 2654435761u) ^ (uint(_2999.y) * 2246822519u);
-            uint _2060 = (_2054 ^ (_2054 >> uint(15))) * 739982445u;
-            _1972[_2981] = float((_2060 ^ (_2060 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
-        }
-        float2 _2104 = (in.i_plot - (float2(0.02300000004470348358154296875, 0.041000001132488250732421875) * _268.waterTime)) * 31.0;
-        float2 _2106 = floor(_2104);
-        float2 _2109 = _2104 - _2106;
-        float2 _2117 = (_2109 * _2109) * (float2(3.0) - (_2109 * 2.0));
-        float2 _2122 = float2(_268.waterMapSize) * 31.0;
-        spvUnsafeArray<float, 4> _2099;
-        for (int _2982 = 0; _2982 < 4; _2982++)
-        {
-            float2 _2136 = _2106 + float2(float(_2982 & 1), float(_2982 >> 1));
-            float2 _2994;
-            if (_268.waterWrapX != int(0u))
-            {
-                float2 _2869 = _2136;
-                _2869.x = _2136.x - (_2122.x * floor(_2136.x / _2122.x));
-                _2994 = _2869;
-            }
-            else
-            {
-                _2994 = _2136;
-            }
-            float2 _2995;
-            if (_268.waterWrapY != int(0u))
-            {
-                float2 _2875 = _2994;
-                _2875.y = _2994.y - (_2122.y * floor(_2994.y / _2122.y));
-                _2995 = _2875;
-            }
-            else
-            {
-                _2995 = _2994;
-            }
-            uint _2181 = (uint(_2995.x) * 2654435761u) ^ (uint(_2995.y) * 2246822519u);
-            uint _2187 = (_2181 ^ (_2181 >> uint(15))) * 739982445u;
-            _2099[_2982] = float((_2187 ^ (_2187 >> uint(12))) & 65535u) * 1.525902189314365386962890625e-05;
-        }
-        float _1655 = (mix(mix(_1972[0], _1972[1], _1990.x), mix(_1972[2], _1972[3], _1990.x), _1990.y) * 0.60000002384185791015625) + (mix(mix(_2099[0], _2099[1], _2117.x), mix(_2099[2], _2099[3], _2117.x), _2117.y) * 0.4000000059604644775390625);
-        float _1671 = (in.i_open * 3.0) + (_268.waterTime * 0.16666667163372039794921875);
-        float _1673 = fract(_1671);
-        float _1713 = fast::clamp(fast::max(((1.0 - smoothstep(0.02999999932944774627685546875, 0.119999997317790985107421875, 1.0 - powr(1.0 - fast::clamp((in.i_depth - (_268.waterShore * (1.0 + (0.20000000298023223876953125 * _1106)))) / fast::max(_268.waterDeep - _268.waterShore, 0.001000000047497451305389404296875), 0.0, 1.0), 0.3333333432674407958984375))) * smoothstep(0.300000011920928955078125, 0.60000002384185791015625, _1655)) * 0.75, ((((smoothstep(0.0, 0.02999999932944774627685546875, _1673) * (1.0 - smoothstep(0.02999999932944774627685546875, 0.100000001490116119384765625, _1673))) * (1.0 - smoothstep(0.1500000059604644775390625, 0.550000011920928955078125, in.i_open))) * smoothstep(0.5, 0.699999988079071044921875, _1655)) * (0.5 + (0.5 * sin(floor(_1671) * 2.400000095367431640625)))) * 0.60000002384185791015625) * _268.waterFoam, 0.0, 1.0) * (1.0 - fast::clamp(in.i_bed / (0.25 * _268.waterShore), 0.0, 1.0));
-        _2989 = mix(_2987, fast::clamp(_1133 * 3.0, 0.0, 1.0), _1713);
-        _2988 = mix(_1634, (float3(0.89999997615814208984375, 0.939999997615814208984375, 0.949999988079071044921875) * float3(_57.lightColor)) * mix(1.0 - _57.shadowInfo.w, 1.0, _2973), float3(_1713));
+        float2 _1218 = in.i_plot - float2(0.5);
+        int2 _1221 = int2(floor(_1218));
+        float2 _1226 = smoothstep(float2(0.0), float2(1.0), _1218 - float2(_1221));
+        float2 _2546 = float2(_272.waterMapSize);
+        int2 _2558 = _1221 - int2(_2546 * floor((float2(_1221) + float2(0.5)) / _2546));
+        uint _2528 = uint(rint(waterPlots.read(uint2(int3((_272.waterWrapX != int(0u)) ? _2558.x : clamp(_1221.x, 0, _272.waterMapSize.x - 1), (_272.waterWrapY != int(0u)) ? _2558.y : clamp(_1221.y, 0, _272.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
+        int2 _1230 = _1221 + int2(1, 0);
+        float2 _2672 = float2(_272.waterMapSize);
+        int2 _2684 = _1230 - int2(_2672 * floor((float2(_1230) + float2(0.5)) / _2672));
+        uint _2654 = uint(rint(waterPlots.read(uint2(int3((_272.waterWrapX != int(0u)) ? _2684.x : clamp(_1230.x, 0, _272.waterMapSize.x - 1), (_272.waterWrapY != int(0u)) ? _2684.y : clamp(_1230.y, 0, _272.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
+        int2 _1237 = _1221 + int2(0, 1);
+        float2 _2798 = float2(_272.waterMapSize);
+        int2 _2810 = _1237 - int2(_2798 * floor((float2(_1237) + float2(0.5)) / _2798));
+        uint _2780 = uint(rint(waterPlots.read(uint2(int3((_272.waterWrapX != int(0u)) ? _2810.x : clamp(_1237.x, 0, _272.waterMapSize.x - 1), (_272.waterWrapY != int(0u)) ? _2810.y : clamp(_1237.y, 0, _272.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
+        int2 _1240 = _1221 + int2(1);
+        float2 _2924 = float2(_272.waterMapSize);
+        int2 _2936 = _1240 - int2(_2924 * floor((float2(_1240) + float2(0.5)) / _2924));
+        uint _2906 = uint(rint(waterPlots.read(uint2(int3((_272.waterWrapX != int(0u)) ? _2936.x : clamp(_1240.x, 0, _272.waterMapSize.x - 1), (_272.waterWrapY != int(0u)) ? _2936.y : clamp(_1240.y, 0, _272.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
+        float2 _1249 = mix(mix(float2(float(int((_2528 & 4u) != 0u)), float(int((_2528 & 8u) != 0u))), float2(float(int((_2654 & 4u) != 0u)), float(int((_2654 & 8u) != 0u))), float2(_1226.x)), mix(float2(float(int((_2780 & 4u) != 0u)), float(int((_2780 & 8u) != 0u))), float2(float(int((_2906 & 4u) != 0u)), float(int((_2906 & 8u) != 0u))), float2(_1226.x)), float2(_1226.y));
+        _3327 = _2271 * (_1249.x * mix(0.550000011920928955078125, 1.0, _1249.y));
     }
     else
     {
-        _2989 = _2987;
-        _2988 = _1634;
+        _3327 = _2271;
     }
-    float3 _2990;
-    if (_268.waterShowFog != 0u)
-    {
-        float2 _1202 = in.i_plot - float2(0.5);
-        int2 _1205 = int2(floor(_1202));
-        float2 _1210 = smoothstep(float2(0.0), float2(1.0), _1202 - float2(_1205));
-        float2 _2259 = float2(_268.waterMapSize);
-        int2 _2271 = _1205 - int2(_2259 * floor((float2(_1205) + float2(0.5)) / _2259));
-        uint _2241 = uint(rint(waterPlots.read(uint2(int3((_268.waterWrapX != int(0u)) ? _2271.x : clamp(_1205.x, 0, _268.waterMapSize.x - 1), (_268.waterWrapY != int(0u)) ? _2271.y : clamp(_1205.y, 0, _268.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
-        int2 _1214 = _1205 + int2(1, 0);
-        float2 _2385 = float2(_268.waterMapSize);
-        int2 _2397 = _1214 - int2(_2385 * floor((float2(_1214) + float2(0.5)) / _2385));
-        uint _2367 = uint(rint(waterPlots.read(uint2(int3((_268.waterWrapX != int(0u)) ? _2397.x : clamp(_1214.x, 0, _268.waterMapSize.x - 1), (_268.waterWrapY != int(0u)) ? _2397.y : clamp(_1214.y, 0, _268.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
-        int2 _1221 = _1205 + int2(0, 1);
-        float2 _2511 = float2(_268.waterMapSize);
-        int2 _2523 = _1221 - int2(_2511 * floor((float2(_1221) + float2(0.5)) / _2511));
-        uint _2493 = uint(rint(waterPlots.read(uint2(int3((_268.waterWrapX != int(0u)) ? _2523.x : clamp(_1221.x, 0, _268.waterMapSize.x - 1), (_268.waterWrapY != int(0u)) ? _2523.y : clamp(_1221.y, 0, _268.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
-        int2 _1224 = _1205 + int2(1);
-        float2 _2637 = float2(_268.waterMapSize);
-        int2 _2649 = _1224 - int2(_2637 * floor((float2(_1224) + float2(0.5)) / _2637));
-        uint _2619 = uint(rint(waterPlots.read(uint2(int3((_268.waterWrapX != int(0u)) ? _2649.x : clamp(_1224.x, 0, _268.waterMapSize.x - 1), (_268.waterWrapY != int(0u)) ? _2649.y : clamp(_1224.y, 0, _268.waterMapSize.y - 1), 0).xy), 0).w * 65535.0));
-        float2 _1233 = mix(mix(float2(float(int((_2241 & 4u) != 0u)), float(int((_2241 & 8u) != 0u))), float2(float(int((_2367 & 4u) != 0u)), float(int((_2367 & 8u) != 0u))), float2(_1210.x)), mix(float2(float(int((_2493 & 4u) != 0u)), float(int((_2493 & 8u) != 0u))), float2(float(int((_2619 & 4u) != 0u)), float(int((_2619 & 8u) != 0u))), float2(_1210.x)), float2(_1210.y));
-        _2990 = _2988 * (_1233.x * mix(0.550000011920928955078125, 1.0, _1233.y));
-    }
-    else
-    {
-        _2990 = _2988;
-    }
-    float _2991;
+    float _3328;
     do
     {
-        if (_57.fogDistance <= 0.0)
+        if (_61.fogDistance <= 0.0)
         {
-            _2991 = 1.0;
+            _3328 = 1.0;
             break;
         }
-        _2991 = fast::clamp((1.7999999523162841796875 - (length(in.i_drawn - float3(_57.eyePos)) / _57.fogDistance)) * 1.66666662693023681640625, 0.0, 1.0);
+        _3328 = fast::clamp((1.7999999523162841796875 - (length(in.i_drawn - float3(_61.eyePos)) / _61.fogDistance)) * 1.66666662693023681640625, 0.0, 1.0);
         break;
     } while(false);
-    out._entryPointOutput = float4(fast::clamp(_2990, float3(0.0), float3(1.0)) * _2991, _2989);
+    out._entryPointOutput = float4(fast::clamp(_3327, float3(0.0), float3(1.0)) * _3328, mix(_3326, 1.0, _3312));
     return out;
 }
 

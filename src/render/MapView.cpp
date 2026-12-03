@@ -421,8 +421,8 @@ float4 PSBorder(PSIn i) : SV_Target
 		// reflections, no sun glint. Darkened by the fog of war as the ground is.
 		// With the water's own look (Renderer::waterLook: as much of each part as it says), more
 		// than the original: clear and
-		// turquoise near the land, deep blue out at sea; foam along the shores, its waves coming
-		// in; ripples (the texture's own pattern as bumps) lit by the ground's sun and reflecting
+		// turquoise near the land, deep blue out at sea; a fringe of froth on the beaches, washing in
+		// and out; ripples (the texture's own pattern as bumps) lit by the ground's sun and reflecting
 		// the sky more as the eye looks across them; the shadows of what stands on it.
 		constexpr char kWaterHlsl[] = R"hlsl(
 cbuffer Water : register(b1, UNIFORMS)
@@ -440,7 +440,7 @@ cbuffer Water : register(b1, UNIFORMS)
 	float waterShore;   // world units: how deep the ground is where the water's shore is
 	float waterShoreWidth; // world units of depth over which it fades in there
 	float waterTime;    // seconds (wrapping every kWaterPeriod)
-	float waterDeep;    // world units: how deep the ground is under a water plot's centre
+	float waterPad3;
 	float waterColour;  // the water's own look, how much of each (0: the original's): its colour by how far the land is,
 	float waterFoam;    // its foam,
 	float waterWaves;   // its waves and what they reflect
@@ -457,6 +457,12 @@ static const float kWaterRipple = 1.5;
 static const float kWaterFacets = 0.6;
 static const float3 kWaterSky = float3(0.62, 0.74, 0.86);
 static const float kWaterGlint = 0.35;
+// The froth's strip, by how deep the ground is under the water's level, of a plot: where the sand
+// ends (a wave's wash goes up to there), how far back it goes, and where the froth ends out at
+// sea (the ground is 0.042 deep at the water's edge, 0.05 under a water plot's centre).
+static const float kFoamTop = 0.020;
+static const float kFoamBack = 0.034;
+static const float kFoamOut = 0.049;
 
 Texture2D waterTex : register(t0, space2);   // the water plane's base texture
 Texture2D waterPlots : register(t1, space2); // as the terrain's plots: flags in alpha (4 revealed, 8 visible)
@@ -469,6 +475,7 @@ struct WaterIn
 	float depth : TEXCOORD1;  // of the land/water levels under it, world units
 	float bed : TEXCOORD2;    // how far a river's bed is carved below those levels there, world units
 	float open : TEXCOORD3;   // plots to the nearest land (up to kOpenWater)
+	float surf : TEXCOORD4;   // 1 by the sea, 0 by a lake (its shore has little froth)
 };
 
 struct WaterOut
@@ -481,6 +488,7 @@ struct WaterOut
 	float bed : TEXCOORD4;
 	float3 drawn : TEXCOORD5; // (the distance fog's)
 	float open : TEXCOORD6;
+	float surf : TEXCOORD7;
 };
 
 WaterOut VSWater(WaterIn i)
@@ -494,6 +502,7 @@ WaterOut VSWater(WaterIn i)
 	o.depth = i.depth;
 	o.bed = i.bed;
 	o.open = i.open;
+	o.surf = i.surf;
 	return o;
 }
 
@@ -546,9 +555,8 @@ float2 waterSlope(float2 uv)
 		dot(waterTex.Sample(waterSampler, uv + float2(0, e)).rgb - waterTex.Sample(waterSampler, uv - float2(0, e)).rgb, w));
 }
 
-// shore: 0 at the shore, 1 where the ground is as deep as under a water plot's centre (about a
-// quarter of a plot out from a straight coast; the ground's slope flattens out there, cubically).
-void waterLook(WaterOut i, float coast, float shore, inout float3 color, inout float alpha)
+// foam: how much froth there is there (waterFroth).
+void waterLook(WaterOut i, float coast, float foam, inout float3 color, inout float alpha)
 {
 	// clear and turquoise over the shallows, deep blue out at sea (the texture's pattern kept)
 	const float offshore = smoothstep(0.3, 1.8, i.open);
@@ -574,22 +582,28 @@ void waterLook(WaterOut i, float coast, float shore, inout float3 color, inout f
 	// in the shadows of what stands on the water
 	color *= lerp(1 - shadowInfo.w, 1, lit);
 
-	if (waterFoam > 0)
-	{
-		// foam: a thin broken line right at the shore, and thin broken crests coming in to it from
-		// half a plot out, each fading in and out as it goes
-		const float breakup = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 14) * 0.6
-			+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 31) * 0.4;
-		const float edge = (1 - smoothstep(0.03, 0.12, 1 - pow(1 - shore, 1.0 / 3))) * smoothstep(0.3, 0.6, breakup);
-		const float travel = i.open * 3 + waterTime / 6.0;
-		const float wave = frac(travel);
-		const float crest = smoothstep(0.0, 0.03, wave) * (1 - smoothstep(0.03, 0.1, wave))
-			* (1 - smoothstep(0.15, 0.55, i.open)) * smoothstep(0.5, 0.7, breakup) * (0.5 + 0.5 * sin(floor(travel) * 2.4));
-		float foam = saturate(max(edge * 0.75, crest * 0.6) * waterFoam);
-		foam *= 1 - saturate(i.bed / (0.25 * waterShore)); // (not in a river's mouth)
-		color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
-		alpha = lerp(alpha, saturate(coast * 3), foam);
-	}
+	// the froth, white in the sun
+	color = lerp(color, float3(0.9, 0.94, 0.95) * lightColor * lerp(1 - shadowInfo.w, 1, lit), foam);
+	alpha = lerp(alpha, 1, foam);
+}
+
+// Froth on the beach, 0 to 1: in the strip between the sand and the water's edge (where the
+// ground is kFoamTop to kFoamOut of a plot under the water's level), in patches, each wave's wash
+// running up to the sand and back, dense right behind its front and thinning out to sea; each
+// stretch of shore in its own time. Little by a lake, none in a river's mouth.
+float waterFroth(WaterOut i)
+{
+	const float deep = i.depth / waterPlotSize;
+	const float stretch = waterNoise(i.plot + float2(0.013, 0.008) * waterTime, 3);
+	const float wash = 0.5 + 0.5 * sin(waterTime * 0.9 + stretch * 12.566);
+	const float front = lerp(kFoamBack, kFoamTop, wash);
+	const float behind = (deep - front) / (kFoamOut - front);
+	const float body = smoothstep(-0.1, 0.03, behind) * pow(saturate(1 - behind), 1.5);
+	const float froth = waterNoise(i.plot + float2(0.031, 0.017) * waterTime, 23) * 0.4
+		+ waterNoise(i.plot - float2(0.023, 0.041) * waterTime, 41) * 0.35
+		+ waterNoise(i.plot + float2(-0.05, 0.03) * waterTime, 67) * 0.25;
+	const float foam = smoothstep(0.58 - 0.3 * body, 0.74 - 0.3 * body, froth) * smoothstep(0.0, 0.25, body);
+	return saturate(foam * 0.9 * waterFoam * lerp(0.3, 1, i.surf)) * (1 - saturate(i.bed / (0.25 * waterShore)));
 }
 
 float4 PSWater(WaterOut i) : SV_Target
@@ -600,14 +614,18 @@ float4 PSWater(WaterOut i) : SV_Target
 	// (in a river's mouth the sea comes in gradually, over the river's own water)
 	float mouth = saturate(i.bed / (0.25 * waterShore)) * waterShore;
 	float coast = saturate((i.depth - waterShore * (1 + 0.2 * wobble) + mouth) / (waterShoreWidth + mouth));
-	clip(coast - 1.0 / 255);
+	// (the froth reaches up the beach, past the water's edge)
+	float foam = 0;
+	if (waterFoam > 0)
+		foam = waterFroth(i);
+	clip(max(coast, foam) - 1.0 / 255);
 	float4 a = waterTex.Sample(waterSampler, i.uv1);
 	float4 b = waterTex.Sample(waterSampler, i.uv2);
 	// (less red than Water.dds gives: measured in the original over open sea, coast and lakes, the
 	// water 14/255 less red at its 0.5 alpha, its sparkles as white as here; cause not found)
 	float3 color = lerp(a.rgb, b.rgb, 0.5) - float3(kWaterRedOffset, 0, 0) + a.a * b.a * coast;
 	float alpha = waterAlpha * coast;
-	waterLook(i, coast, saturate((i.depth - waterShore * (1 + 0.2 * wobble)) / max(waterDeep - waterShore, 1e-3)), color, alpha);
+	waterLook(i, coast, foam, color, alpha);
 	if (waterShowFog)
 	{
 		// (as the terrain: blended between plot centres, black where never seen, dimmed where not seen now)
@@ -626,7 +644,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		struct WaterVertex
 		{
 			Vec3 position;
-			float depth, bed, open;
+			float depth, bed, open, surf;
 		};
 
 		struct WaterConstants
@@ -638,7 +656,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			float plotSize;
 			uint32_t showFog;
 			float shore, shoreWidth;
-			float time, deep;
+			float time, pad3;
 			float colour, foam, waves;
 			float pad[3];
 		};
@@ -1260,8 +1278,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			const SDL_GPUVertexAttribute wattributes[] = { { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(WaterVertex, position) },
 				{ 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, depth) },
 				{ 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, bed) },
-				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) } };
-			ci.vertex_input_state = { &wvbd, 1, wattributes, 4 };
+				{ 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, open) },
+				{ 4, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT, offsetof(WaterVertex, surf) } };
+			ci.vertex_input_state = { &wvbd, 1, wattributes, 5 };
 			target.blend_state.enable_blend = true;
 			target.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
 			target.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1988,7 +2007,8 @@ float4 PSWater(WaterOut i) : SV_Target
 		// The water plane: a flat grid at the water's level over every tile (between four plot
 		// centres) with water at a corner, kSub quads a plot side as the ground (the globe view
 		// bends it); each vertex knows how deep the ground under it is, for the fade at the shore,
-		// and how far the nearest land is (up to kOpenWater plots), for its colour.
+		// how far the nearest land is (up to kOpenWater plots), for its colour, and whether the
+		// water there is the sea's or a lake's (waters of up to kLakePlots plots), for its froth.
 		void buildWater()
 		{
 			waterVb.reset();
@@ -2016,6 +2036,50 @@ float4 PSWater(WaterOut i) : SV_Target
 					}
 				return nearest;
 			};
+			// (each water plot's water: 1 the sea's, 0 a lake's; a water that reaches the map's edge
+			// is the sea's)
+			std::vector<uint8_t> sea(size_t(W) * size_t(H), 0), seen(size_t(W) * size_t(H), 0);
+			for (int sy = 0; sy < H; ++sy)
+				for (int sx = 0; sx < W; ++sx)
+				{
+					if (seen[size_t(sx) + size_t(sy) * size_t(W)] || !water(sx, sy))
+						continue;
+					std::vector<std::pair<int, int>> body{ { sx, sy } };
+					seen[size_t(sx) + size_t(sy) * size_t(W)] = 1;
+					for (size_t at = 0; at < body.size(); ++at)
+						for (int dy = -1; dy <= 1; ++dy)
+							for (int dx = -1; dx <= 1; ++dx)
+							{
+								int nx = body[at].first + dx, ny = body[at].second + dy;
+								if (map.wrapX)
+									nx = (nx % W + W) % W;
+								if (map.wrapY)
+									ny = (ny % H + H) % H;
+								if (nx < 0 || ny < 0 || nx >= W || ny >= H || seen[size_t(nx) + size_t(ny) * size_t(W)] || !water(nx, ny))
+									continue;
+								seen[size_t(nx) + size_t(ny) * size_t(W)] = 1;
+								body.push_back({ nx, ny });
+							}
+					if (body.size() > size_t(kLakePlots))
+						for (const auto& [bx, by] : body)
+							sea[size_t(bx) + size_t(by) * size_t(W)] = 1;
+				}
+			// (at a vertex: the sea's if a plot round it is)
+			const auto surf = [&](float x, float y) {
+				const int cx = int(std::floor(x / S())), cy = int(std::floor(y / S()));
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dx = -1; dx <= 1; ++dx)
+					{
+						int nx = cx + dx, ny = cy + dy;
+						if (map.wrapX)
+							nx = (nx % W + W) % W;
+						if (map.wrapY)
+							ny = (ny % H + H) % H;
+						if (nx >= 0 && ny >= 0 && nx < W && ny < H && sea[size_t(nx) + size_t(ny) * size_t(W)])
+							return 1.0f;
+					}
+				return 0.0f;
+			};
 			std::vector<WaterVertex> vertices;
 			std::vector<uint32_t> indices;
 			// (tiles from the south-west corner's plot centre: -1 .. W-1, the map's edge included)
@@ -2033,7 +2097,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						{
 							const float x = x0 + (x1 - x0) * float(i) / float(nx), y = y0 + (y1 - y0) * float(j) / float(ny);
 							const float level = levelHeight(x, y);
-							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y) });
+							vertices.push_back({ { x, y, kWaterLevel }, kWaterLevel - level, std::max(level - terrainHeight(x, y), 0.0f), open(x, y), surf(x, y) });
 						}
 					for (int j = 0; j < ny; ++j)
 						for (int i = 0; i < nx; ++i)
@@ -2051,6 +2115,7 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		static constexpr float kWaterLevel = 0; // world units: the ground's level between land (above) and water plots
 		static constexpr float kOpenWater = 2;  // plots: how far from the land the water looks for it (the open sea from 1.8)
+		static constexpr int kLakePlots = 9; // the most plots of a lake's water (the game's LAKE_MAX_AREA_SIZE)
 		static constexpr float kWaterPlotLevel = -0.05f; // of a plot: the ground's level at a water plot's centre
 
 		// The land and water levels alone, blended between plot centres as the ground's are: how
@@ -3875,7 +3940,6 @@ float4 PSWater(WaterOut i) : SV_Target
 			wc.shore = kShoreDepth * S();
 			wc.shoreWidth = kShoreWidth * S();
 			wc.time = float(std::fmod(double(time), double(kWaterPeriod)));
-			wc.deep = kWaterLevel - kWaterPlotLevel * S();
 			wc.colour = renderer.waterLook()[0];
 			wc.foam = renderer.waterLook()[1];
 			wc.waves = renderer.waterLook()[2];
