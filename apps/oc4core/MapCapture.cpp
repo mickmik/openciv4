@@ -181,6 +181,7 @@ namespace oc4::host
 			art.grid = text(info->getGridTexture());
 			art.detail = text(info->getDetailTexture());
 			art.layerOrder = info->getLayerOrder();
+			art.water = GC.getTerrainInfo(static_cast<TerrainTypes>(t)).isWater();
 			for (int mask = 1; mask < 16; ++mask)
 				for (const auto& [slot, rotation] : info->getBlendList(mask))
 					art.slots[size_t(mask)].push_back({ slot, rotation });
