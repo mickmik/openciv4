@@ -570,6 +570,10 @@ float4 PSOverlay(Out p) : SV_Target
 			SDL_ReleaseGPUSampler(m_device, s);
 		SDL_ReleaseGPUSampler(m_device, m_linearClamp);
 		m_textures.clear();
+		// (the shadow casters keep their meshes' buffers: released while the device is still there)
+		m_casters.clear();
+		m_shadow.reset();
+		m_heightMap.reset();
 		m_white.reset();
 		m_noHeights.reset();
 		m_noPlots.reset();
