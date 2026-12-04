@@ -25,6 +25,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <numeric>
 
 namespace oc4::render
 {
@@ -37,6 +38,7 @@ namespace oc4::render
 		// (kShoreRange in the shader, of a plot), and how much bluer than red the ground is there.
 		constexpr int kShoreTexels = 24;
 		constexpr float kShoreBlue = -0.08f;
+		constexpr float kDuelReach = 0.15f; // (plots: how near a fighting figure comes to its foe, hand to hand)
 		constexpr int kSub = 8;          // terrain quads per plot side
 		constexpr size_t kMaxPlayers = 256;
 		constexpr std::array<float, 4> kDefaultGridLine = { 0, 0.5f, 1.0f / 128, 0 }; // a terrain without grid art: as BtS's land
@@ -960,6 +962,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			int figureIndex = 0;
 			int role = 0; // 0 a figure of the formation, 1 its great general, 2 its siege tower
 			Vec3 step;
+			float turn = 0; // a figure: which way it looks from its unit's way (its formation's, standing)
 			Vec3 soundAt; // where its sounds come from (plot units)
 			int work = -1;       // at work: UnitView::work
 			int damage = 0;      // its damage state: 0 none, 1..4 the model's damage layers
@@ -1307,6 +1310,122 @@ float4 PSWater(WaterOut i) : SV_Target
 		}
 
 		float S() const { return map.plotSize; }
+
+		// The original's formation for a unit doing what it does (its formation type's, else the
+		// default type's; for that, else for standing by), with as many figures; none: null.
+		const MapSnapshot::Formation* formationFor(const UnitView& u, size_t figures) const
+		{
+			const char* event = u.battle >= 0 ? "ENTITY_EVENT_BEGIN_COMBAT" : u.founded >= 0 ? "ENTITY_EVENT_FOUND" : u.work >= 0 ? "ENTITY_EVENT_BUILD"
+				: u.resting ? "ENTITY_EVENT_FORTIFY" : "ENTITY_EVENT_IDLE";
+			for (const std::string_view type : { std::string_view(u.formation), std::string_view("FORMATION_TYPE_DEFAULT") })
+				for (const std::string_view e : { std::string_view(event), std::string_view("ENTITY_EVENT_IDLE") })
+					for (const MapSnapshot::Formation& f : map.formations)
+						if (f.type == type && f.units.size() == figures && std::ranges::find(f.events, e) != f.events.end())
+							return &f;
+			return nullptr;
+		}
+
+		// A unit's way (DirectionTypes: north 0, clockwise in eighths; models face -Y), and its
+		// centre (in a city: a little to the front of it).
+		float unitYaw(const UnitView& u) const { return -float(u.direction) * std::numbers::pi_v<float> / 4 + std::numbers::pi_v<float>; }
+		Vec3 unitCenter(const UnitView& u) const
+		{
+			Vec3 center{ (float(u.x) + 0.5f) * S(), (float(u.y) + 0.5f) * S(), 0 };
+			if (std::ranges::any_of(map.cities, [&](const CityView& c) { return c.x == u.x && c.y == u.y; }))
+				center.y -= 0.3f * S();
+			return center;
+		}
+
+		// Where a unit's figure stands from its centre, in the unit's frame (it faces -Y), and
+		// which way it looks from the unit's way: its formation's place (half plots; it strays
+		// within its radius and looks its way give or take), else a grid; the general beside
+		// the formation on its right, the tower ahead of it to the left.
+		Vec3 figureSpot(const UnitView& u, size_t i, int role, float& turn) const
+		{
+			const size_t n = u.models.size();
+			const int columns = int(std::ceil(std::sqrt(double(n))));
+			const int rows = int((n + size_t(columns) - 1) / size_t(std::max(columns, 1)));
+			const float spacing = 0.12f * S();
+			turn = 0;
+			if (const MapSnapshot::Formation* formation = formationFor(u, n))
+			{
+				const auto& entries = role == 1 ? formation->generals : role == 2 ? formation->sieges : formation->units;
+				if (const size_t slot = role ? 0 : i; slot < entries.size())
+				{
+					const MapSnapshot::FormationEntry& e = entries[slot];
+					const float a = unitFloat(hash(u.id, int(i), 101)) * 2 * std::numbers::pi_v<float>;
+					const float r = std::sqrt(unitFloat(hash(int(i), u.id, 103))) * e.radius * S() / 180;
+					turn = e.facing - std::numbers::pi_v<float> + (unitFloat(hash(u.id, 107, int(i))) * 2 - 1) * e.variance;
+					return { e.x * S() / 2 + std::cos(a) * r, e.y * S() / 2 + std::sin(a) * r, 0 };
+				}
+			}
+			const float ox = role == 1 ? (float(columns) / 2 + 0.6f) * spacing : role == 2 ? -0.25f * S() : (float(int(i) % columns) - float(columns - 1) / 2) * spacing;
+			const float oy = role ? 0.0f : (float(int(i) / columns) - float(rows - 1) / 2) * spacing;
+			return { ox, oy, 0 };
+		}
+
+		// A melee battle as the original fights it (Wine, close up): each attacking figure runs up
+		// to the defending figure across from it, by their places across the attack (the first
+		// on the left with the first on the left...), and stops short of it; the defender looks
+		// at the one coming at it. Per attacking figure: the defending one, and both places (the
+		// attacker's at the end of its run), from the attacker's centre.
+		struct Duels
+		{
+			std::vector<int> foe;
+			std::vector<Vec3> from, to, defender;
+		};
+		std::optional<Duels> duels(const UnitView& attacker) const
+		{
+			if (attacker.battle < 0 || size_t(attacker.battle) >= map.battles.size())
+				return std::nullopt;
+			const auto d = std::ranges::find_if(map.units, [&](const UnitView& v) { return v.battle == attacker.battle && !v.attacking; });
+			if (d == map.units.end() || attacker.models.empty() || d->models.empty())
+				return std::nullopt;
+			const BattleView& b = map.battles[size_t(attacker.battle)];
+			Vec3 across{ float(b.defenderX - b.attackerX) * S(), float(b.defenderY - b.attackerY) * S(), 0 };
+			if (map.wrapX && std::abs(across.x) > worldW() / 2)
+				across.x -= std::copysign(worldW(), across.x);
+			const Vec3 shift = across + (unitCenter(*d) - Vec3{ (float(d->x) + 0.5f) * S(), (float(d->y) + 0.5f) * S(), 0 }) -
+				(unitCenter(attacker) - Vec3{ (float(attacker.x) + 0.5f) * S(), (float(attacker.y) + 0.5f) * S(), 0 });
+			const float len = length(across);
+			if (len <= 0)
+				return std::nullopt;
+			const Vec3 side{ -across.y / len, across.x / len, 0 }; // (across the attack)
+			const auto placed = [&](const UnitView& u, Vec3 origin) {
+				const float yaw = unitYaw(u), c = std::cos(yaw), s = std::sin(yaw);
+				std::vector<Vec3> out;
+				for (size_t i = 0; i < u.models.size(); ++i)
+				{
+					float turn;
+					const Vec3 o = figureSpot(u, i, 0, turn);
+					out.push_back(origin + Vec3{ o.x * c - o.y * s, o.x * s + o.y * c, 0 });
+				}
+				return out;
+			};
+			Duels duel;
+			duel.from = placed(attacker, {});
+			duel.defender = placed(*d, shift);
+			const auto order = [&](const std::vector<Vec3>& at) {
+				std::vector<int> k(at.size());
+				std::iota(k.begin(), k.end(), 0);
+				std::ranges::sort(k, [&](int a, int c) { return dot(at[size_t(a)], side) < dot(at[size_t(c)], side); });
+				return k;
+			};
+			const auto attackers = order(duel.from), defenders = order(duel.defender);
+			duel.foe.assign(duel.from.size(), 0);
+			duel.to = duel.from;
+			for (size_t k = 0; k < attackers.size(); ++k)
+			{
+				// (more attackers than defenders: two to one, spread over them)
+				const int foe = defenders[k * defenders.size() / attackers.size()];
+				const size_t i = size_t(attackers[k]);
+				duel.foe[i] = foe;
+				const Vec3 run = duel.defender[size_t(foe)] - duel.from[i];
+				const float far = length(run);
+				duel.to[i] = far > kDuelReach * S() ? duel.from[i] + run * (1 - kDuelReach * S() / far) : duel.from[i];
+			}
+			return duel;
+		}
 		float worldW() const { return float(map.width) * S(); }
 		float worldH() const { return float(map.height) * S(); }
 
@@ -3712,6 +3831,18 @@ float4 PSWater(WaterOut i) : SV_Target
 				const int columns = int(std::ceil(std::sqrt(double(n))));
 				const int rows = int((n + size_t(columns) - 1) / size_t(std::max(columns, 1)));
 				const float spacing = 0.12f * S();
+				// The original's formation for what the unit does (MapSnapshot::formations), else
+				// the figures in a grid.
+				const MapSnapshot::Formation* formation = formationFor(u, n);
+				// (a melee battle: who fights whom, MapView::duels)
+				std::optional<Duels> duel;
+				if (u.battle >= 0)
+				{
+					if (u.attacking)
+						duel = duels(u);
+					else if (const auto a = std::ranges::find_if(map.units, [&](const UnitView& v) { return v.battle == u.battle && v.attacking; }); a != map.units.end())
+						duel = duels(*a);
+				}
 				// (the formation's figures, then its great general and its siege tower)
 				std::vector<std::pair<int, int>> figures; // model, role
 				for (const int m : u.models)
@@ -3729,10 +3860,9 @@ float4 PSWater(WaterOut i) : SV_Target
 					LoadedModel* lm = model(art.nif, art.kfm);
 					if (!lm)
 						continue;
-					// (the general beside the formation, on its right; the tower ahead of it, to the left)
-					const float ox = role == 1 ? (float(columns) / 2 + 0.6f) * spacing : role == 2 ? -0.25f * S()
-																								: (float(int(i) % columns) - float(columns - 1) / 2) * spacing;
-					const float oy = role ? 0.0f : (float(int(i) / columns) - float(rows - 1) / 2) * spacing;
+					float turn = 0;
+					const Vec3 spot = figureSpot(u, i, role, turn);
+					const float ox = spot.x, oy = spot.y;
 					const float c = std::cos(yaw), s = std::sin(yaw);
 					Instance inst;
 					inst.model = lm;
@@ -3740,10 +3870,11 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.anchor = center;
 					inst.offset = { ox * c - oy * s, ox * s + oy * c, 0 };
 					inst.yaw = yaw;
+					inst.turn = turn;
 					// The game draws a lone figure larger (SINGLE_UNIT_GFX_EXTRA_SCALE).
 					inst.scale = art.scale * (n == 1 ? 1.25f : 1.0f);
 					inst.center = center;
-					inst.radius = lm->bounds.radius() * inst.scale * 2.5f + spacing * float(columns);
+					inst.radius = lm->bounds.radius() * inst.scale * 2.5f + (formation ? 0.6f * S() : spacing * float(columns));
 					inst.team = teamColor(u.shownOwner);
 					inst.animated = lm->idle.has_value();
 					inst.phase = unitFloat(hash(u.x, u.y, int(i))) * 10;
@@ -3800,8 +3931,25 @@ float4 PSWater(WaterOut i) : SV_Target
 							// musketmen, 0.35, come a third of the way)
 							const float shootFrom = std::clamp(2 * art.battleDistance, 0.0f, 1.0f) * S();
 							inst.step = d * (role == 2 ? 0.5f : b.surrender ? 0.45f : shooting ? std::max(len - shootFrom, 0.0f) / len : 1 - (1 - kBattleCloseIn) * S() / len);
+							// (hand to hand: each figure to its own foe, looking at it)
+							if (role == 0 && !shooting && !b.surrender && duel && i < duel->to.size())
+							{
+								const Vec3 run = duel->to[i] - duel->from[i];
+								inst.step = run;
+								const Vec3 look = duel->defender[size_t(duel->foe[i])] - duel->from[i];
+								if (std::abs(look.x) + std::abs(look.y) > 0.01f)
+									inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
+							}
 						}
 					}
+					// (a defender in a melee looks at the figure coming at it)
+					if (u.battle >= 0 && !u.attacking && role == 0 && duel)
+						if (const auto k = std::ranges::find(duel->foe, int(i)); k != duel->foe.end())
+						{
+							const Vec3 look = duel->to[size_t(k - duel->foe.begin())] - duel->defender[i];
+							if (std::abs(look.x) + std::abs(look.y) > 0.01f)
+								inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
+						}
 					if (!art.shadow.empty())
 						if ((inst.shadow = model(art.shadow, {})))
 						{
@@ -4988,7 +5136,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					const Vec3 offset{ inst.offset.x * c - inst.offset.y * s, inst.offset.x * s + inst.offset.y * c, 0 };
 					Vec3 at = anchor + offset * std::min(zoom, 1.6f);
 					at.z = ground(at.x, at.y) + lift;
-					place = placement(at, yaw, inst.scale * zoom);
+					place = placement(at, yaw + (motion ? 0.0f : inst.turn), inst.scale * zoom);
 					if (!lm.bounds.empty())
 					{
 						// (as round as the figure is tall, a quarter of it: its weapons stick out of its bounds)
@@ -5313,7 +5461,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->drawPromotionGlows(frustum);
 			// (the selection rings under the units: the figures on them cover them)
 			m->ringsDrawn = m->drawRings();
+			m->renderer.setOccluding(false);
 			m->drawInstances(m->units, frustum, true);
+			m->renderer.setOccluding(true);
 			if (options.flags)
 				m->drawFlags(frustum);
 			if (options.flags && options.healthBars && m->renderer.camera().distance > m->map.cameraMinDistance + 0.5f &&

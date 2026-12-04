@@ -338,6 +338,7 @@ namespace oc4::host
 		s.attachables.clear();
 		s.effects.clear();
 		loadArtList(s.attachables, "xml/misc/civ4attachableinfos.xml", "AttachableInfo");
+		loadFormations(s);
 		loadArtList(s.effects, "xml/misc/civ4effectinfos.xml", "EffectInfo");
 		std::vector<render::MapSnapshot::Attachable> misc;
 		loadArtList(misc, "xml/art/civ4artdefines_misc.xml", "MiscArtInfo");
@@ -351,6 +352,52 @@ namespace oc4::host
 			else if (a.type == "RAILROAD_BRIDGE")
 				s.railroadBridge = a;
 		s.railroadRoute = GC.getInfoTypeForString("ROUTE_RAILROAD", true);
+	}
+
+	void MapCapture::loadFormations(render::MapSnapshot& s)
+	{
+		s.formations.clear();
+		for (int i = 0; i < GC.getNumUnitFormationInfos(); ++i)
+		{
+			const CvUnitFormationInfo& info = GC.getUnitFormationInfo(i);
+			render::MapSnapshot::Formation& f = s.formations.emplace_back();
+			f.type = info.getFormationType();
+			for (const EntityEventTypes e : info.getEventTypes())
+				if (e >= 0 && e < GC.getNumEntityEventInfos())
+					f.events.push_back(GC.getEntityEventInfo(e).getType());
+			const auto entry = [](const CvUnitEntry& u) {
+				return render::MapSnapshot::FormationEntry{ u.m_position.x, u.m_position.y, u.m_fRadius, u.m_fFacingDirection, u.m_fFacingVariance };
+			};
+			for (int k = 0; k < info.getNumUnitEntries(); ++k)
+				f.units.push_back(entry(info.getUnitEntry(k)));
+			for (int k = 0; k < info.getNumGreatUnitEntries(); ++k)
+				f.generals.push_back(entry(info.getGreatUnitEntry(k)));
+			for (int k = 0; k < info.getNumSiegeUnitEntries(); ++k)
+				f.sieges.push_back(entry(info.getSiegeUnitEntry(k)));
+		}
+		m_formationOfUnit.clear();
+		const auto loc = m_assets.locate("xml/units/civ4unitinfos.xml");
+		if (!loc)
+			return;
+		std::string error;
+		const auto doc = parseXml(m_assets.read(*loc), error);
+		if (!doc)
+			return;
+		const auto narrow = [](const std::wstring& w) { return std::string(w.begin(), w.end()); };
+		std::vector<const XmlNode*> stack{ doc.get() };
+		while (!stack.empty())
+		{
+			const XmlNode* n = stack.back();
+			stack.pop_back();
+			for (const auto& c : n->children)
+				stack.push_back(c.get());
+			if (n->type != XmlNode::Type::Element || n->name != "UnitInfo")
+				continue;
+			const XmlNode* type = n->firstChildElement("Type");
+			const XmlNode* formation = n->firstChildElement("FormationType");
+			if (type && formation)
+				m_formationOfUnit[narrow(type->text)] = narrow(formation->text);
+		}
 	}
 
 	void MapCapture::loadArtList(std::vector<render::MapSnapshot::Attachable>& out, const char* file, const char* element)
@@ -1380,6 +1427,8 @@ namespace oc4::host
 						u.healthBar = (shown->getDomainType() == DOMAIN_AIR ? shown->airCurrCombatStrFloat(nullptr) : shown->currCombatStrFloat(nullptr, nullptr)) *
 							modifier;
 					u.promotionReady = shown->isPromotionReady();
+					if (const auto f = m_formationOfUnit.find(GC.getUnitInfo(shown->getUnitType()).getType()); f != m_formationOfUnit.end())
+						u.formation = f->second;
 					if (const char* button = shown->getButton())
 						u.button = button;
 					// The formation's figures: each art definition as many times as the unit
