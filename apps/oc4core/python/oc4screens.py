@@ -3176,12 +3176,29 @@ def diploShow():
 	ay0, ay1 = fy(_FRAME_ANSWERS[0]) + 8, fy(_FRAME_ANSWERS[1])
 	screen.addScrollPanel('DiploAnswers', u'', cx + 8, ay0, CW - 16, ay1 - ay0, PanelStyles.PANEL_STYLE_EMPTY)
 	answers = []
-	step = 31
-	for i, (comment, data1, data2, answer) in enumerate(oc4host.diplo_user()):
-		text = u'<font=3>' + answer + u'</font>'
-		width = _textWidth(text, 3)
-		screen.setTextAt('DiploAnswer%d' % i, 'DiploAnswers', text, _FONT_LEFT, max(0, (CW - 16 - width) / 2), i * step, -0.1, FontTypes.GAME_FONT,
-			WidgetTypes.WIDGET_DIPLOMACY_RESPONSE, comment, i)
+	user = oc4host.diplo_user()
+	# (the room across: the panel less the margin it puts round what it holds, and less its scroll
+	# bar when there are more answers than it shows)
+	step, at = 31, 0
+	room = CW - 16 - 2 * 8 - (_BAR if len(user) * step > ay1 - ay0 - 8 else 0)
+	for i, (comment, data1, data2, answer) in enumerate(user):
+		# (an answer wider than the column: smaller, then on two lines, never a scroll bar across)
+		lines = [u'<font=3>' + answer + u'</font>']
+		if _textWidth(lines[0], 3) > room:
+			lines = [u'<font=2>' + answer + u'</font>']
+			if _textWidth(lines[0], 3) > room:
+				words = answer.split(u' ')
+				cut = len(words) - 1
+				while cut > 1 and _textWidth(u'<font=2>' + u' '.join(words[:cut]) + u'</font>', 3) > room:
+					cut -= 1
+				lines = [u'<font=2>' + u' '.join(words[:cut]) + u'</font>', u'<font=2>' + u' '.join(words[cut:]) + u'</font>']
+		for k, text in enumerate(lines):
+			width = _textWidth(text, 3)
+			screen.setTextAt(k == 0 and 'DiploAnswer%d' % i or 'DiploAnswerMore%d' % i, 'DiploAnswers', text, _FONT_LEFT, max(0, (room - width) / 2), at,
+				-0.1, FontTypes.GAME_FONT, WidgetTypes.WIDGET_DIPLOMACY_RESPONSE, comment, i)
+			at += step if len(lines) == 1 else 22
+		if len(lines) > 1:
+			at += step - 22
 		answers.append((comment, data1, data2))
 	_diplo['answers'] = answers
 
@@ -3284,13 +3301,15 @@ def diploClick(name, part, right=False, shift=False):
 	if name == 'DiploChatSend':
 		_diploSay()
 		return
-	if name.startswith('DiploAnswer') and name[11:].isdigit():
+	if name.startswith('DiploAnswer'):
+		# (an answer, or the second line of a long one)
+		index = name[15:] if name.startswith('DiploAnswerMore') else name[11:]
 		answers = _diplo.get('answers', [])
-		if int(name[11:]) < len(answers):
+		if index.isdigit() and int(index) < len(answers):
 			if human:
-				oc4host.diplo_answer(answers[int(name[11:])][0])
+				oc4host.diplo_answer(answers[int(index)][0])
 			else:
-				_diploAnswer(answers[int(name[11:])])
+				_diploAnswer(answers[int(index)])
 		return
 	rows = _diplo.get(name)
 	row = int(part) >> 8
