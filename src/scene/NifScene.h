@@ -85,6 +85,10 @@ namespace oc4::scene
 		// texture in decal 0; the decal's alpha reveals the player colour. Mech
 		// units put a damage atlas there instead, windowed by animated UVs.
 		bool baseIsTeamColor = false;
+		// Mech units (TCiv4Mech* shaders, Civ4Mech.fx "w/TeamColor"): their texture's alpha is no
+		// coverage but where the player's colour shows (the galley's sail stripes, a tank's
+		// markings): colour = lerp(team colour, texture, its alpha), opaque.
+		bool mechTeamColor = false;
 		std::string decalTexture;
 		UvTransform decalUv;
 		TexClamp decalClamp = TexClamp::WrapWrap;

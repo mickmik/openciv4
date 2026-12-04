@@ -74,7 +74,7 @@ cbuffer Object : register(b1, UNIFORMS)
 	float4 world[3];    // rigid items: 3x4 rows, p' = (dot(row0,p), dot(row1,p), dot(row2,p))
 	float4 baseUv[2];   // 2x3 rows: uv' = (dot(row0.xyz, (u,v,1)), dot(row1.xyz, (u,v,1)))
 	float4 decalUv[2];
-	uint flags;         // bit0 base map, bit1 alpha test, bits2-3 vertex color mode, bit4 lit, bit5 decal, bit6 team colour base, bit7 skinned, bit8 on the ground, bit11 a leader's shading, bit12 flag, bit13 alpha twice, bit14 the units' light
+	uint flags;         // bit0 base map, bit1 alpha test, bits2-3 vertex color mode, bit4 lit, bit5 decal, bit6 team colour base, bit7 skinned, bit8 on the ground, bit11 a leader's shading, bit12 flag, bit13 alpha twice, bit14 the units' light, bit15 fixed lights, bit16 a mech unit's colour (its alpha: the player's)
 	uint alphaFunc;
 	float alphaRef;
 	uint treesCut;      // a forest piece (its vertices' red: the tree, 1-based): trees 1..32 by bit not drawn
@@ -321,6 +321,8 @@ float4 PSMain(PSIn i, bool front : SV_IsFrontFace) : SV_Target
 		base = teamColor;
 	else if (flags & 1)
 		base = baseMap.Sample(baseSampler, uvXform(baseUv, i.uv));
+	if (flags & 65536)
+		base = float4(lerp(teamColor.rgb, base.rgb, base.a), 1); // (a mech unit: its alpha is the player's colour)
 	if (flags & 32)
 	{
 		float4 decal = decalMap.Sample(decalSampler, uvXform(decalUv, i.uv));
@@ -753,7 +755,7 @@ float4 PSOverlay(Out p) : SV_Target
 			cy = std::round((l[1] + h[1]) * 0.5f / texel) * texel;
 			return side;
 		};
-		const auto drawInto = [&](const std::shared_ptr<GpuImage>& map, const XMFLOAT4X4& viewProj, Vec3 from) {
+		const auto drawInto = [&](const std::shared_ptr<GpuImage>& map, const XMFLOAT4X4& viewProj, Vec3 from, bool heights) {
 			FrameConstants fc{};
 			fc.viewProj = viewProj;
 			fc.eyePos = { from.x, from.y, from.z };
@@ -767,7 +769,8 @@ float4 PSOverlay(Out p) : SV_Target
 			m_clearDepth = true;
 			m_shadowPass = true;
 			for (const Caster& c : m_casters)
-				drawMesh(c.mesh, c.material, m_casterWorlds[c.world], kDefaultTeamColor, false, false);
+				if (c.occludes || !heights)
+					drawMesh(c.mesh, c.material, m_casterWorlds[c.world], kDefaultTeamColor, false, false);
 			endPass();
 			m_shadowPass = false;
 		};
@@ -781,7 +784,7 @@ float4 PSOverlay(Out p) : SV_Target
 			XMFLOAT4X4 m;
 			XMStoreFloat4x4(&m, XMMatrixTranspose(sunView * sunProj));
 			std::memcpy(m_shadowProj, &m, sizeof(m_shadowProj));
-			drawInto(m_shadow, m, target - sun * depth);
+			drawInto(m_shadow, m, target - sun * depth, false);
 			m_shadowOn = true;
 		}
 		if (m_heightMap)
@@ -797,7 +800,7 @@ float4 PSOverlay(Out p) : SV_Target
 			XMFLOAT4X4 m;
 			XMStoreFloat4x4(&m, XMMatrixTranspose(above * proj));
 			std::memcpy(m_heightMapProj, &m, sizeof(m_heightMapProj));
-			drawInto(m_heightMap, m, Vec3{ cx, cy, m_heightMapTop });
+			drawInto(m_heightMap, m, Vec3{ cx, cy, m_heightMapTop }, true);
 			m_heightMapOn = true;
 		}
 		m_casters.clear();
@@ -1411,7 +1414,7 @@ float4 PSOverlay(Out p) : SV_Target
 		oc.flags = (mesh.texture ? 1u : 0u) | (m.alphaTest ? 2u : 0u) | (clothFlag ? 0u : (m.vertexColorMode & 3u) << 2) | (m.lightingMode && !clothFlag ? 16u : 0u) |
 			(mesh.decal ? 32u : 0u) | (m.baseIsTeamColor ? 64u : 0u) | (mesh.skinned ? 128u : 0u) | (onGround ? 256u : 0u) |
 			(m_inView && m_viewOnNothing && !m.alphaBlend ? 1024u : 0u) | (mesh.leader[0] ? 2048u : 0u) | (unitLight ? 16384u : 0u) | (clothFlag ? 4096u : 0u) | (alphaTwice ? 8192u : 0u) |
-			(m_fixedLit && !mesh.leader[0] ? 32768u : 0u);
+			(m_fixedLit && !mesh.leader[0] ? 32768u : 0u) | (m.mechTeamColor && mesh.texture ? 65536u : 0u);
 		oc.alphaFunc = static_cast<uint32_t>(m.alphaFunc);
 		oc.alphaRef = m.alphaRef;
 		oc.treesCut = m.treesCut;
@@ -1549,7 +1552,7 @@ float4 PSOverlay(Out p) : SV_Target
 					casterWorld = m_casterWorlds.size();
 					m_casterWorlds.emplace_back(world.begin(), world.end());
 				}
-				Caster& c = m_casters.emplace_back(Caster{ mesh, casterWorld, material });
+				Caster& c = m_casters.emplace_back(Caster{ mesh, casterWorld, material, m_occluding });
 				c.mesh.decal = nullptr; // (its owner's: a flag's, perhaps gone; no colour is drawn)
 				std::fill(std::begin(c.mesh.leader), std::end(c.mesh.leader), nullptr);
 			}

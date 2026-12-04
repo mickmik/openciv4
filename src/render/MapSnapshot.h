@@ -174,6 +174,7 @@ namespace oc4::render
 		float health = 1;
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
 		std::string button; // the shown unit's button art (the unit layer's icons)
+		std::string formation; // its formation type (CvUnitInfo's FormationType: FORMATION_TYPE_DEFAULT, _RANGED...)
 		bool selected = false;   // the player has selected units there
 		bool promotionReady = false; // enough experience and at least one promotion it can take
 		// ... and how the head of them can move (the selection ring's dots): 2 it has not moved
@@ -293,6 +294,25 @@ namespace oc4::render
 			float speed = 0;
 		};
 		std::vector<Attachable> attachables;
+		// The original's unit formations (CIV4FormationInfos.xml, CvUnitFormationInfo): where each
+		// figure of a unit stands on its plot and which way it looks, by the unit's formation
+		// type, its number of figures and what it does (the entity events each is for:
+		// ENTITY_EVENT_IDLE, _FORTIFY, _BEGIN_COMBAT...). Positions in half plots, the unit
+		// facing -y; the radius (the original's units, a plot 180) a figure strays from it;
+		// facing pi the unit's way, with up to the variance either side.
+		struct FormationEntry
+		{
+			float x = 0, y = 0, radius = 0, facing = 3.14159265f, variance = 0;
+			bool operator==(const FormationEntry&) const = default;
+		};
+		struct Formation
+		{
+			std::string type;
+			std::vector<std::string> events;
+			std::vector<FormationEntry> units, generals, sieges;
+			bool operator==(const Formation&) const = default;
+		};
+		std::vector<Formation> formations;
 		// The Great Wall (a building that is an area border obstacle): along the edges of the
 		// plots of its owner on its city's landmass that face land of others, its segments
 		// (ART_GREAT_WALL_SEGMENT) and posts at the corners (ART_GREAT_WALL_POST).

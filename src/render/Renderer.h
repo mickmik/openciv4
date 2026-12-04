@@ -325,6 +325,10 @@ float distanceFog(float3 p)
 		// Occlusion (the corners' shade): from a height map of what stands on the map, seen from
 		// above, of this many texels a side (0: none); recorded and drawn as the shadows are.
 		void setOcclusionSize(uint32_t texels);
+		// What is drawn from now on stands in the height map (the corners' shade) or not: the units
+		// do not (a ship's tall sail darkened the sea round it, as nothing in the original does);
+		// they still cast their shadows. Within a frame.
+		void setOccluding(bool on) { m_occluding = on; }
 		// The height map (slot 8) and the terrain's heights (slot 9) for other passes' pixel shaders.
 		const GpuImage* heightImage() const { return m_heightMapOn ? m_heightMap.get() : m_white.get(); }
 		const GpuImage* groundImage() const { return m_ground ? m_ground : m_noHeights.get(); }
@@ -569,8 +573,10 @@ float distanceFog(float3 p)
 			GpuModel::Mesh mesh;
 			size_t world; // into m_casterWorlds
 			scene::Material material;
+			bool occludes = true; // (in the height map too)
 		};
 		std::vector<Caster> m_casters;
+		bool m_occluding = true;
 		std::vector<std::vector<Affine>> m_casterWorlds;
 	};
 }
