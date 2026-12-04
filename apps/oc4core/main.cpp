@@ -2110,6 +2110,16 @@ namespace
 
 	void startAgain(const fs::path& startDir, const fs::path& program, const std::vector<std::wstring>& args)
 	{
+		// (the multiplayer game's password goes with it, not on its command line, which others may see)
+		const std::string& password = host::Net::get().password();
+#ifdef _WIN32
+		SetEnvironmentVariableW(L"OC4_MP_PASSWORD", password.empty() ? nullptr : fs::u8path(password).wstring().c_str());
+#else
+		if (password.empty())
+			unsetenv("OC4_MP_PASSWORD");
+		else
+			setenv("OC4_MP_PASSWORD", password.c_str(), 1);
+#endif
 #ifdef _WIN32
 		const std::wstring exe = program.wstring();
 		std::wstring line = L"\"" + exe + L"\"";
@@ -2348,6 +2358,8 @@ namespace
 				net.pickInLobby({ pick->leader, pick->civilization, pick->team, pick->handicap, pick->ready });
 			if (const auto said = m_screens.takeLobbySaid(); said && !said->empty())
 				net.sayInLobby(*said);
+			if (const auto kick = m_screens.takeLobbyKick())
+				net.kick(*kick);
 		}
 		bool takeLaunch() { return m_screens.takeLobbyLaunch(); }
 
@@ -2613,7 +2625,7 @@ namespace
 			if (stage == 0 && rehosted)
 				room.set("join", french ? "L'hôte prépare la partie…" : "The host is making the game…");
 			else if (stage == 0)
-				room.set("join", french ? "Connexion à " + address + "…" : "Reaching " + address + "…");
+				room.set("join", french ? "Connexion à " + address + "…" : "Reaching " + address + "…", {}, address);
 			else if (lobby)
 				room.set("join", french ? "Connecté. L'hôte lance la partie quand tout le monde est là et prêt." : "Linked. The host launches the game once everyone is here and ready.");
 			else
@@ -2635,6 +2647,10 @@ namespace
 		std::printf("  %s\n", error.c_str());
 		if (error.find("closed the link") != std::string::npos)
 			why = french ? "Celui qui héberge a fermé sa partie." : "The host closed its game.";
+		else if (error.find("wrong password") != std::string::npos)
+			why = host::gameText(gDLL->getText("TXT_KEY_BAD_PASSWORD_TITLE").GetCString()) + "\n" + host::gameText(gDLL->getText("TXT_KEY_BAD_PASSWORD_DESC").GetCString());
+		else if (error.find("kicked") != std::string::npos)
+			why = french ? "Celui qui héberge t'a expulsé de la partie." : "The host sent you away from the game.";
 		else
 			why = french ? "Impossible de joindre " + address + ".\nVérifie l'adresse, et que l'autre joueur attend bien dans sa partie."
 						 : "Cannot reach " + address + ".\nCheck the address, and that the other player is waiting in its game.";
@@ -2770,6 +2786,17 @@ int wmain(int argc, wchar_t** argv)
 			return o;
 		}();
 		const fs::path btsDir = opt.civ4Root / "Beyond the Sword", exePath = btsDir / "Civ4BeyondSword.exe";
+		// (the multiplayer game's password, from the program that started this one: startAgain)
+#ifdef _WIN32
+		if (const wchar_t* password = _wgetenv(L"OC4_MP_PASSWORD"))
+		{
+			const auto utf8 = fs::path(password).u8string();
+			host::Net::get().setPassword(std::string(utf8.begin(), utf8.end()));
+		}
+#else
+		if (const char* password = std::getenv("OC4_MP_PASSWORD"))
+			host::Net::get().setPassword(password);
+#endif
 
 		// A mod is "Mods\Name" in the Beyond the Sword folder or, not installed, any folder by
 		// its full path. Saves record "Mods\Name\" either way; the DLL gets the folder as the

@@ -105,6 +105,15 @@ namespace oc4::host
 		void sayInLobby(const std::string& line); // (UTF-8)
 		std::optional<Lobby> lobby() const;
 
+		// The game's password, as the original's (empty: none): the host's asks it of each player
+		// who comes, a player's says it to the host. A player with another one is sent away, and
+		// awaitWelcome throws "multiplayer: wrong password".
+		void setPassword(std::string password) { m_password = std::move(password); }
+		const std::string& password() const { return m_password; }
+		// The host, in the waiting room before a new game: sends this seat's player away, as the
+		// original's staging room (the seat is free again). Its awaitWelcome throws "multiplayer: kicked".
+		void kick(int seat);
+
 		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).
 		struct OtherGame : std::runtime_error
 		{
@@ -203,6 +212,10 @@ namespace oc4::host
 		uint32_t m_matched = 0;                  // the host's: checksums that agreed
 		std::deque<Welcome> m_welcomes;
 		std::string m_game;                      // setGame
+		std::string m_password;                  // setPassword
+		static constexpr int kByeWrongPassword = 1, kByeKicked = 2;
+		std::atomic<int> m_bye = 0;              // a player's: why the host sent it away
+		bool passwordOk(const Bytes& hello) const; // the host's: a player's hello says the game's password
 		std::atomic<int> m_userPause = -1;       // requestPause
 		std::vector<int> m_retiredSeats;         // the host's: takeRetiredSeats
 		void togglePause(int seat);

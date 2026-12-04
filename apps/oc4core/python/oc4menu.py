@@ -260,11 +260,21 @@ def _keepAddress(address):
 		pass
 
 
+def _takePassword(screen):
+	"""The password typed on the multiplayer page: the game's from now on (hosted or joined)."""
+	_state['password'] = _u(screen.getEditBoxString('MenuPassword')).strip()
+	try:
+		import oc4host
+		oc4host.mp_password(_state['password'].encode('utf-8'))
+	except Exception:
+		pass
+
+
 def _multiPage(screen, W, H):
 	"""Multiplayer: host a new game or a saved one for a number of humans (the others join it,
 	port 2056; the host is told the address to give them), or join one at an address: the one
 	last joined, until another is typed or pasted."""
-	w, h = 560, 400
+	w, h = 560, 470
 	x, y = (W - w) / 2, (H - h) / 2
 	screen.addPanel('MenuMultiPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setLabel('MenuMultiHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer') + u'</font>',
@@ -285,10 +295,25 @@ def _multiPage(screen, W, H):
 	screen.setLabel('MenuAddressHint', 'Background', u'<font=1>' + _own(u'Click in the box: Ctrl+V pastes the address the host gave you.',
 		u"Clique dans la case : Ctrl+V colle l'adresse re\xe7ue de celui qui h\xe9berge.") + u'</font>', 1 << 0,
 		x + 30, y + 270, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
+	# The game's password, as the original's: the host's protects its game, a player types it to join.
+	screen.setLabel('MenuPasswordLabel', 'Background', u'<font=2>' + _t('TXT_KEY_MAIN_MENU_PASSWORD', u'Password').strip() + u'</font>', 1 << 0,
+		x + 30, y + 306, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
+	screen.addEditBoxGFC('MenuPassword', x + w - 290, y + 300, 260, 30, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1, _cpe.FontTypes.GAME_FONT)
+	screen.setEditBoxMaxCharCount('MenuPassword', 40, 40)
+	if 'password' not in _state:
+		try:
+			import oc4host
+			_state['password'] = _u(oc4host.mp_password_now())
+		except Exception:
+			_state['password'] = u''
+	screen.setEditBoxString('MenuPassword', _state['password'])
+	screen.setLabel('MenuPasswordHint', 'Background', u'<font=1>' + _own(u'If you like: the host chooses it, the others type it to join.',
+		u"Facultatif : l'h\xf4te le choisit, les autres le tapent pour entrer.") + u'</font>', 1 << 0,
+		x + 30, y + 340, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	# (why the game could not be joined, a line or two)
 	for i, line in enumerate(_state['message'].split(u'\n')[:2] if _state['message'] else []):
 		screen.setLabel('MenuMultiMessage%d' % i, 'Background', u'<font=2><color=255,96,96>' + line + u'</color></font>', 1 << 2, W / 2,
-			y + 294 + 20 * i, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
+			y + 366 + 20 * i, 0, _cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_button(screen, 'MenuJoin', _own(u'Join', u'Rejoindre'), x + w - 230, y + h - 64, 200)
 	_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 64, 200)
 
@@ -298,6 +323,12 @@ def _multiPage(screen, W, H):
 # until the host has everyone. The host (the program) says what it shows: setWaiting.
 
 def setWaiting(role, headline, lines, address, here, players):
+	if _u(role) == u'join' and address:
+		# (the address joined: the multiplayer page's again, should the join fail)
+		if _state.get('address') != _u(address):
+			_state['address'] = _u(address)
+			_keepAddress(_state['address'])
+		address = u''
 	room = {'role': _u(role), 'headline': _u(headline), 'lines': [_u(l) for l in lines], 'address': _u(address), 'here': int(here),
 		'players': int(players)}
 	was = _state.get('room') or {}
@@ -344,6 +375,12 @@ def takeLobbySaid():
 	said = _state.get('lobbySaid')
 	_state['lobbySaid'] = None
 	return said
+
+
+def takeLobbyKick():
+	kick = _state.get('lobbyKick')
+	_state['lobbyKick'] = None
+	return kick
 
 
 def takeLobbyLaunch():
@@ -429,6 +466,10 @@ def _lobbyRows(screen, lobby, x, at, w):
 		if seat == lobby['mine']:
 			who = u'<color=255,230,140>' + who + _own(u': you', u' : toi') + u'</color>'
 		_label(screen, 'MenuLobbySeat%d' % k, who, cols[0] + 4, at + 6, 2)
+		if lobby['mine'] == 0 and seat != 0 and here:
+			# (the host sends a player away, as in the original's staging room)
+			screen.setButtonGFC('MenuLobbyKick%d' % seat, u'<font=2>' + _t('TXT_KEY_PITBOSS_KICK', u'Kick') + u'</font>', '', cols[0] + 96,
+				at + 3, widths[0] - 100, 28, general, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
 		if seat == lobby['mine']:
 			mine = _lobbyMine(lobby)
 			screen.addDropDownBoxGFC('MenuWaitLeader', cols[1], at + 2, widths[1], general, -1, -1, _cpe.FontTypes.GAME_FONT)
@@ -1398,6 +1439,9 @@ def handleInput(args):
 	if _state['page'] == 'wait' and function == 'MenuLobbySend' and notify == 0:
 		_lobbySay()
 		return 1
+	if _state['page'] == 'wait' and function == 'MenuLobbyKick' and notify == 0:
+		_state['lobbyKick'] = int(args[3])
+		return 1
 	if _state['page'] == 'custom' and function.startswith('CG'):
 		# (a pull down chosen, NOTIFY_LISTBOX_ITEM_SELECTED; a check box or its text clicked)
 		if notify == 11 or (notify == 0 and function in ('CGVictory', 'CGOption', 'CGVictoryLabel', 'CGOptionLabel', 'CGMPOption', 'CGMPOptionLabel')):
@@ -1444,6 +1488,7 @@ def handleInput(args):
 		if not _state['message']:
 			return 1
 	elif function in ('MenuHostNew', 'MenuHostLoad'):
+		_takePassword(screen)
 		_state['humans'] = screen.getPullDownData('MenuHumans', screen.getSelectedPullDownID('MenuHumans'))
 		_state['host'] = max(2, _state['humans'])
 		# (a new game: the staging room's page, as the original's; the others choose in the room)
@@ -1463,6 +1508,7 @@ def handleInput(args):
 		_state['lobbyLaunch'] = True
 		return 1
 	elif function == 'MenuJoin':
+		_takePassword(screen)
 		_state['address'] = _u(screen.getEditBoxString('MenuAddress')).strip()
 		if _state['address']:
 			_keepAddress(_state['address'])
