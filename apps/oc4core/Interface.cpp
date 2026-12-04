@@ -1084,6 +1084,29 @@ namespace oc4::host
 		}
 	}
 
+	namespace
+	{
+		bool isMenu(const CvPopupInfo* info)
+		{
+			return info && (info->getButtonPopupType() == BUTTONPOPUP_MAIN_MENU || info->getButtonPopupType() == BUTTONPOPUP_CONFIRM_MENU);
+		}
+	}
+
+	bool Interface::menuQueued() const
+	{
+		return std::ranges::any_of(m_queued, [](const Queued& q) { return isMenu(q.info); });
+	}
+
+	void Interface::updateMenuPopups(PlayerTypes active)
+	{
+		// (the menu up: kept as it is; the next one asked for this player, shown if it is the menu)
+		if (active == NO_PLAYER || m_popup)
+			return;
+		const auto next = std::ranges::find_if(m_queued, [&](const Queued& q) { return q.player == active; });
+		if (next != m_queued.end() && isMenu(next->info))
+			updatePopups(active);
+	}
+
 	void Interface::updatePopups(PlayerTypes active)
 	{
 		if (active == NO_PLAYER)

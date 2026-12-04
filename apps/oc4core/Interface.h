@@ -196,6 +196,11 @@ namespace oc4::host
 
 		// The host's side: take the active player's popups, show the next one; the one up.
 		void updatePopups(PlayerTypes active);
+		// Out of the player's turn (the others' in a multiplayer game): only the game's menu and its
+		// "are you sure", as the original's Esc and menu button have them whenever; the game's own
+		// popups wait for the turn. menuQueued: one asked for, not yet shown.
+		void updateMenuPopups(PlayerTypes active);
+		bool menuQueued() const;
 		const Popup* shownPopup() const { return m_popup.get(); }
 		// The player chose: a button (index into items), or OK (-1), with the radio buttons and
 		// checkboxes as they are set (the items chosen, the items ticked) and the edit boxes'
