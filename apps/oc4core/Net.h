@@ -114,6 +114,21 @@ namespace oc4::host
 		// original's staging room (the seat is free again). Its awaitWelcome throws "multiplayer: kicked".
 		void kick(int seat);
 
+		// Take over AI (MPOPTION_TAKEOVER_AI), as the original's: a player can join a game under way
+		// in an AI civilization's seat. The host: acceptNewcomer, each frame, takes a player who
+		// comes (allowed: the option is on; otherwise it is sent away, awaitWelcome throwing
+		// "multiplayer: in progress"); offerSeats tells the newcomers the AI's seats they may take
+		// (each with its leader and civilization, UTF-8); takeTakeover a seat one of them chose (the
+		// host then makes it human and starts the game again from a save: Notice::Rehost, which the
+		// newcomers hear too). A player who joins: takeoverSeats, the seats offered (none before
+		// they are); chooseTakeover sends its choice, which takeoverSeat keeps for the join again.
+		bool acceptNewcomer(bool allowed);
+		void offerSeats(const std::vector<std::pair<int, std::string>>& seats);
+		std::optional<int> takeTakeover();
+		std::optional<std::vector<std::pair<int, std::string>>> takeoverSeats() const;
+		void chooseTakeover(int seat);
+		int takeoverSeat() const { return m_takeoverSeat; }
+
 		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).
 		struct OtherGame : std::runtime_error
 		{
@@ -213,7 +228,11 @@ namespace oc4::host
 		std::deque<Welcome> m_welcomes;
 		std::string m_game;                      // setGame
 		std::string m_password;                  // setPassword
-		static constexpr int kByeWrongPassword = 1, kByeKicked = 2;
+		static constexpr int kByeWrongPassword = 1, kByeKicked = 2, kByeInProgress = 3;
+		std::vector<std::unique_ptr<Link>> m_newcomers; // the host's: players who came to a game under way
+		std::optional<int> m_takeover;           // the host's: a seat a newcomer chose
+		std::optional<std::vector<std::pair<int, std::string>>> m_offered; // a player's: the seats offered
+		std::atomic<int> m_takeoverSeat = -1;    // a player's: the seat it chose
 		std::atomic<int> m_bye = 0;              // a player's: why the host sent it away
 		bool passwordOk(const Bytes& hello) const; // the host's: a player's hello says the game's password
 		std::atomic<int> m_userPause = -1;       // requestPause

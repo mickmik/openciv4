@@ -40,7 +40,9 @@ namespace oc4::host
 			kPause = 11,  // a player to the host: the Pause key (its seat)
 			kRetire = 12, // a player to the host: it retires, the AI takes its seat
 			kLobbyChat = 13, // a player to the host, in the waiting room: a line said there
-			kBye = 14,    // the host to a player it sends away: why (a wrong password, kicked)
+			kBye = 14,    // the host to a player it sends away: why (a wrong password, kicked, a game under way)
+			kSeats = 15,  // the host to a player who came to a game under way: the AI's seats it may take
+			kTakeover = 16, // that player to the host: the seat it takes
 		};
 
 		// A link that says nothing for this long is gone, though its socket is still open: a
@@ -434,6 +436,82 @@ namespace oc4::host
 		lose(*found);
 	}
 
+	bool Net::acceptNewcomer(bool allowed)
+	{
+		if (!m_host || m_listener == ~uintptr_t(0))
+			return false;
+		fd_set ready;
+		FD_ZERO(&ready);
+		FD_SET(SOCKET(m_listener), &ready);
+		timeval none{ 0, 0 };
+		if (::select(int(m_listener) + 1, &ready, nullptr, nullptr, &none) <= 0)
+			return false;
+		const SOCKET s = ::accept(SOCKET(m_listener), nullptr, nullptr);
+		if (s == INVALID_SOCKET)
+			return false;
+		auto link = greet(s);
+		if (!link)
+			return false;
+		if (!allowed)
+		{
+			std::printf("  multiplayer: a player came to the game under way, which takes no one (Take over AI is off)\n");
+			Bytes why;
+			put32(why, uint32_t(kByeInProgress));
+			link->send(kBye, why);
+			std::lock_guard lock(m_mutex);
+			m_gone.push_back(std::move(link));
+			return false;
+		}
+		std::printf("  multiplayer: a player came to the game under way, to take over an AI\n");
+		std::lock_guard lock(m_mutex);
+		Link& l = *link;
+		m_newcomers.push_back(std::move(link));
+		l.reader = std::thread([this, &l] { readLoop(l); });
+		return true;
+	}
+
+	void Net::offerSeats(const std::vector<std::pair<int, std::string>>& seats)
+	{
+		Bytes b;
+		put32(b, uint32_t(seats.size()));
+		for (const auto& [seat, text] : seats)
+		{
+			put32(b, uint32_t(seat));
+			putText(b, text);
+		}
+		std::vector<Link*> links;
+		{
+			std::lock_guard lock(m_mutex);
+			for (auto& link : m_newcomers)
+				links.push_back(link.get());
+		}
+		for (Link* link : links)
+			if (link->alive && !link->send(kSeats, b))
+				lose(*link);
+	}
+
+	std::optional<int> Net::takeTakeover()
+	{
+		std::lock_guard lock(m_mutex);
+		return std::exchange(m_takeover, std::nullopt);
+	}
+
+	std::optional<std::vector<std::pair<int, std::string>>> Net::takeoverSeats() const
+	{
+		std::lock_guard lock(m_mutex);
+		return m_offered;
+	}
+
+	void Net::chooseTakeover(int seat)
+	{
+		m_takeoverSeat = seat;
+		Bytes b;
+		put32(b, uint32_t(seat));
+		std::lock_guard lock(m_mutex);
+		if (!m_links.empty() && m_links.front()->alive)
+			m_links.front()->send(kTakeover, b);
+	}
+
 	void Net::openLobby(int humans, int players, LobbyPick host, std::string summary)
 	{
 		std::lock_guard lock(m_mutex);
@@ -667,6 +745,7 @@ namespace oc4::host
 			m_hostGame.reset();
 			m_lobby = {};
 			m_bye = 0;
+			m_offered.reset();
 		}
 		// (the host may still be loading its game: half a minute of tries, each given up after a few
 		// seconds, and all of them as soon as the player cancels: cancelJoin)
@@ -740,6 +819,8 @@ namespace oc4::host
 			throw std::runtime_error("multiplayer: wrong password");
 		if (m_welcomes.empty() && m_bye == kByeKicked)
 			throw std::runtime_error("multiplayer: kicked");
+		if (m_welcomes.empty() && m_bye == kByeInProgress)
+			throw std::runtime_error("multiplayer: in progress");
 		if (m_welcomes.empty() && m_rehost)
 			throw std::runtime_error("multiplayer: rehost");
 		if (m_welcomes.empty())
@@ -784,6 +865,16 @@ namespace oc4::host
 			if (link->reader.joinable())
 				link->reader.join();
 		m_links.clear();
+		for (auto& link : m_newcomers)
+		{
+			link->alive = false;
+			shutdown(link->socket, SD_BOTH);
+			if (link->reader.joinable())
+				link->reader.join();
+			closesocket(link->socket);
+		}
+		m_newcomers.clear();
+		m_takeover.reset();
 		for (auto& link : m_gone)
 			closesocket(link->socket);
 		m_gone.clear();
@@ -845,6 +936,26 @@ namespace oc4::host
 				m_bye = int(c.u32());
 				std::lock_guard lock(m_mutex);
 				g_welcomed.notify_all();
+			}
+			else if (type == kSeats && !m_host)
+			{
+				std::vector<std::pair<int, std::string>> seats;
+				const uint32_t n = c.u32();
+				for (uint32_t i = 0; i < n && c.ok && i < 64; ++i)
+				{
+					const int seat = int(c.u32());
+					seats.emplace_back(seat, c.text());
+				}
+				if (!c.ok)
+					break;
+				std::lock_guard lock(m_mutex);
+				m_offered = std::move(seats);
+			}
+			else if (type == kTakeover && m_host)
+			{
+				const int seat = int(c.u32());
+				std::lock_guard lock(m_mutex);
+				m_takeover = seat;
 			}
 			else if (type == kPause && m_host)
 				togglePause(int(c.u32()));
@@ -1004,6 +1115,8 @@ namespace oc4::host
 				std::lock_guard lock(m_mutex);
 				for (auto& link : m_links)
 					links.push_back(link.get());
+				for (auto& link : m_newcomers)
+					links.push_back(link.get());
 			}
 			for (Link* link : links)
 				if (link->alive && !link->send(kPing, {}))
@@ -1112,6 +1225,16 @@ namespace oc4::host
 		for (const int seat : seats)
 			put32(b, uint32_t(seat));
 		broadcast(kNotice, b);
+		// (those who came to take over an AI hear it too: a Rehost is their way in)
+		std::vector<Link*> newcomers;
+		{
+			std::lock_guard lock(m_mutex);
+			for (auto& link : m_newcomers)
+				newcomers.push_back(link.get());
+		}
+		for (Link* link : newcomers)
+			if (link->alive && !link->send(kNotice, b))
+				lose(*link);
 	}
 
 	std::optional<Net::Told> Net::takeNotice()

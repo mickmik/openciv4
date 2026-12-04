@@ -124,6 +124,10 @@ namespace oc4::host
 		std::optional<LobbyPick> takeLobbyPick();
 		std::optional<std::string> takeLobbySaid();
 		std::optional<int> takeLobbyKick(); // (the host's: a seat whose player it sends away)
+		// A game under way, Take over AI: the AI's seats offered (seat, its leader and civilization),
+		// and the one this player chose.
+		void setTakeover(const std::vector<std::pair<int, std::string>>& seats);
+		std::optional<int> takeTakeover();
 		bool takeLobbyLaunch();
 		void closeMenu();
 		// Every frame: the screens' update, their redraw when something is dirty, and what

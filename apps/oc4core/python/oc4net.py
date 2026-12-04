@@ -74,6 +74,9 @@ def _content():
 			_own(u'It can host it again from its save, and you join it again.',
 				u"Il peut l'h\xe9berger \xe0 nouveau depuis sa sauvegarde, et tu la rejoins.")], [
 			('menu', _t('TXT_KEY_MAIN_MENU_GO_BACK') or u'Go Back')]
+	if kind == 'rehost' and seats: # Take over AI: a player takes an AI's civilization
+		return _t('TXT_KEY_MP_OPTION_TAKEOVER_AI') or u'Take over AI', [_own(u'A player takes the place of %s: the game starts again for everyone...',
+			u"Un joueur prend la place de %s : la partie reprend pour tout le monde...") % _names(seats)], []
 	if kind == 'rehost':
 		return gone, [_own(u'The player is back: the game starts again for everyone...', u"Le joueur est revenu : la partie reprend pour tout le monde...")], []
 	return u'', [], []
