@@ -1246,8 +1246,9 @@ namespace oc4::host
 		}
 
 		const TeamTypes active = game.getActiveTeam();
-		// (the WorldBuilder shows the map as it is, not as the active team knows it)
-		const bool everything = gDLL->GetWorldBuilderMode() || game.isDebugMode();
+		// (the WorldBuilder shows the map as it is, not as the active team knows it; not in
+		// Advanced Start, where what the team sees is bought too)
+		const bool everything = (gDLL->GetWorldBuilderMode() && !gDLL->getInterfaceIFace()->isInAdvancedStart()) || game.isDebugMode();
 		const auto actions = Entities::actions();
 		// The Great Wall's edges: its owner's plots on the landmass, against land not its own.
 		s.greatWall.clear();

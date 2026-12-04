@@ -259,7 +259,12 @@ namespace oc4::host
 		// game's screens up (Screens::start); without them the game core plays the short sound instead.
 		bool techSplash = false;
 		bool noTechSplash() override { return !techSplash; }
-		bool isInAdvancedStart() const override { return false; }
+		// Advanced Start (the option: the players spend points on their empire before the first
+		// turn): the game core turns it on with the WorldBuilder, whose screen is then its own
+		// (CvWorldBuilderScreen's points, costs and five palettes); off when the player begins
+		// the game (ADVANCEDSTARTACTION_EXIT), which closes that screen too, as the original's.
+		bool isInAdvancedStart() const override { return m_inAdvancedStart; }
+		void setInAdvancedStart(bool bAdvancedStart) override;
 		// The plot the camera looks at (the window's, each frame; -1 none, as without a window):
 		// the game core picks the next unit to select near it, and Caveman2Cosmos shows the
 		// graphics of the plots around it (CvPlotPaging), its cities' buildings among them.
@@ -439,6 +444,7 @@ namespace oc4::host
 		std::bitset<kDirtyBits> m_dirty;
 		InterfaceVisibility m_show = INTERFACE_SHOW;
 		bool m_worldBuilder = false;
+		bool m_inAdvancedStart = false;
 		InterfaceVisibility m_showBeforeWorldBuilder = INTERFACE_SHOW;
 		CLinkList<IDInfo> m_cities;
 		std::vector<IDInfo> m_citiesShown; // (asked for production when the city screen closes, if idle)

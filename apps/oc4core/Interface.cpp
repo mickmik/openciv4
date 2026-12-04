@@ -5,6 +5,7 @@
 #include "CvDLLButtonPopup.h"
 #include "CvDLLWidgetData.h"
 #include "CvMap.h"
+#include "CvMessageControl.h"
 #include "CvPlayerAI.h"
 #include "CvPlot.h"
 #include "CvPopupInfo.h"
@@ -510,6 +511,11 @@ namespace oc4::host
 	{
 		if (bTurnOn == m_worldBuilder)
 			return;
+		// (Advanced Start's screen closed, by its button to begin the game: the player's empire
+		// is done, as the original engine tells the game, and the others in a multiplayer game;
+		// the game core then ends Advanced Start, ADVANCEDSTARTACTION_EXIT, its points gold)
+		if (!bTurnOn && m_inAdvancedStart && GC.getGame().getActivePlayer() != NO_PLAYER)
+			CvMessageControl::getInstance().sendAdvancedStartAction(ADVANCEDSTARTACTION_EXIT, GC.getGame().getActivePlayer(), -1, -1, -1, true);
 		m_worldBuilder = bTurnOn;
 		if (bTurnOn)
 		{
@@ -533,6 +539,16 @@ namespace oc4::host
 		{
 			std::fprintf(stderr, "[oc4core] world builder: %s\n", e.what());
 		}
+	}
+
+	void Interface::setInAdvancedStart(bool bAdvancedStart)
+	{
+		if (bAdvancedStart == m_inAdvancedStart)
+			return;
+		m_inAdvancedStart = bAdvancedStart;
+		if (!bAdvancedStart && m_worldBuilder)
+			setWorldBuilder(false);
+		m_dirty.set();
 	}
 
 	CvPlot* Interface::getMouseOverPlot() { return mouseX >= 0 ? GC.getMap().plot(mouseX, mouseY) : nullptr; }
