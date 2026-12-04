@@ -1513,6 +1513,16 @@ if _walls:
 			{
 				printPythonError(e);
 			}
+			// (over another screen than the main interface, an advisor's, the original shows the help
+			// beside the mouse: below it and to its right, or where there is room)
+			if (hovered >= 0 && size_t(hovered) < m_items.size() && m_items[size_t(hovered)].screen != m_mainId)
+			{
+				const auto [mx, my] = window.mousePosition();
+				right = float(mx) + 24 + w < float(width);
+				down = float(my) < float(height) * 0.6f;
+				x = right ? float(mx) + 16 : float(mx) - 8;
+				y = down ? float(my) + 24 : float(my) - 8;
+			}
 			window.setUiHelp(text, x, y, w, right, down);
 		}
 	}
