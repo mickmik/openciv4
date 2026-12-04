@@ -554,6 +554,9 @@ namespace oc4::host
 		// Multiplayer: whether this game is one; a line said to all, the team or a player; whether a
 		// player flashes in the scoreboard (it asked to talk).
 		host.def("is_multiplayer", [] { return Net::get().active(); });
+		// The multiplayer game's password (the menu's: hosted or joined; UTF-8).
+		host.def("mp_password", [](std::string password) { Net::get().setPassword(std::move(password)); });
+		host.def("mp_password_now", [] { return py::bytes(Net::get().password()); });
 		// A sign of the active player's, from its dialog (oc4sign.py): for its team, in every game.
 		host.def("sign_send", [&utility](int x, int y, py::object text) { utility.sendSign(x, y, toWide(text)); });
 		host.def("chat_send", [](py::object text, int target) {
@@ -893,6 +896,24 @@ if _walls:
 			if (said.is_none())
 				return std::nullopt;
 			return said.cast<std::string>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return std::nullopt;
+		}
+	}
+
+	std::optional<int> Screens::takeLobbyKick()
+	{
+		if (!m_menu)
+			return std::nullopt;
+		try
+		{
+			const py::object kick = py::module_::import("oc4menu").attr("takeLobbyKick")();
+			if (kick.is_none())
+				return std::nullopt;
+			return kick.cast<int>();
 		}
 		catch (py::error_already_set& e)
 		{

@@ -40,6 +40,7 @@ namespace oc4::host
 			kPause = 11,  // a player to the host: the Pause key (its seat)
 			kRetire = 12, // a player to the host: it retires, the AI takes its seat
 			kLobbyChat = 13, // a player to the host, in the waiting room: a line said there
+			kBye = 14,    // the host to a player it sends away: why (a wrong password, kicked)
 		};
 
 		// A link that says nothing for this long is gone, though its socket is still open: a
@@ -387,7 +388,50 @@ namespace oc4::host
 			m_gone.push_back(std::move(link));
 			return nullptr;
 		}
+		if (!passwordOk(payload))
+		{
+			std::printf("  multiplayer: a player came with a wrong password, and goes again\n");
+			Bytes why;
+			put32(why, uint32_t(kByeWrongPassword));
+			link->send(kBye, why);
+			std::lock_guard lock(m_mutex);
+			m_gone.push_back(std::move(link));
+			return nullptr;
+		}
 		return link;
+	}
+
+	bool Net::passwordOk(const Bytes& hello) const
+	{
+		// (the seat, the game, then the password: none from an older player, or without one)
+		Cursor c{ hello };
+		c.u32();
+		if (hello.size() > 4)
+			c.text();
+		std::string said;
+		if (c.ok && c.at < hello.size())
+			said = c.text();
+		return m_password.empty() || (c.ok && said == m_password);
+	}
+
+	void Net::kick(int seat)
+	{
+		if (!m_host || seat <= 0)
+			return;
+		Link* found = nullptr;
+		{
+			std::lock_guard lock(m_mutex);
+			for (auto& link : m_links)
+				if (link->seat == seat && link->alive)
+					found = link.get();
+		}
+		if (!found)
+			return;
+		std::printf("  multiplayer: the host sends the player at seat %d away\n", seat);
+		Bytes why;
+		put32(why, uint32_t(kByeKicked));
+		found->send(kBye, why);
+		lose(*found);
 	}
 
 	void Net::openLobby(int humans, int players, LobbyPick host, std::string summary)
@@ -622,6 +666,7 @@ namespace oc4::host
 			m_rehost = false;
 			m_hostGame.reset();
 			m_lobby = {};
+			m_bye = 0;
 		}
 		// (the host may still be loading its game: half a minute of tries, each given up after a few
 		// seconds, and all of them as soon as the player cancels: cancelJoin)
@@ -656,6 +701,7 @@ namespace oc4::host
 		Bytes hello;
 		put32(hello, uint32_t(wantedSeat));
 		putText(hello, m_game);
+		putText(hello, m_password);
 		link->send(kHello, hello);
 		{
 			std::lock_guard lock(m_mutex);
@@ -687,9 +733,13 @@ namespace oc4::host
 	{
 		std::unique_lock lock(m_mutex);
 		const auto otherGame = [&] { return m_hostGame && *m_hostGame != m_game; };
-		g_welcomed.wait(lock, [&] { return !m_welcomes.empty() || m_rehost || otherGame() || (!m_links.empty() && !m_links.front()->alive); });
+		g_welcomed.wait(lock, [&] { return !m_welcomes.empty() || m_rehost || otherGame() || m_bye != 0 || (!m_links.empty() && !m_links.front()->alive); });
 		if (m_welcomes.empty() && otherGame())
 			throw OtherGame(*m_hostGame);
+		if (m_welcomes.empty() && m_bye == kByeWrongPassword)
+			throw std::runtime_error("multiplayer: wrong password");
+		if (m_welcomes.empty() && m_bye == kByeKicked)
+			throw std::runtime_error("multiplayer: kicked");
 		if (m_welcomes.empty() && m_rehost)
 			throw std::runtime_error("multiplayer: rehost");
 		if (m_welcomes.empty())
@@ -789,6 +839,12 @@ namespace oc4::host
 				}
 				std::lock_guard lock(m_mutex);
 				m_lobby = std::move(lobby);
+			}
+			else if (type == kBye && !m_host)
+			{
+				m_bye = int(c.u32());
+				std::lock_guard lock(m_mutex);
+				g_welcomed.notify_all();
 			}
 			else if (type == kPause && m_host)
 				togglePause(int(c.u32()));
@@ -1089,6 +1145,16 @@ namespace oc4::host
 		if (!link->receive(type, payload) || type != kHello)
 		{
 			closesocket(s);
+			return false;
+		}
+		if (!passwordOk(payload))
+		{
+			std::printf("  multiplayer: a player came with a wrong password, and goes again\n");
+			Bytes why;
+			put32(why, uint32_t(kByeWrongPassword));
+			link->send(kBye, why);
+			std::lock_guard lock(m_mutex);
+			m_gone.push_back(std::move(link));
 			return false;
 		}
 		std::printf("  multiplayer: a player has come to the game again\n");
