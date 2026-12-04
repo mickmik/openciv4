@@ -1338,6 +1338,13 @@ namespace
 					changed = true;
 				}
 			}
+			// Out of the player's turn: the game's menu all the same (Esc, the menu button), its other
+			// popups when the turn comes.
+			else if (me != NO_PLAYER && ui.menuQueued() && !ui.shownPopup())
+			{
+				ui.updateMenuPopups(me);
+				changed = true;
+			}
 			// The game's cursor: the interface mode's (go to, air strike, ...), else its pointer.
 			{
 				int cursor = GC.getInfoTypeForString("CURSOR_DEFAULT");
@@ -1681,9 +1688,11 @@ namespace
 				else if (key.key == render::key::Pause && host::Net::get().active())
 					utility.sendPause(-1);
 				// (out of its turn Esc still closes the screen on top: an advisor opened while the
-				// others move)
-				else if (key.key == render::key::Escape)
-					screens.escape();
+				// others move; with none, the game's menu, as the original's whenever: in a
+				// multiplayer game the others' turns can be long)
+				else if (key.key == render::key::Escape && !screens.escape() && !ui.shownPopup() && !ui.menuQueued() &&
+					game.getActivePlayer() != NO_PLAYER)
+					ui.addPopup(new CvPopupInfo(BUTTONPOPUP_MAIN_MENU), game.getActivePlayer(), true, false);
 				changed = true;
 			}
 			if (const auto a = window.takeActionClick(); a && size_t(*a) < actionIds.size())
