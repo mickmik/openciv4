@@ -451,6 +451,38 @@ namespace oc4::host
 		// The WorldBuilder: its mode, the mouse over the map (oc4wb, CyInterface)
 		host.def("ui_set_world_builder", [&ui](bool on) { ui.setWorldBuilder(on); });
 		host.def("ui_world_builder", [&ui] { return ui.worldBuilder(); });
+		host.def("ui_in_advanced_start", [&ui] { return ui.isInAdvancedStart(); });
+		// Advanced Start's palettes, as the game core lists them for the executable's
+		// (CvGameTextMgr::get...DataForAS, the active player's): for each of the script's five tabs
+		// (cities, units, improvements, visibility, techs) its lists by the script's list ids, each
+		// item (its id, its help, its button). Asked again as the points buy more.
+		host.def("as_lists", [] {
+			const auto items = [](const std::vector<CvWBData>& v) {
+				py::list l;
+				for (const CvWBData& d : v)
+					l.append(py::make_tuple(d.m_iId, py::reinterpret_steal<py::object>(PyUnicode_FromWideChar(d.m_strHelp.c_str(), Py_ssize_t(d.m_strHelp.size()))),
+						std::string(d.m_strButton.c_str())));
+				return l;
+			};
+			py::list tabs;
+			if (GC.getGame().getActivePlayer() == NO_PLAYER)
+				return tabs;
+			CvGameTextMgr& text = CvGameTextMgr::GetInstance();
+			std::vector<CvWBData> cities, buildings, automate, units, improvements, routes, visibility, techs;
+			text.getCityDataForAS(cities, buildings, automate);
+			text.getUnitDataForAS(units);
+			text.getImprovementDataForAS(improvements, routes);
+			text.getVisibilityDataForAS(visibility);
+			text.getTechDataForAS(techs);
+			// (the script's list ids: the cities' 0, the automation 1, the buildings 2; the routes 0,
+			// the improvements 1)
+			tabs.append(py::make_tuple(items(cities), items(automate), items(buildings)));
+			tabs.append(py::make_tuple(items(units)));
+			tabs.append(py::make_tuple(items(routes), items(improvements)));
+			tabs.append(py::make_tuple(items(visibility)));
+			tabs.append(py::make_tuple(items(techs)));
+			return tabs;
+		});
 		host.def("ui_mouse_plot", [&ui] {
 			if (ui.mouseX < 0)
 				return py::make_tuple(ui.mouseX, ui.mouseY);
@@ -1360,6 +1392,10 @@ if _walls:
 				// (a frame late now and then keeps the beat; a long stall starts it again)
 				m_nextMainUpdate = now - m_nextMainUpdate < kMainUpdate ? m_nextMainUpdate + kMainUpdate : now + kMainUpdate;
 				entry.attr("forceScreenUpdate")(py::make_tuple(m_mainId));
+				// (the WorldBuilder's too, as often: Advanced Start's points, the cost here, its
+				// palette again when the game marks it dirty)
+				if (ui.worldBuilder())
+					entry.attr("forceScreenUpdate")(py::make_tuple(py::module_::import("CvScreenEnums").attr("WORLDBUILDER_SCREEN")));
 				// The turn timer's time left, which the original engine draws itself
 				// (CvGameTextMgr::getTurnTimerText; nothing without the timer).
 				CvWString timer;

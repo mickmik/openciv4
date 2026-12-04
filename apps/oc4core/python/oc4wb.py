@@ -144,7 +144,37 @@ def setWBInitialCtrlTabPlacement():
 	_draw()
 def initWBToolAdvancedStartControl(): _fresh('advanced')
 def getWBToolAdvancedStartTabCtrl(): return _ctrls['advanced']
-def addWBAdvancedStartControlTabs(): _draw()
+def addWBAdvancedStartControlTabs():
+	# (Advanced Start's palette, the only one the screen shows then)
+	_ctrls['advanced'].enabled = True
+	_draw()
+
+
+def _asLists(tab):
+	"""Advanced Start's lists in a tab (the game core's, as it gives them to the executable):
+	by the script's list ids, each a list of (id, help, button)."""
+	try:
+		tabs = oc4host.as_lists()
+		return tabs[tab] if 0 <= tab < len(tabs) else ()
+	except Exception:
+		import traceback
+		traceback.print_exc()
+		return ()
+
+
+def _asId(tab, lst, index):
+	"""The type at a palette's index (getASUnit ...), -1 past its list."""
+	lists = _asLists(tab)
+	if 0 <= lst < len(lists) and 0 <= int(index) < len(lists[lst]):
+		return lists[lst][int(index)][0]
+	return -1
+
+
+# The types of Advanced Start's palette items, as the executable gives them to the script.
+def getASUnit(i): return _asId(1, 0, i)
+def getASBuilding(i): return _asId(0, 2, i)
+def getASRoute(i): return _asId(2, 0, i)
+def getASImprovement(i): return _asId(2, 1, i)
 def initWBToolEditCtrl(): _fresh('edit')
 def getWBToolEditTabCtrl(): return _ctrls['edit']
 
@@ -274,6 +304,14 @@ def _items(ctrl):
 				if p.isEverAlive():
 					civ = gc.getCivilizationInfo(p.getCivilizationType())
 					out.append((0, i, civ.getButton(), p.getCivilizationShortDescription(0), sel(0, i)))
+	elif ctrl.kind == 'advanced':
+		try:
+			current, currentList = wb.m_iAdvancedStartCurrentIndexes[tab], wb.m_iAdvancedStartCurrentList[tab]
+		except Exception:
+			current, currentList = -1, -1
+		for l, items in enumerate(_asLists(tab)):
+			for i, (iId, szHelp, szButton) in enumerate(items):
+				out.append((l, i, szButton, szHelp, l == currentList and i == current))
 	elif ctrl.kind == 'edit':
 		plot = getattr(wb, 'm_pActivePlot', 0)
 		if not plot or tab < 1:
@@ -361,6 +399,7 @@ _TITLE_H = 20
 _TAB_SKIN = '@GFC_CtrlTheme_Bitmap_Control_Tab_SkinStyle_Top_Begin_BaseLevel_Single|GFC_CtrlTheme_Bitmap_Control_Tab_Skin_Full_'
 _TITLES = {'player': 'TXT_KEY_WB_PLAYER_MODE', 'map': 'TXT_KEY_WB_MAP_MODE', 'edit': 'TXT_KEY_WB_WORLD_BUILDER_EDIT_CONTROL'}
 _WX, _WY, _WW = 0, 0, 318
+_AS_Y = 115
 _TAB_Y, _TAB_H = 31, 28
 _BODY_X, _BODY_Y = 12, 59
 _GRID_H = 162       # four rows and a half show, as the original's
@@ -389,6 +428,9 @@ def _draw():
 		return
 	_clear(screen)
 	ctrl = _shown()
+	# (Advanced Start's palette under the script's panel, which is at the top left then: its
+	# points, its button to begin the game and the cost here under it)
+	wy = _AS_Y if ctrl is not None and ctrl.kind == 'advanced' else _WY
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	if ctrl is not None:
 		dark = u'<color=%d,%d,%d>' % _ROW_TEXT
@@ -412,37 +454,54 @@ def _draw():
 		# (the window: its inside and its frame under the title bar, the title on the bar)
 		for name, y, h, style in (('OC4WBWindow', _TITLE_H, height - _TITLE_H, _WINDOW_INNER), ('OC4WBFrame', _TITLE_H, height - _TITLE_H, _WINDOW_FRAME),
 				('OC4WBTitleBar', 0, _TITLE_H, _WINDOW_TITLE)):
-			screen.addPanel(_add(name), u'', u'', True, False, _WX, _WY + y, width, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+			screen.addPanel(_add(name), u'', u'', True, False, _WX, wy + y, width, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 			_style(screen, name, style)
 		title = _text(_TITLES.get(ctrl.kind, ''))
+		if ctrl.kind == 'advanced':
+			# (the option's name: Advanced Start)
+			try:
+				title = _u(_gc.getGameOptionInfo(_cpe.GameOptionTypes.GAMEOPTION_ADVANCED_START).getDescription())
+			except Exception:
+				title = u''
 		if title:
-			screen.setLabel(_add('OC4WBTitle'), 'Background', u'<font=3b>' + dark + title + u'</color></font>', 1 << 0, _WX + 6, _WY + 1, -0.3,
+			screen.setLabel(_add('OC4WBTitle'), 'Background', u'<font=3b>' + dark + title + u'</color></font>', 1 << 0, _WX + 6, wy + 1, -0.3,
 				_cpe.FontTypes.TITLE_FONT, general, -1, -1)
 		# the tabs, each as wide as its word
 		x = _WX + 15
 		for i, (name, tw) in enumerate(tabs):
 			tab = _add('OC4WBTabBack%d' % i)
-			screen.addPanel(tab, u'', u'', True, False, x, _WY + _TAB_Y, tw, _TAB_H, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+			screen.addPanel(tab, u'', u'', True, False, x, wy + _TAB_Y, tw, _TAB_H, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 			_style(screen, tab, _TAB_SKIN + ('Select' if i == ctrl.active else 'Default'))
-			screen.setText(_add('OC4WBTab%d' % i, ('tab', ctrl, i)), 'Background', dark + name + u'</color>', 1 << 2, x + tw / 2, _WY + _TAB_Y + 4, -0.3,
+			screen.setText(_add('OC4WBTab%d' % i, ('tab', ctrl, i)), 'Background', dark + name + u'</color>', 1 << 2, x + tw / 2, wy + _TAB_Y + 4, -0.3,
 				_cpe.FontTypes.GAME_FONT, general, -1, -1)
 			x += tw + 1
 		body = _add('OC4WBBody')
-		screen.addPanel(body, u'', u'', True, False, _WX + _BODY_X, _WY + _BODY_Y, body_w, body_h, _cpe.PanelStyles.PANEL_STYLE_IN)
-		y = _WY + _BODY_Y + 4
+		screen.addPanel(body, u'', u'', True, False, _WX + _BODY_X, wy + _BODY_Y, body_w, body_h, _cpe.PanelStyles.PANEL_STYLE_IN)
+		y = wy + _BODY_Y + 4
 		if controls:
 			y = _drawControls(screen, ctrl, _WX + _BODY_X + 8, y, body_w - 16)
 		if items:
 			grid = _add('OC4WBGrid')
 			screen.addScrollPanel(grid, u'', _WX + _BODY_X + 2, y - 2, body_w - 4, _GRID_H, _cpe.PanelStyles.PANEL_STYLE_EXTERNAL)
+			# (Advanced Start's lists each from a new row: a city, its population and culture;
+			# the automation; the buildings)
+			cell, lst = -1, None
 			for k, item in enumerate(items):
-				cx, cy = (k % _COLUMNS) * _CELL, (k // _COLUMNS) * _CELL
+				cell += 1
+				if ctrl.kind == 'advanced' and lst is not None and item[0] != lst and cell % _COLUMNS:
+					cell += _COLUMNS - cell % _COLUMNS
+				lst = item[0]
+				cx, cy = (cell % _COLUMNS) * _CELL, (cell // _COLUMNS) * _CELL
 				if item[4]:
 					screen.attachPanelAt(grid, _add('OC4WBSel%d' % k), u'', u'', False, False, _cpe.PanelStyles.PANEL_STYLE_HUD_HELP, cx - 2, cy - 2, _CELL - 1, _CELL - 1,
 						general, -1, -1)
 				name = 'OC4WBItem%d' % k
 				if item[2]:
 					screen.setImageButtonAt(_add(name, ('item', ctrl, item)), grid, item[2], cx, cy, _ICON, _ICON, general, -1, -1)
+					if ctrl.kind == 'advanced':
+						w = screen._s.get(name)
+						if w is not None:
+							w.help = item[3]
 				else:
 					screen.setTextAt(_add(name, ('item', ctrl, item)), grid, item[3][:6], 0, cx, cy + 8, -0.3, _cpe.FontTypes.SMALL_FONT, general, -1, -1)
 	if _flyout is not None and _flyout.items:
@@ -560,5 +619,6 @@ def _save():
 for _name in ('initWBToolPlayerControl', 'getWBToolNormalPlayerTabCtrl', 'addWBPlayerControlTabs', 'getWBToolNormalMapTabCtrl',
 		'setWBInitialCtrlTabPlacement', 'initWBToolAdvancedStartControl', 'getWBToolAdvancedStartTabCtrl', 'addWBAdvancedStartControlTabs',
 		'initWBToolEditCtrl', 'getWBToolEditTabCtrl', 'initWBToolEditCtrlTab', 'refreshWBEditCtrlReligionButtons',
-		'refreshWBEditCtrlCorporationButtons', 'isMouseOverGameSurface', 'setFocusToCVG', 'getWBSaveExtension', 'CyGFlyoutMenu'):
+		'refreshWBEditCtrlCorporationButtons', 'isMouseOverGameSurface', 'setFocusToCVG', 'getWBSaveExtension', 'CyGFlyoutMenu',
+		'getASUnit', 'getASBuilding', 'getASRoute', 'getASImprovement'):
 	setattr(_cpe, _name, globals()[_name])
