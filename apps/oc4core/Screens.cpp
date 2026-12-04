@@ -97,6 +97,7 @@ namespace oc4::host
 		constexpr int kTurnLogScreen = 31001; // python/oc4turnlog.py's
 		constexpr int kOptionsScreen = 31002; // python/oc4options.py's
 		constexpr int kNetScreen = 31003;     // python/oc4net.py's
+		constexpr int kSignScreen = 31004;    // python/oc4sign.py's
 
 		std::string narrow(py::handle o)
 		{
@@ -553,6 +554,8 @@ namespace oc4::host
 		// Multiplayer: whether this game is one; a line said to all, the team or a player; whether a
 		// player flashes in the scoreboard (it asked to talk).
 		host.def("is_multiplayer", [] { return Net::get().active(); });
+		// A sign of the active player's, from its dialog (oc4sign.py): for its team, in every game.
+		host.def("sign_send", [&utility](int x, int y, py::object text) { utility.sendSign(x, y, toWide(text)); });
 		host.def("chat_send", [](py::object text, int target) {
 			const std::wstring line = toWide(text);
 			if (!line.empty())
@@ -939,6 +942,18 @@ if _walls:
 			for (const int seat : seats)
 				who.append(seat);
 			py::module_::import("oc4net").attr("show")(kind, who);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	void Screens::askSign(int x, int y, const std::wstring& caption)
+	{
+		try
+		{
+			py::module_::import("oc4sign").attr("ask")(x, y, wide(caption));
 		}
 		catch (py::error_already_set& e)
 		{
@@ -1734,7 +1749,7 @@ if _walls:
 		try
 		{
 			// (the host's own screens: the menu's, the turn log's)
-			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : it.screen == kNetScreen ? "oc4net" : m_menu ? "oc4menu" :
+			const char* handler = it.name.starts_with("OC4WB") ? "oc4wb" : it.screen == kOptionsScreen ? "oc4options" : it.screen == kNetScreen ? "oc4net" : it.screen == kSignScreen ? "oc4sign" : m_menu ? "oc4menu" :
 				it.screen == kTurnLogScreen ? "oc4turnlog" : "CvScreensInterface";
 			// The name's first digits are its item id, and what comes before them its function
 			// ("CityTab2": "CityTab", 2; a name without them 0, as BUG's domestic advisor finds its

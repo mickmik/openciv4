@@ -80,6 +80,7 @@
 #include "CvGlobals.h"
 #include "CvInitCore.h"
 #include "CvMap.h"
+#include "CvMessageControl.h"
 #include "CvSelectionGroup.h"
 #include "FInputDevice.h"
 #include "CvPlayerAI.h"
@@ -497,13 +498,13 @@ namespace
 		return std::ranges::find(kScreens, control) != std::end(kScreens);
 	}
 
-	// Of the game's controls, those the host can do: all but the multiplayer game's administration,
-	// pings and the map's signs; its chat (Tab, Shift+Tab: the turn log, to write) in a multiplayer game.
+	// Of the game's controls, those the host can do: all but the multiplayer game's administration;
+	// its chat (Tab, Shift+Tab: the turn log, to write) in a multiplayer game.
 	bool playableControl(std::string_view control)
 	{
 		if ((control == "CONTROL_CHAT_ALL" || control == "CONTROL_CHAT_TEAM") && host::Net::get().active())
 			return true;
-		static constexpr std::string_view kNot[] = { "CONTROL_PING", "CONTROL_SIGN", "CONTROL_CHAT_ALL", "CONTROL_CHAT_TEAM", "CONTROL_ADMIN_DETAILS",
+		static constexpr std::string_view kNot[] = { "CONTROL_CHAT_ALL", "CONTROL_CHAT_TEAM", "CONTROL_ADMIN_DETAILS",
 			"CONTROL_DIPLOMACY", "CONTROL_ORTHO_CAMERA", "CONTROL_CYCLE_CAMERA_FLYING_MODES", "CONTROL_FLYING_CAMERA", "CONTROL_MOUSE_FLYING_CAMERA" };
 		return std::ranges::find(kNot, control) == std::end(kNot);
 	}
@@ -1553,6 +1554,30 @@ namespace
 						own = true;
 					click.right = ui.getInterfaceMode() == INTERFACEMODE_SELECTION && head && !own;
 				}
+				// A ping, a sign (P, Alt+S): the plot for the team, as the original's (a plot it does
+				// not know: none); the sign's caption asked first.
+				if (const InterfaceModeTypes mode = ui.getInterfaceMode(); mode == INTERFACEMODE_PING || mode == INTERFACEMODE_SIGN)
+				{
+					if (!click.right && plot->isRevealed(GC.getGame().getActiveTeam(), false))
+					{
+						if (mode == INTERFACEMODE_PING)
+							CvMessageControl::getInstance().sendPing(plot->getX(), plot->getY());
+						else
+						{
+							std::wstring caption;
+							{
+								host::Engine& signs = utility.engine();
+								std::lock_guard lock(signs.marksMutex);
+								for (const host::Engine::Sign& s : signs.signs)
+									if (s.core && s.x == plot->getX() && s.y == plot->getY() && s.player == me)
+										caption = s.caption;
+							}
+							screens.askSign(plot->getX(), plot->getY(), caption);
+						}
+					}
+					ui.setInterfaceMode(INTERFACEMODE_SELECTION);
+					continue;
+				}
 				// The interface mode wants a plot: its mission there (a right click leaves it).
 				if (const InterfaceModeTypes mode = ui.getInterfaceMode(); mode != INTERFACEMODE_SELECTION)
 				{
@@ -1732,6 +1757,10 @@ namespace
 				}
 				for (const auto& s : signs)
 				{
+					// (a player's sign: for its team, as the original's)
+					if (s.core && s.player >= 0 && s.player < GC.getMAX_PLAYERS() &&
+						GET_PLAYER(static_cast<PlayerTypes>(s.player)).getTeam() != GC.getGame().getActiveTeam())
+						continue;
 					const auto [x, y] = s.core ? host::windowPlot({ s.x, s.y }) : std::pair{ s.x, s.y };
 					shownMarks.signs.push_back({ x, y, host::gameMarkup(s.caption.c_str()), { 1, 0.95f, 0.75f } });
 				}

@@ -362,6 +362,7 @@ namespace oc4::host
 		void sendPause(int iPauseID) override;
 		void sendMPRetire() override;
 		void sendPopup(PlayerTypes ePlayer, CvPopupInfo* pInfo) override;
+		void sendSign(int x, int y, const std::wstring& caption);
 		// The modifier keys of the player's input being handled (set by the host around it; the
 		// game's actions read them: Shift queues a mission, Alt applies to the whole stack).
 		// A single player game: everyone is connected.
