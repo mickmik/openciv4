@@ -5313,7 +5313,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->drawPromotionGlows(frustum);
 			// (the selection rings under the units: the figures on them cover them)
 			m->ringsDrawn = m->drawRings();
+			m->renderer.setOccluding(false);
 			m->drawInstances(m->units, frustum, true);
+			m->renderer.setOccluding(true);
 			if (options.flags)
 				m->drawFlags(frustum);
 			if (options.flags && options.healthBars && m->renderer.camera().distance > m->map.cameraMinDistance + 0.5f &&

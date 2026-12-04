@@ -376,6 +376,7 @@ namespace oc4::scene
 			{
 				Material m;
 				m.shaderName = geom.shaderName;
+				m.mechTeamColor = geom.shaderName.starts_with("TCiv4Mech");
 				if (p.material)
 				{
 					m.ambient = p.material->ambient;
