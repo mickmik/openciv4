@@ -120,7 +120,12 @@ namespace oc4::host
 			std::string handicap;
 			bool ready = false;
 		};
-		void setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players);
+		void setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players,
+			int edits = 0);
+		// The host, in the room: the game as it changed it there (the custom page again), once;
+		// and the page again, saying why, when the game cannot start from it.
+		std::optional<NewGameSettings> takeLobbySettings();
+		void lobbySettingsRefused(const std::string& why);
 		std::optional<LobbyPick> takeLobbyPick();
 		std::optional<std::string> takeLobbySaid();
 		std::optional<int> takeLobbyKick(); // (the host's: a seat whose player it sends away)

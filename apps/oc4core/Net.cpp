@@ -567,6 +567,20 @@ namespace oc4::host
 			m_links.front()->send(kLobbyChat, b);
 	}
 
+	void Net::changeLobby(int players, std::string summary)
+	{
+		std::lock_guard lock(m_mutex);
+		m_lobby.players = players;
+		m_lobby.summary = std::move(summary);
+		++m_lobby.edits;
+		for (LobbySeat& seat : m_lobby.seats)
+			if (seat.seat != 0)
+				seat.pick.ready = false;
+		for (auto& link : m_links)
+			link->pick.ready = false;
+		m_lobbyChanged = true;
+	}
+
 	bool Net::lobbyFrame()
 	{
 		// (who comes: at most one a frame, the window's frames between)
@@ -656,6 +670,7 @@ namespace oc4::host
 			for (const std::string& line : m_lobby.chat)
 				putText(b, line);
 			put32(b, uint32_t(m_lobby.players));
+			put32(b, uint32_t(m_lobby.edits));
 			link->send(kLobby, b);
 		}
 		return true;
@@ -927,6 +942,8 @@ namespace oc4::host
 					lobby.players = int(c.u32());
 					if (!c.ok)
 						break;
+					if (c.at < payload.size())
+						lobby.edits = int(c.u32());
 				}
 				std::lock_guard lock(m_mutex);
 				m_lobby = std::move(lobby);
