@@ -79,6 +79,11 @@ namespace oc4::host
 		void shownYields(const class CvPlot& plot, int index, bool everything, int activeTeam, uint8_t (&yields)[3]);
 		void loadFlagScale();
 		void loadAttachables(render::MapSnapshot& s);
+		// The formations (the game core loads them; the engine lays the figures out by them),
+		// and each unit type's formation type, from CIV4UnitInfos.xml (CvUnitInfo's accessor
+		// is not exported to the engine).
+		void loadFormations(render::MapSnapshot& s);
+		std::unordered_map<std::string, std::string> m_formationOfUnit;
 	public:
 		// The cities with the Great Wall (their plots, the map's): the wall along their owners'
 		// borders on their landmasses.
