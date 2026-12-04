@@ -77,7 +77,8 @@ def show(title, maps, folders, message='', page='', mods=()):
 	played) on the page given ('new', 'custom', 'load' or 'multi'; else the load page), saying it.
 	The page 'wait' is a multiplayer game's waiting room (setWaiting)."""
 	_state['title'] = _u(title)
-	_state['maps'] = sorted([_u(m) for m in maps], key=lambda m: m.lower())
+	if maps or page != 'wait': # (the waiting room keeps the menu's: the host changes the game there)
+		_state['maps'] = sorted([_u(m) for m in maps], key=lambda m: m.lower())
 	_state['folders'] = [(_u(f), _u(l)) for f, l in folders]
 	_state['mods'] = [(_u(f), _u(w)) for f, w in mods]
 	_state['modRow'] = 0
@@ -120,6 +121,9 @@ def takeChoice():
 
 
 def escape():
+	if _state.get('roomEdit') and _state['page'] == 'custom':
+		_roomEditCancel()
+		return True
 	if _state['page'] == 'wait':
 		# (the waiting room's way out is its Cancel)
 		_state['choice'] = ('exit',)
@@ -344,7 +348,7 @@ def setWaiting(role, headline, lines, address, here, players):
 # choices, and the host's Launch once everyone is there and ready (the program reads them:
 # takeLobbyPick, takeLobbySaid, takeLobbyLaunch).
 
-def setLobby(seats, mine, launchable, summary=u'', chat=(), players=0):
+def setLobby(seats, mine, launchable, summary=u'', chat=(), players=0, edits=0):
 	rows = [(int(s), bool(h), _u(l), _u(c), int(t), _u(hc), bool(r)) for s, h, l, c, t, hc, r in seats]
 	lines = []
 	for line in chat:
@@ -354,9 +358,15 @@ def setLobby(seats, mine, launchable, summary=u'', chat=(), players=0):
 		except ValueError:
 			pass
 	lobby = {'seats': rows, 'mine': int(mine), 'launchable': bool(launchable), 'summary': _u(summary), 'chat': lines,
-		'players': max(int(players), len(rows))}
+		'players': max(int(players), len(rows)), 'edits': int(edits)}
 	if not lobby['seats']:
 		lobby = None
+	was = _state.get('lobby')
+	if lobby and was and lobby['edits'] > was.get('edits', 0) and lobby['mine'] != 0 and _state.get('lobbyMine'):
+		# (the host changed the game: this player chooses again whether it is ready, as in the original)
+		_state['lobby'] = lobby
+		_lobbyChose(ready=False)
+		_state['lobby'] = was
 	if lobby != _state.get('lobby'):
 		_state['lobby'] = lobby
 		if not lobby:
@@ -390,6 +400,32 @@ def takeTakeover():
 	seat = _state.get('takeoverChosen')
 	_state['takeoverChosen'] = None
 	return seat
+
+
+def takeLobbySettings():
+	settings = _state.get('lobbySettings')
+	_state['lobbySettings'] = None
+	return settings
+
+
+def lobbySettingsRefused(why):
+	"""The game the host changed in the room cannot start so: its page again, saying why."""
+	_state['roomEdit'] = True
+	_state['message'] = _u(why)
+	_state['page'] = 'custom'
+	if _state['up']:
+		_draw()
+
+
+def _roomEditCancel():
+	"""Back to the room without the changes."""
+	import copy
+	if _state.get('roomCustom') is not None:
+		_state['custom'] = copy.deepcopy(_state['roomCustom'])
+	_state['roomEdit'] = False
+	_state['message'] = u''
+	_state['page'] = 'wait'
+	_draw()
 
 
 def takeLobbyKick():
@@ -604,13 +640,15 @@ def _waitPage(screen, W, H):
 	if lobby and room['role'] == u'host':
 		# (Launch once everyone is there and ready; Cancel beside it)
 		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), x + 30, y + h - 62, 200)
+		# (the host changes the game here, as in the original's staging room)
+		_button(screen, 'MenuWaitEdit', _own(u'Change the game', u'Modifier la partie'), x + 250, y + h - 62, 240)
 		if lobby['launchable']:
 			_button(screen, 'MenuWaitLaunch', _t('TXT_KEY_MAIN_MENU_LAUNCH', u'Launch!'), x + w - 230, y + h - 62, 200)
 		else:
 			here = len([1 for s in lobby['seats'] if s[1]]) == len(lobby['seats'])
 			hint = here and _t('TXT_KEY_MAIN_MENU_NOT_READY_DESC', u'Cannot launch game until all players are ready.') or \
 				_own(u'Launch once everyone is here', u'Lancer quand tout le monde est l\xe0')
-			_label(screen, 'MenuWaitLaunchHint', u'<color=150,150,150>' + hint + u'</color>', x + w - 30, y + h - 52, 2, 1 << 1)
+			_label(screen, 'MenuWaitLaunchHint', u'<color=150,150,150>' + hint + u'</color>', x + w - 30, y + h - 92, 2, 1 << 1)
 	else:
 		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), W / 2 - 100, y + h - 62, 200)
 
@@ -1231,8 +1269,13 @@ def _customPage(screen, W, H):
 
 	if _state['message']:
 		_label(screen, 'CGMessage', u'<color=255,96,96>' + _state['message'] + u'</color>', W / 2, y + h - 52, 2, 1 << 2)
-	_button(screen, 'MenuCustomLaunch', _t('TXT_KEY_MAIN_MENU_LAUNCH', u'Launch!'), x + w - 230, y + h - 60, 200)
-	_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 60, 200)
+	if _state.get('roomEdit'):
+		# (changing the game from the room: back to it, with the changes or without)
+		_button(screen, 'MenuCustomLaunch', _own(u'Back to the room', u'Retour \xe0 la salle'), x + w - 260, y + h - 60, 230)
+		_button(screen, 'MenuBack', _own(u'Cancel', u'Annuler'), x + 30, y + h - 60, 200)
+	else:
+		_button(screen, 'MenuCustomLaunch', _t('TXT_KEY_MAIN_MENU_LAUNCH', u'Launch!'), x + w - 230, y + h - 60, 200)
+		_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 60, 200)
 
 
 def _victories():
@@ -1394,6 +1437,14 @@ def _customLaunch():
 		if 'MPOPTION_TURN_TIMER' in c['mpOptions'] and c.get('turnTimer'):
 			settings['turnTimer'] = str(c['turnTimer'])
 	_writeCustomFile(c)
+	if _state.get('roomEdit'):
+		# (from the room: the program tells the players; the room again)
+		_state['lobbySettings'] = settings
+		_state['roomEdit'] = False
+		_state['message'] = u''
+		_state['page'] = 'wait'
+		_draw()
+		return
 	_state['choice'] = ('new', settings)
 
 
@@ -1544,6 +1595,15 @@ def handleInput(args):
 			_keepAddress(_state['address'])
 			_state['choice'] = ('join', _state['address'].encode('utf-8'))
 		return 1
+	elif function == 'MenuBack' and _state.get('roomEdit') and _state['page'] == 'custom':
+		_roomEditCancel()
+		return 1
+	elif function == 'MenuWaitEdit':
+		import copy
+		_state['roomCustom'] = copy.deepcopy(_custom())
+		_state['roomEdit'] = True
+		_state['message'] = u''
+		_state['page'] = 'custom'
 	elif function == 'MenuBack':
 		_state['message'] = u''
 		_keepPicks()

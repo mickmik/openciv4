@@ -2392,7 +2392,7 @@ namespace
 				for (const host::Net::LobbySeat& seat : lobby->seats)
 					rows.push_back({ seat.seat, seat.here, seat.pick.leader, seat.pick.civilization, seat.pick.team, seat.pick.handicap, seat.pick.ready });
 			m_screens.setLobby(rows, lobby ? lobby->mine : -1, launchable, lobby ? lobby->summary : std::string(), lobby ? lobby->chat : std::vector<std::string>{},
-				lobby ? lobby->players : 0);
+				lobby ? lobby->players : 0, lobby ? lobby->edits : 0);
 		}
 		// What this player chose, said, asked for in it since the last frame (into Net's room).
 		void pass(host::Net& net)
@@ -2405,6 +2405,9 @@ namespace
 				net.kick(*kick);
 		}
 		bool takeLaunch() { return m_screens.takeLobbyLaunch(); }
+		// The host's: the game as it changed it in the room; or why it cannot start from it.
+		std::optional<host::NewGameSettings> takeSettings() { return m_screens.takeLobbySettings(); }
+		void settingsRefused(const std::string& why) { m_screens.lobbySettingsRefused(why); }
 		// A game under way: the AI's seats this player may take over, and the one it chose.
 		void setTakeover(const std::vector<std::pair<int, std::string>>& seats) { m_screens.setTakeover(seats); }
 		std::optional<int> takeTakeover() { return m_screens.takeTakeover(); }
@@ -2450,7 +2453,9 @@ namespace
 	// into the game's slots (the host's into its own); then the others are told to join again, and
 	// the game is made, saved and hosted from its save as before. False when the host gives up
 	// (why: what to say then, if anything).
-	bool hostLobby(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title, Options& played, std::string& why)
+	// (check: throws when a game cannot start from the settings the host changed them to in the room)
+	bool hostLobby(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title, Options& played, std::string& why,
+		const std::function<void(const host::NewGameSettings&)>& check)
 	{
 		const bool french = utility.getCurrentLanguage() == 1;
 		host::Net& net = host::Net::get();
@@ -2486,38 +2491,43 @@ namespace
 			render::MapWindow::copyText(said.address);
 		// (the host's choice: its page's; the game, in a line, for the others to see; as many teams
 		// as players, the AI's too)
+		const auto slot0 = played.game.slots.find(0);
 		const host::NewGameSettings& game = played.game;
-		const auto slot0 = game.slots.find(0);
 		host::Net::LobbyPick hostPick;
 		hostPick.leader = slot0 != game.slots.end() && !slot0->second.leader.empty() ? slot0->second.leader : game.leader;
 		hostPick.civilization = slot0 != game.slots.end() && !slot0->second.civilization.empty() ? slot0->second.civilization : game.civilization;
 		hostPick.team = slot0 != game.slots.end() ? slot0->second.team : -1;
 		hostPick.handicap = game.handicap;
 		hostPick.ready = true;
-		const auto described = [](auto&& info) { return host::gameText(info.getDescription()); };
-		const auto infoOf = [](const std::string& type) { return type.empty() ? -1 : GC.getInfoTypeForString(type.c_str(), true); };
-		std::string summary = game.mapScript;
-		if (const int w = infoOf(game.worldSize); w >= 0)
-			summary += ", " + described(GC.getWorldInfo(static_cast<WorldSizeTypes>(w)));
-		if (const int c = infoOf(game.climate); c >= 0)
-			summary += ", " + described(GC.getClimateInfo(static_cast<ClimateTypes>(c)));
-		if (const int l = infoOf(game.seaLevel); l >= 0)
-			summary += ", " + described(GC.getSeaLevelInfo(static_cast<SeaLevelTypes>(l)));
-		if (const int sp = infoOf(game.gameSpeed); sp >= 0)
-			summary += ", " + described(GC.getGameSpeedInfo(static_cast<GameSpeedTypes>(sp)));
-		if (const int e = infoOf(game.era); e >= 0)
-			summary += ", " + described(GC.getEraInfo(static_cast<EraTypes>(e)));
-		for (const std::string& option : game.mpOptions)
-			if (const int o = infoOf(option); o >= 0)
-				summary += ", " + described(GC.getMPOptionInfo(static_cast<MultiplayerOptionTypes>(o)));
-		int players = game.players;
-		if (players <= 0)
+		// (the game in a line, and as many teams as players, the AI's too)
+		const auto describe = [&](const host::NewGameSettings& game) {
+			const auto described = [](auto&& info) { return host::gameText(info.getDescription()); };
+			const auto infoOf = [](const std::string& type) { return type.empty() ? -1 : GC.getInfoTypeForString(type.c_str(), true); };
+			std::string summary = game.mapScript;
 			if (const int w = infoOf(game.worldSize); w >= 0)
-				players = GC.getWorldInfo(static_cast<WorldSizeTypes>(w)).getDefaultPlayers();
-		for (const auto& [slot, set] : game.slots)
-			if (set.status != host::SlotSetting::Status::Closed)
-				players = std::max(players, slot + 1);
-		players = std::max(players, played.humans);
+				summary += ", " + described(GC.getWorldInfo(static_cast<WorldSizeTypes>(w)));
+			if (const int c = infoOf(game.climate); c >= 0)
+				summary += ", " + described(GC.getClimateInfo(static_cast<ClimateTypes>(c)));
+			if (const int l = infoOf(game.seaLevel); l >= 0)
+				summary += ", " + described(GC.getSeaLevelInfo(static_cast<SeaLevelTypes>(l)));
+			if (const int sp = infoOf(game.gameSpeed); sp >= 0)
+				summary += ", " + described(GC.getGameSpeedInfo(static_cast<GameSpeedTypes>(sp)));
+			if (const int e = infoOf(game.era); e >= 0)
+				summary += ", " + described(GC.getEraInfo(static_cast<EraTypes>(e)));
+			for (const std::string& option : game.mpOptions)
+				if (const int o = infoOf(option); o >= 0)
+					summary += ", " + described(GC.getMPOptionInfo(static_cast<MultiplayerOptionTypes>(o)));
+			int players = game.players;
+			if (players <= 0)
+				if (const int w = infoOf(game.worldSize); w >= 0)
+					players = GC.getWorldInfo(static_cast<WorldSizeTypes>(w)).getDefaultPlayers();
+			for (const auto& [slot, set] : game.slots)
+				if (set.status != host::SlotSetting::Status::Closed)
+					players = std::max(players, slot + 1);
+			players = std::max(players, played.humans);
+			return std::pair{ players, summary };
+		};
+		const auto [players, summary] = describe(game);
 		net.openLobby(played.humans, players, hostPick, summary);
 		bool launched = false;
 		while (!gaveUp && !launched)
@@ -2536,6 +2546,21 @@ namespace
 			room.set("host", said.headline, said.lines, said.address, here, played.humans);
 			room.setLobby(lobby, everyone && ready);
 			room.pass(net);
+			// (the host changed the game: everyone sees it, and chooses again whether they are ready)
+			if (auto settings = room.takeSettings())
+				try
+				{
+					check(*settings);
+					played.game = std::move(*settings);
+					const auto [nowPlayers, nowSummary] = describe(played.game);
+					std::printf("  multiplayer: the host changed the game: %s\n", nowSummary.c_str());
+					net.changeLobby(nowPlayers, nowSummary);
+				}
+				catch (const std::exception& e)
+				{
+					std::printf("  multiplayer: the game cannot start so: %s\n", e.what());
+					room.settingsRefused(e.what());
+				}
 			launched = room.takeLaunch() && everyone && ready;
 			if (!launched)
 			{
@@ -3152,7 +3177,8 @@ int wmain(int argc, wchar_t** argv)
 							// (a multiplayer game: its room first, where each player chooses a leader)
 							if (played.hostPort > 0)
 							{
-								if (!hostLobby(opt, *menuWindow, utility, title, played, message))
+								if (!hostLobby(opt, *menuWindow, utility, title, played, message,
+										[&](const host::NewGameSettings& game) { session.checkNewGame(game); }))
 								{
 									menuOpt.menuPage = "multi";
 									continue;

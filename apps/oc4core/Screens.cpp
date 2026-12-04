@@ -847,7 +847,13 @@ if _walls:
 		}
 	}
 
-	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players)
+	namespace
+	{
+		NewGameSettings readNewGame(const py::dict& d); // (below)
+	}
+
+	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players,
+		int edits)
 	{
 		if (!m_menu)
 			return;
@@ -859,7 +865,39 @@ if _walls:
 			py::list lines;
 			for (const std::string& line : chat)
 				lines.append(py::bytes(line));
-			py::module_::import("oc4menu").attr("setLobby")(rows, mine, launchable, py::bytes(summary), lines, players);
+			py::module_::import("oc4menu").attr("setLobby")(rows, mine, launchable, py::bytes(summary), lines, players, edits);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	std::optional<NewGameSettings> Screens::takeLobbySettings()
+	{
+		if (!m_menu)
+			return std::nullopt;
+		try
+		{
+			const py::object settings = py::module_::import("oc4menu").attr("takeLobbySettings")();
+			if (settings.is_none())
+				return std::nullopt;
+			return readNewGame(settings.cast<py::dict>());
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return std::nullopt;
+		}
+	}
+
+	void Screens::lobbySettingsRefused(const std::string& why)
+	{
+		if (!m_menu)
+			return;
+		try
+		{
+			py::module_::import("oc4menu").attr("lobbySettingsRefused")(py::bytes(why));
 		}
 		catch (py::error_already_set& e)
 		{
@@ -1043,6 +1081,77 @@ if _walls:
 		}
 	}
 
+	namespace
+	{
+		// The custom page's game (oc4menu._customLaunch's dict).
+		NewGameSettings readNewGame(const py::dict& d)
+		{
+			NewGameSettings game;
+			const auto text = [&](const char* key, std::string& to) {
+				if (d.contains(key))
+					to = d[key].cast<std::string>();
+			};
+			text("map", game.mapScript);
+			text("size", game.worldSize);
+			text("climate", game.climate);
+			text("sea", game.seaLevel);
+			text("era", game.era);
+			text("speed", game.gameSpeed);
+			text("handicap", game.handicap);
+			text("civ", game.civilization);
+			text("leader", game.leader);
+			if (d.contains("seed"))
+				game.seed = d["seed"].cast<unsigned>();
+			if (d.contains("players"))
+				game.players = d["players"].cast<int>();
+			if (d.contains("advancedStartPoints"))
+				game.advancedStartPoints = d["advancedStartPoints"].cast<int>();
+			// {GAMEOPTION_...: on}, [VICTORY_...], {option: value}, {slot: {status, civ, leader, team}}
+			if (d.contains("options"))
+				for (const auto& [name, on] : d["options"].cast<py::dict>())
+					game.options.emplace_back(name.cast<std::string>(), on.cast<bool>());
+			if (d.contains("victories"))
+			{
+				for (const py::handle v : d["victories"])
+					game.victories.push_back(v.cast<std::string>());
+				if (game.victories.empty())
+					game.victories.push_back("NONE");
+			}
+			if (d.contains("mapOptions"))
+				for (const auto& [option, value] : d["mapOptions"].cast<py::dict>())
+					game.mapOptions[option.cast<int>()] = value.cast<int>();
+			if (d.contains("slots"))
+				for (const auto& [slot, value] : d["slots"].cast<py::dict>())
+				{
+					const py::dict v = value.cast<py::dict>();
+					SlotSetting set;
+					const std::string status = v.contains("status") ? v["status"].cast<std::string>() : "ai";
+					set.status = status == "human" ? SlotSetting::Status::Human
+						: status == "closed"       ? SlotSetting::Status::Closed
+												   : SlotSetting::Status::AI;
+					if (v.contains("civ"))
+						set.civilization = v["civ"].cast<std::string>();
+					if (v.contains("leader"))
+						set.leader = v["leader"].cast<std::string>();
+					if (v.contains("team"))
+						set.team = v["team"].cast<int>();
+					if (v.contains("handicap"))
+						set.handicap = v["handicap"].cast<std::string>();
+					game.slots[slot.cast<int>()] = std::move(set);
+				}
+			// [MPOPTION_...]: a game to host, its multiplayer options (the staging room's)
+			if (d.contains("mpOptions"))
+			{
+				game.mpChosen = true;
+				for (const py::handle o : d["mpOptions"])
+					game.mpOptions.push_back(o.cast<std::string>());
+			}
+			if (d.contains("turnTimer"))
+				game.turnTimer = d["turnTimer"].cast<std::string>();
+			return game;
+		}
+	}
+
 	std::optional<MenuChoice> Screens::takeMenuChoice()
 	{
 		if (!m_menu)
@@ -1079,67 +1188,7 @@ if _walls:
 			{
 				choice.kind = MenuChoice::Kind::NewGame;
 				const py::dict d = t[1].cast<py::dict>();
-				const auto text = [&](const char* key, std::string& to) {
-					if (d.contains(key))
-						to = d[key].cast<std::string>();
-				};
-				text("map", choice.game.mapScript);
-				text("size", choice.game.worldSize);
-				text("climate", choice.game.climate);
-				text("sea", choice.game.seaLevel);
-				text("era", choice.game.era);
-				text("speed", choice.game.gameSpeed);
-				text("handicap", choice.game.handicap);
-				text("civ", choice.game.civilization);
-				text("leader", choice.game.leader);
-				if (d.contains("seed"))
-					choice.game.seed = d["seed"].cast<unsigned>();
-				if (d.contains("players"))
-					choice.game.players = d["players"].cast<int>();
-				if (d.contains("advancedStartPoints"))
-					choice.game.advancedStartPoints = d["advancedStartPoints"].cast<int>();
-				// {GAMEOPTION_...: on}, [VICTORY_...], {option: value}, {slot: {status, civ, leader, team}}
-				if (d.contains("options"))
-					for (const auto& [name, on] : d["options"].cast<py::dict>())
-						choice.game.options.emplace_back(name.cast<std::string>(), on.cast<bool>());
-				if (d.contains("victories"))
-				{
-					for (const py::handle v : d["victories"])
-						choice.game.victories.push_back(v.cast<std::string>());
-					if (choice.game.victories.empty())
-						choice.game.victories.push_back("NONE");
-				}
-				if (d.contains("mapOptions"))
-					for (const auto& [option, value] : d["mapOptions"].cast<py::dict>())
-						choice.game.mapOptions[option.cast<int>()] = value.cast<int>();
-				if (d.contains("slots"))
-					for (const auto& [slot, value] : d["slots"].cast<py::dict>())
-					{
-						const py::dict v = value.cast<py::dict>();
-						SlotSetting set;
-						const std::string status = v.contains("status") ? v["status"].cast<std::string>() : "ai";
-						set.status = status == "human" ? SlotSetting::Status::Human
-							: status == "closed"       ? SlotSetting::Status::Closed
-													   : SlotSetting::Status::AI;
-						if (v.contains("civ"))
-							set.civilization = v["civ"].cast<std::string>();
-						if (v.contains("leader"))
-							set.leader = v["leader"].cast<std::string>();
-						if (v.contains("team"))
-							set.team = v["team"].cast<int>();
-						if (v.contains("handicap"))
-							set.handicap = v["handicap"].cast<std::string>();
-						choice.game.slots[slot.cast<int>()] = std::move(set);
-					}
-				// [MPOPTION_...]: a game to host, its multiplayer options (the staging room's)
-				if (d.contains("mpOptions"))
-				{
-					choice.game.mpChosen = true;
-					for (const py::handle o : d["mpOptions"])
-						choice.game.mpOptions.push_back(o.cast<std::string>());
-				}
-				if (d.contains("turnTimer"))
-					choice.game.turnTimer = d["turnTimer"].cast<std::string>();
+				choice.game = readNewGame(d);
 				if (d.contains("host"))
 					choice.host = d["host"].cast<int>();
 			}

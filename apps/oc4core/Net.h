@@ -91,6 +91,7 @@ namespace oc4::host
 			std::string summary;           // (UTF-8)
 			std::vector<std::string> chat; // (UTF-8: the seat (0 the host), \x1f, the line)
 			int players = 0;               // (the game's players, the AI's too: as many teams to choose from)
+			int edits = 0;                 // (how many times the host changed the game in the room)
 		};
 		// The host, listening already: the room for this many players in all, the host's choice
 		// first; then, each frame, lobbyFrame takes who comes and goes and what they choose, and
@@ -98,6 +99,9 @@ namespace oc4::host
 		// seats (Notice::Rehost: the game is made, then hosted from its save) and closes it.
 		void openLobby(int humans, int players, LobbyPick host, std::string summary);
 		bool lobbyFrame();
+		// The host changed the game in the room, as in the original's staging room: its players
+		// and its summary again, and nobody is ready any more (each player chooses again).
+		void changeLobby(int players, std::string summary);
 		void launchLobby();
 		// Either: this player's choice (a player's goes to the host). The room as it is now (a
 		// player's: as the host last told; none without a room, or before it is told).
