@@ -507,10 +507,27 @@ namespace oc4::anim
 				const std::string type = f.typeOf(r);
 				r = ctrl->nextController;
 				const auto* interp = f.get<NiObject>(ctrl->interpolator);
-				if (!interp)
-					continue; // older files keep their keys in the controller's data
+				// (older files, Civilization IV's own 4.2.2 ones, keep their keys in the
+				// controller's data: a material color controller's color in its flags)
+				const auto* legacy = interp ? nullptr : f.get<NiObject>(ctrl->data);
+				if (!interp && !legacy)
+					continue;
 				bool used = true;
-				if (onProperty && type == "NiTextureTransformController" && isFloatInterpolator(interp) && ctrl->operation < uint32_t(UvOp::Count))
+				if (legacy)
+				{
+					static constexpr MaterialTarget kColors[] = { MaterialTarget::Ambient, MaterialTarget::Diffuse, MaterialTarget::Specular, MaterialTarget::Emissive };
+					if (onProperty && type == "NiAlphaController" && f.get<NiFloatData>(ctrl->data))
+						s.m_materials.push_back({ node, MaterialTarget::Alpha, 0, UvOp::TranslateU, nullptr, legacy });
+					else if (onProperty && type == "NiMaterialColorController" && f.get<NiPosData>(ctrl->data))
+						s.m_materials.push_back({ node, kColors[(ctrl->flags >> 4) & 3], 0, UvOp::TranslateU, nullptr, legacy });
+					else if (!onProperty && (type == "NiKeyframeController" || type == "NiTransformController") && f.get<NiTransformData>(ctrl->data))
+						s.m_transforms.push_back({ node, nullptr, legacy });
+					else if (!onProperty && type == "NiVisController" && f.get<NiBoolData>(ctrl->data))
+						s.m_visibility.push_back({ node, nullptr, legacy });
+					else
+						used = false;
+				}
+				else if (onProperty && type == "NiTextureTransformController" && isFloatInterpolator(interp) && ctrl->operation < uint32_t(UvOp::Count))
 					s.m_materials.push_back({ node, MaterialTarget::Uv, uint8_t(ctrl->textureSlot), static_cast<UvOp>(ctrl->operation), interp });
 				else if (onProperty && type == "NiAlphaController" && isFloatInterpolator(interp))
 					s.m_materials.push_back({ node, MaterialTarget::Alpha, 0, UvOp::TranslateU, interp });
@@ -630,7 +647,7 @@ namespace oc4::anim
 			{
 			case MaterialTarget::Alpha:
 			case MaterialTarget::Uv:
-				if (const auto v = sampleFloatInterpolator(f, *m.interpolator, t))
+				if (const auto v = m.interpolator ? sampleFloatInterpolator(f, *m.interpolator, t) : sampleGroup(static_cast<const NiFloatData*>(m.legacyData)->data, t))
 				{
 					if (m.target == MaterialTarget::Alpha)
 						o.alpha = std::clamp(*v, 0.0f, 1.0f);
@@ -640,7 +657,7 @@ namespace oc4::anim
 				}
 				break;
 			default:
-				if (const auto v = samplePoint3Interpolator(f, *m.interpolator, t))
+				if (const auto v = m.interpolator ? samplePoint3Interpolator(f, *m.interpolator, t) : sampleGroup(static_cast<const NiPosData*>(m.legacyData)->data, t))
 				{
 					(m.target == MaterialTarget::Emissive ? o.emissive : m.target == MaterialTarget::Diffuse ? o.diffuse
 							: m.target == MaterialTarget::Ambient ? o.ambient : o.specular) = *v;

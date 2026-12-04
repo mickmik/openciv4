@@ -220,6 +220,19 @@ namespace oc4::host
 			sounds->play(pszSound);
 	}
 
+	void Interface::doPing(int iX, int iY, PlayerTypes ePlayer)
+	{
+		const CvPlot* plot = GC.getMap().plot(iX, iY);
+		if (!plot)
+			return;
+		if (std::getenv("OC4_PLAY_LOG"))
+			std::printf("  ping: player %d at %d,%d\n", int(ePlayer), iX, iY);
+		if (const int effect = GC.getInfoTypeForString("EFFECT_PING", true); effect >= 0)
+			gDLL->getEngineIFace()->TriggerEffect(effect, plot->getPoint(), 0);
+		if (sounds)
+			sounds->play("AS2D_PING");
+	}
+
 	void Interface::addCombatMessage(PlayerTypes ePlayer, CvWString szString)
 	{
 		if (ePlayer >= 0 && ePlayer < GC.getMAX_PLAYERS())

@@ -311,6 +311,8 @@ namespace oc4::host
 		void playGeneralSound(int iSoundId, int iSoundType, NiPoint3 vPos) override;
 		void addMessage(PlayerTypes ePlayer, bool bForce, int iLength, CvWString szString, LPCTSTR pszSound, InterfaceMessageTypes eType,
 			LPCSTR pszIcon, ColorTypes eFlashColor, int iFlashX, int iFlashY, bool bShowOffScreenArrows, bool bShowOnScreenArrows) override;
+		// A teammate's ping (CvNetPing): the original's burst on the plot, and its sound.
+		void doPing(int iX, int iY, PlayerTypes ePlayer) override;
 		void addCombatMessage(PlayerTypes ePlayer, CvWString szString) override;
 		// The game menu's way out to the main menu (a save to load there, or none): for whoever
 		// plays the game to do.

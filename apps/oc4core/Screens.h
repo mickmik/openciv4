@@ -91,6 +91,9 @@ namespace oc4::host
 		// "rehost". The choice clicked, "" none yet.
 		void showNetDialog(const std::string& kind, const std::vector<int>& seats = {});
 		void closeNetDialog();
+		// The caption of a sign on that plot, asked of the player (its sign there in it); the
+		// dialog sends it (Utility::sendSign).
+		void askSign(int x, int y, const std::wstring& caption);
 		std::string takeNetChoice();
 		// The menu's waiting page (startMenu with the page "wait"), a multiplayer game's room: the
 		// host's ("host": the address to give, how many of the players are here) or a joining

@@ -182,6 +182,7 @@ namespace oc4::host
 			TradeExit,     // the talk ends
 			Chat,          // what a player says (to all, its team, or a player)
 			Popup,         // a popup to a player (CvPopupInfo, queued for it in every game)
+			Sign,          // a player's sign on a plot (its caption; none takes it away)
 		};
 
 		struct CommandWriter
@@ -365,6 +366,26 @@ namespace oc4::host
 		Net::get().submit(std::move(w.b));
 	}
 
+	// A sign of the active player on a plot, as the original's Alt+S: for its team to see, in
+	// every game (an empty caption takes its sign there away).
+	void Utility::sendSign(int x, int y, const std::wstring& caption)
+	{
+		const PlayerTypes active = GC.getGame().getActivePlayer();
+		if (active == NO_PLAYER)
+			return;
+		CommandWriter w(Command::Sign, active);
+		w.i32(x);
+		w.i32(y);
+		const std::wstring text = caption.substr(0, 100);
+		w.i32(int(text.size()));
+		for (const wchar_t c : text)
+			w.i32(int(c));
+		if (networked())
+			Net::get().submit(std::move(w.b));
+		else
+			runCommand(w.b);
+	}
+
 	void Utility::sendPause(int)
 	{
 		if (Net::get().active())
@@ -532,6 +553,25 @@ namespace oc4::host
 			for (int i = 0; i < n; ++i)
 				line.push_back(wchar_t(r.i32()));
 			chatReceived(player, target, line);
+			break;
+		}
+		case Command::Sign:
+		{
+			const int x = r.i32(), y = r.i32();
+			const int n = std::clamp(r.i32(), 0, 100);
+			std::wstring caption;
+			for (int i = 0; i < n; ++i)
+				caption.push_back(wchar_t(r.i32()));
+			if (player < 0 || player >= GC.getMAX_PLAYERS() || !GC.getMap().plot(x, y))
+				break;
+			if (caption.empty())
+			{
+				std::lock_guard lock(m_engine.marksMutex);
+				std::erase_if(m_engine.signs, [&](const Engine::Sign& s) { return s.core && s.x == x && s.y == y && s.player == player; });
+				++m_engine.marksVersion;
+			}
+			else
+				m_engine.addSign({ x, y, int(player), caption, true });
 			break;
 		}
 		case Command::Popup:
