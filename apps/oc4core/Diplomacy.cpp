@@ -485,10 +485,11 @@ namespace oc4::host
 		bool french() { return gDLL->getCurrentLanguage() == 1; }
 		std::wstring text(const char* key) { return gDLL->getText(key).GetCString(); }
 		std::wstring textOf(const char* key, PlayerTypes p) { return gDLL->getText(key, playerOf(p).getNameKey()).GetCString(); }
-		void tell(PlayerTypes to, const std::wstring& what)
+		// (a sound of the game's Audio2DScripts, or "" for none)
+		void tell(PlayerTypes to, const std::wstring& what, const char* sound = "")
 		{
 			if (CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace())
-				ui->addMessage(to, true, GC.getEVENT_MESSAGE_TIME(), CvWString(what.c_str()), "AS2D_DIPLOMACY", MESSAGE_TYPE_INFO, nullptr, NO_COLOR, -1, -1, false, false);
+				ui->addMessage(to, true, GC.getEVENT_MESSAGE_TIME(), CvWString(what.c_str()), sound, MESSAGE_TYPE_INFO, nullptr, NO_COLOR, -1, -1, false, false);
 		}
 	}
 
@@ -609,8 +610,9 @@ namespace oc4::host
 				gDLL->sendContactCiv(NETCONTACT_BUSY, from);
 			else
 			{
+				// (the original's call: its contact sound, AS2D_CONTACT, which nothing else plays)
 				ui->setFlashing(from, true);
-				tell(me, textOf("TXT_KEY_MISC_TRYING_TO_CONTACT", from));
+				tell(me, textOf("TXT_KEY_MISC_TRYING_TO_CONTACT", from), "AS2D_CONTACT");
 			}
 			break;
 		case NETCONTACT_RESPONSE:

@@ -1400,6 +1400,8 @@ if _walls:
 				entry.attr(m_research.empty() ? "forceScreenRedraw" : "forceScreenUpdate")(py::make_tuple(m_techChooserId));
 				m_research = research;
 			}
+			// (a human trying to talk to the player: its leader blinking in the scoreboard)
+			ui.blinkFlashing();
 			if (ui.anyDirty())
 			{
 				entry.attr("forceScreenRedraw")(py::make_tuple(m_mainId));
