@@ -363,9 +363,23 @@ namespace oc4::host
 			setDirty(Score_DIRTY_BIT, true);
 		}
 		bool isFlashing(PlayerTypes eWho) override { return m_flashing.count(int(eWho)) != 0; }
+		// Each frame: while a leader flashes, the scoreboard drawn again each half second, as the
+		// scripts' shouldFlash (CyInterface) turns it on and off.
+		void blinkFlashing()
+		{
+			if (m_flashing.empty())
+				return;
+			const long long half = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() / 500;
+			if (half != m_flashHalf)
+			{
+				m_flashHalf = half;
+				setDirty(Score_DIRTY_BIT, true);
+			}
+		}
 		void setDiplomacyLocked(bool bLocked) override { m_diplomacyLocked = bLocked; }
 		bool isDiplomacyLocked() override { return m_diplomacyLocked; }
 		std::set<int> m_flashing;
+		long long m_flashHalf = 0;
 		bool m_diplomacyLocked = false;
 		void addQuestMessage(PlayerTypes ePlayer, CvWString szString, int iQuestId) override;
 		void showMessage(CvTalkingHeadMessage& msg) override;
