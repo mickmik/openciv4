@@ -29,8 +29,11 @@ _state = {
 	'custom': None, # the custom game page's choices (see _customDefaults)
 	'lists': {},   # the civilizations' and leaders' lists, made once a menu (key -> list)
 	'lobby': None, # the waiting room before a new game (setLobby), none outside it
-	'lobbyMine': None, # this player's (leader, civilization) chosen there, kept across redraws
+	'lobbyMine': None, # this player's choice there (leader, civilization, team, handicap, ready), kept across redraws
 	'lobbyPick': None, # the same, for the program to take (takeLobbyPick)
+	'lobbySaid': None, # a line said there, for the program to take (takeLobbySaid)
+	'lobbyTyped': u'', # the line being typed there, kept across redraws (and whether it has the keys)
+	'lobbyTyping': False,
 	'lobbyLaunch': False, # the host's Launch clicked, for the program (takeLobbyLaunch)
 }
 
@@ -134,6 +137,10 @@ def escape():
 
 def _draw():
 	screen = _screen()
+	# (the room's line being typed stays as it is, and keeps the keys)
+	if screen._s.get('MenuLobbyChat') is not None:
+		_state['lobbyTyped'] = _u(screen.getEditBoxString('MenuLobbyChat'))
+		_state['lobbyTyping'] = bool(oc4screens.editFocused())
 	oc4screens.reset(MENU)
 	W, H = screen.getXResolution(), screen.getYResolution()
 	screen.setDimensions(0, 0, W, H)
@@ -301,12 +308,22 @@ def setWaiting(role, headline, lines, address, here, players):
 			_draw()
 
 
-# Its room before a new game: who is there and the leader each chose, this player's own choice,
-# and the host's Launch once everyone is there (the program reads them: takeLobbyPick,
-# takeLobbyLaunch).
+# Its room before a new game, as the original's staging room: the game in a line, who is there
+# and what each chose (leader, team, difficulty, ready), the room's chat, this player's own
+# choices, and the host's Launch once everyone is there and ready (the program reads them:
+# takeLobbyPick, takeLobbySaid, takeLobbyLaunch).
 
-def setLobby(seats, mine, launchable):
-	lobby = {'seats': [(int(s), bool(h), _u(l), _u(c)) for s, h, l, c in seats], 'mine': int(mine), 'launchable': bool(launchable)}
+def setLobby(seats, mine, launchable, summary=u'', chat=(), players=0):
+	rows = [(int(s), bool(h), _u(l), _u(c), int(t), _u(hc), bool(r)) for s, h, l, c, t, hc, r in seats]
+	lines = []
+	for line in chat:
+		seat, sep, text = _u(line).partition(u'\x1f')
+		try:
+			lines.append((int(seat), text))
+		except ValueError:
+			pass
+	lobby = {'seats': rows, 'mine': int(mine), 'launchable': bool(launchable), 'summary': _u(summary), 'chat': lines,
+		'players': max(int(players), len(rows))}
 	if not lobby['seats']:
 		lobby = None
 	if lobby != _state.get('lobby'):
@@ -321,6 +338,12 @@ def takeLobbyPick():
 	pick = _state.get('lobbyPick')
 	_state['lobbyPick'] = None
 	return pick
+
+
+def takeLobbySaid():
+	said = _state.get('lobbySaid')
+	_state['lobbySaid'] = None
+	return said
 
 
 def takeLobbyLaunch():
@@ -338,44 +361,156 @@ def _leaderText(leader, civ):
 	return u'%s (%s)' % (gc.getLeaderHeadInfo(l).getDescription(), gc.getCivilizationInfo(c).getShortDescription(0))
 
 
+def _teamText(team):
+	return _own(u'Team %d', u'\xc9quipe %d') % (team + 1)
+
+
+def _standardHandicap():
+	gc = _gc()
+	i = gc.getDefineINT('STANDARD_HANDICAP')
+	return gc.getHandicapInfo(i).getType() if 0 <= i < gc.getNumHandicapInfos() else u''
+
+
+def _handicapText(handicap):
+	gc = _gc()
+	i = gc.getInfoTypeForString(_u(handicap or _standardHandicap()).encode('utf-8'))
+	return gc.getHandicapInfo(i).getDescription() if i >= 0 else u''
+
+
+def _lobbyMine(lobby):
+	"""This player's choice: as it last chose, else as the room has it."""
+	if _state.get('lobbyMine'):
+		return _state['lobbyMine']
+	for seat, here, leader, civ, team, handicap, ready in lobby['seats']:
+		if seat == lobby['mine']:
+			return {'leader': leader, 'civ': civ, 'team': team, 'handicap': handicap or _standardHandicap(), 'ready': ready or seat == 0}
+	return {'leader': u'', 'civ': u'', 'team': -1, 'handicap': _standardHandicap(), 'ready': False}
+
+
+def _lobbyChose(**changed):
+	"""This player chose something in the room: kept, and for the program to send."""
+	mine = dict(_lobbyMine(_state['lobby']))
+	mine.update(changed)
+	_state['lobbyMine'] = mine
+	_state['lobbyPick'] = (str(mine['leader']), str(mine['civ']), int(mine['team']), str(mine['handicap']), bool(mine['ready']))
+
+
+def _lobbyColumns(x, w):
+	"""Where the room's columns begin, and how wide they are: player, leader, team, difficulty, ready."""
+	widths = [190, int(w * 0.36), 130, 160, 0]
+	widths[4] = w - 40 - sum(widths[:4]) - 4 * 10
+	cols = [x + 20]
+	for wd in widths[:-1]:
+		cols.append(cols[-1] + wd + 10)
+	return cols, widths
+
+
 def _lobbyRows(screen, lobby, x, at, w):
-	"""The room's seats from `at`: this player's with its list of leaders, the others' as chosen."""
+	"""The room's seats from `at`: this player's with its lists, the others' as chosen."""
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	gc = _gc()
-	_label(screen, 'MenuLobbyTitle', u'<color=255,230,140>' + _own(u'Each player chooses a leader', u'Chacun choisit son dirigeant') + u'</color>',
-		x + w / 2, at, 3, 1 << 2)
-	at += 40
+	cols, widths = _lobbyColumns(x, w)
+	grey = lambda text: u'<color=150,150,150>%s</color>' % text
+	if lobby['summary']:
+		_label(screen, 'MenuLobbySummary', u'<color=255,230,140>' + lobby['summary'] + u'</color>', x + w / 2, at, 2, 1 << 2)
+		at += 32
+	for k, title in enumerate((_own(u'Player', u'Joueur'), _own(u'Leader', u'Dirigeant'), _own(u'Team', u'\xc9quipe'),
+			_own(u'Difficulty', u'Difficult\xe9'), _t('TXT_KEY_MAIN_MENU_READY', u'Ready'))):
+		_label(screen, 'MenuLobbyHead%d' % k, grey(title), cols[k] + 4, at, 2)
+	at += 28
 	leaders = _leaders()
-	for k, (seat, here, leader, civ) in enumerate(lobby['seats']):
+	teams = range(lobby['players'])
+	handicaps = range(gc.getNumHandicapInfos())
+	for k, (seat, here, leader, civ, team, handicap, ready) in enumerate(lobby['seats']):
+		screen.addPanel('MenuLobbyRow%d' % k, u'', u'', True, False, x + 12, at - 2, w - 24, 36, _cpe.PanelStyles.PANEL_STYLE_IN)
 		who = _own(u'Player %d', u'Joueur %d') % (seat + 1)
 		if seat == 0:
 			who += _own(u' (host)', u' (h\xf4te)')
 		if seat == lobby['mine']:
-			who += _own(u': you', u' : toi')
-		_label(screen, 'MenuLobbySeat%d' % k, who, x + 40, at + 4, 2)
+			who = u'<color=255,230,140>' + who + _own(u': you', u' : toi') + u'</color>'
+		_label(screen, 'MenuLobbySeat%d' % k, who, cols[0] + 4, at + 6, 2)
 		if seat == lobby['mine']:
-			mine = _state.get('lobbyMine') or (leader, civ)
-			screen.addDropDownBoxGFC('MenuWaitLeader', x + w - 380, at, 340, general, -1, -1, _cpe.FontTypes.GAME_FONT)
-			screen.addPullDownString('MenuWaitLeader', _t('TXT_KEY_MAIN_MENU_RANDOM', u'Random'), 0, -1, not mine[0])
+			mine = _lobbyMine(lobby)
+			screen.addDropDownBoxGFC('MenuWaitLeader', cols[1], at + 2, widths[1], general, -1, -1, _cpe.FontTypes.GAME_FONT)
+			screen.addPullDownString('MenuWaitLeader', _t('TXT_KEY_MAIN_MENU_RANDOM', u'Random'), 0, -1, not mine['leader'])
 			for i, (n, c, l, ci) in enumerate(leaders):
-				chosen = gc.getLeaderHeadInfo(l).getType() == mine[0] and gc.getCivilizationInfo(ci).getType() == mine[1]
+				chosen = gc.getLeaderHeadInfo(l).getType() == mine['leader'] and gc.getCivilizationInfo(ci).getType() == mine['civ']
 				screen.addPullDownString('MenuWaitLeader', u'%s (%s)' % (n, c), i + 1, i, chosen)
+			screen.addDropDownBoxGFC('MenuWaitTeam', cols[2], at + 2, widths[2], general, -1, -1, _cpe.FontTypes.GAME_FONT)
+			myTeam = mine['team'] if 0 <= mine['team'] < len(teams) else seat
+			for t in teams:
+				screen.addPullDownString('MenuWaitTeam', _teamText(t), t, t, t == myTeam)
+			screen.addDropDownBoxGFC('MenuWaitHandicap', cols[3], at + 2, widths[3], general, -1, -1, _cpe.FontTypes.GAME_FONT)
+			for i in handicaps:
+				info = gc.getHandicapInfo(i)
+				screen.addPullDownString('MenuWaitHandicap', info.getDescription(), i, i, info.getType() == (mine['handicap'] or _standardHandicap()))
+			if seat == 0:
+				_label(screen, 'MenuLobbyReady%d' % k, grey(_own(u'(the host)', u"(l'h\xf4te)")), cols[4] + 4, at + 6, 2)
+			else:
+				_checkBox(screen, 'MenuWaitReady', mine['ready'], cols[4] + 4, at + 6, 22)
+				_label(screen, 'MenuWaitReadyLabel', _t('TXT_KEY_MAIN_MENU_READY', u'Ready'), cols[4] + 34, at + 6, 2)
+		elif not here:
+			_label(screen, 'MenuLobbyPick%d' % k, grey(_own(u'not here yet', u'pas encore l\xe0')), cols[1] + 4, at + 6, 2)
 		else:
-			text = _leaderText(leader, civ) if here else u'<color=150,150,150>' + _own(u'not here yet', u'pas encore l\xe0') + u'</color>'
-			_label(screen, 'MenuLobbyPick%d' % k, text, x + w - 380, at + 4, 2)
+			_label(screen, 'MenuLobbyPick%d' % k, _leaderText(leader, civ), cols[1] + 4, at + 6, 2)
+			_label(screen, 'MenuLobbyTeam%d' % k, _teamText(team if 0 <= team < len(teams) else seat), cols[2] + 4, at + 6, 2)
+			_label(screen, 'MenuLobbyHandicap%d' % k, _handicapText(handicap), cols[3] + 4, at + 6, 2)
+			done = ready or seat == 0
+			_label(screen, 'MenuLobbyReady%d' % k, done and u'<color=120,230,120>' + _t('TXT_KEY_MAIN_MENU_READY', u'Ready') + u'</color>' or
+				grey(_own(u'not ready', u'pas pr\xeat')), cols[4] + 4, at + 6, 2)
 		at += 40
 	return at
+
+
+_LOBBY_CHAT_LINES = 6
+
+
+def _lobbyChat(screen, lobby, x, at, w):
+	"""The room's chat from `at`: its last lines, then the line to say and Send."""
+	general = _cpe.WidgetTypes.WIDGET_GENERAL
+	_label(screen, 'MenuLobbyChatTitle', u'<color=255,230,140>' + _t('TXT_KEY_MAIN_MENU_LOBBY_NAME', u'Lobby Chat') + u'</color>', x + 20, at, 2)
+	at += 26
+	h = 22 * _LOBBY_CHAT_LINES + 10
+	screen.addPanel('MenuLobbyChatPanel', u'', u'', True, False, x + 12, at, w - 24, h, _cpe.PanelStyles.PANEL_STYLE_IN)
+	for i, (seat, text) in enumerate(lobby['chat'][-_LOBBY_CHAT_LINES:]):
+		who = _own(u'Player %d', u'Joueur %d') % (seat + 1)
+		_label(screen, 'MenuLobbyChatLine%d' % i, u'<color=255,230,140>%s :</color> %s' % (who, text), x + 24, at + 6 + 22 * i, 2)
+	at += h + 8
+	screen.addEditBoxGFC('MenuLobbyChat', x + 12, at, w - 24 - 130, 30, general, -1, -1, _cpe.FontTypes.GAME_FONT)
+	screen.setEditBoxMaxCharCount('MenuLobbyChat', 200, 200)
+	oc4screens.onEditEnter(MENU, 'MenuLobbyChat', _lobbySay)
+	if _state.get('lobbyTyped'):
+		screen.setEditBoxString('MenuLobbyChat', _state['lobbyTyped'])
+	if _state.get('lobbyTyping'):
+		oc4screens.focusEdit(MENU, 'MenuLobbyChat')
+	_button(screen, 'MenuLobbySend', _own(u'Send', u'Envoyer'), x + w - 12 - 120, at, 120, 30)
+	return at + 40
+
+
+def _lobbySay():
+	"""The line typed in the room: for the program to send."""
+	screen = _screen()
+	line = _u(screen.getEditBoxString('MenuLobbyChat')).strip()
+	if line:
+		_state['lobbySaid'] = line.encode('utf-8')
+	screen.setEditBoxString('MenuLobbyChat', u'')
+	_state['lobbyTyped'] = u''
+	oc4screens.focusEdit(MENU, 'MenuLobbyChat')
+	_state['lobbyTyping'] = True
 
 
 def _waitPage(screen, W, H):
 	room = _state.get('room') or {'role': u'host', 'headline': u'', 'lines': [], 'address': u'', 'here': 0, 'players': 0, 'copied': False}
 	lobby = _state.get('lobby')
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
-	w = 720
-	h = 250 + 24 * len(room['lines']) + (110 if room['address'] else 0) + (60 + 40 * len(lobby['seats']) if lobby else 0)
-	x, y = (W - w) / 2, max(70, (H - h) / 2)
+	w = min(W - 32, 1000) if lobby else 720
+	h = 250 + 24 * len(room['lines']) + (110 if room['address'] else 0)
+	if lobby:
+		h += (32 if lobby['summary'] else 0) + 48 + 40 * len(lobby['seats']) + 26 + 22 * _LOBBY_CHAT_LINES + 10 + 8 + 40 + 20
+	x, y = (W - w) / 2, max(64, (H - h) / 2)
 	screen.addPanel('MenuWaitPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
-	screen.setLabel('MenuWaitHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer') + u'</font>',
+	title = _t('TXT_KEY_STAGING_ROOM_TITLE', u'STAGING ROOM') if lobby else _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer')
+	screen.setLabel('MenuWaitHeader', 'Background', u'<font=3b>' + title + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, general, -1, -1)
 	at = y + 64
 	if room['role'] == u'host' and room['players'] > 0:
@@ -399,14 +534,17 @@ def _waitPage(screen, W, H):
 		at += 24
 	if lobby:
 		at = _lobbyRows(screen, lobby, x, at + 20, w)
+		at = _lobbyChat(screen, lobby, x, at + 6, w)
 	if lobby and room['role'] == u'host':
-		# (Launch once everyone is there; Cancel beside it)
+		# (Launch once everyone is there and ready; Cancel beside it)
 		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), x + 30, y + h - 62, 200)
 		if lobby['launchable']:
 			_button(screen, 'MenuWaitLaunch', _t('TXT_KEY_MAIN_MENU_LAUNCH', u'Launch!'), x + w - 230, y + h - 62, 200)
 		else:
-			_label(screen, 'MenuWaitLaunchHint', u'<color=150,150,150>' + _own(u'Launch once everyone is here', u'Lancer quand tout le monde est l\xe0') +
-				u'</color>', x + w - 130, y + h - 52, 2, 1 << 2)
+			here = len([1 for s in lobby['seats'] if s[1]]) == len(lobby['seats'])
+			hint = here and _t('TXT_KEY_MAIN_MENU_NOT_READY_DESC', u'Cannot launch game until all players are ready.') or \
+				_own(u'Launch once everyone is here', u'Lancer quand tout le monde est l\xe0')
+			_label(screen, 'MenuWaitLaunchHint', u'<color=150,150,150>' + hint + u'</color>', x + w - 30, y + h - 52, 2, 1 << 1)
 	else:
 		_button(screen, 'MenuWaitCancel', _own(u'Cancel', u'Annuler'), W / 2 - 100, y + h - 62, 200)
 
@@ -670,6 +808,9 @@ def _customDefaults():
 		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(gc.getMAX_CIV_PLAYERS())],
 		'touched': False,
 		'startPoints': 600,
+		# (a hosted game's: the original staging room's, simultaneous turns on)
+		'mpOptions': _mpDefaults(),
+		'turnTimer': _standardTurnTimer(),
 	}
 	for key, label, count, get, default in _worldRows():
 		c[key] = default
@@ -706,7 +847,33 @@ def _customDefaults():
 					slot['team'] = s['team']
 		if isinstance(saved.get('startPoints'), int) and saved['startPoints'] >= 0:
 			c['startPoints'] = saved['startPoints']
+		if isinstance(saved.get('mpOptions'), list):
+			c['mpOptions'] = [v for v in saved['mpOptions'] if v in [t for t, i in _mpOptions()]]
+		if _type(gc.getNumTurnTimerInfos(), gc.getTurnTimerInfo, saved.get('turnTimer'), -1) >= 0:
+			c['turnTimer'] = saved['turnTimer']
 	return c
+
+
+def _mpOptions():
+	"""(type, index) of the multiplayer options (the staging room's check boxes)."""
+	gc = _gc()
+	return [(gc.getMPOptionInfo(i).getType(), i) for i in range(gc.getNumMPOptionInfos())]
+
+
+def _mpDefaults():
+	gc = _gc()
+	return [t for t, i in _mpOptions() if gc.getMPOptionInfo(i).getDefault() or t == 'MPOPTION_SIMULTANEOUS_TURNS']
+
+
+def _standardTurnTimer():
+	gc = _gc()
+	i = gc.getDefineINT('STANDARD_TURNTIMER')
+	return gc.getTurnTimerInfo(i).getType() if 0 <= i < gc.getNumTurnTimerInfos() else u''
+
+
+def _hostSeat(p):
+	"""Whether that slot of the custom page is a human's to come, in a hosted game (chosen in the room)."""
+	return 0 < p < _state.get('host', 0)
 
 
 def _custom():
@@ -821,12 +988,16 @@ def _customPage(screen, W, H):
 	x, y = 20, 64
 	w, h = W - 40, H - 84
 	screen.addPanel('CGPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
-	_label(screen, 'CGHeader', _t('TXT_KEY_MAIN_MENU_CUSTOM_GAME', u'Custom Game').upper(), W / 2, y + 14, '3b', 1 << 2)
+	header = _state.get('host', 0) and _t('TXT_KEY_STAGING_ROOM_TITLE', u'STAGING ROOM') or _t('TXT_KEY_MAIN_MENU_CUSTOM_GAME', u'Custom Game')
+	_label(screen, 'CGHeader', header.upper(), W / 2, y + 14, '3b', 1 << 2)
 	random = _t('TXT_KEY_MAIN_MENU_RANDOM', u'Random')
 	grey = lambda text: u'<color=160,160,160>%s</color>' % text
 
 	# Players: the open slots and the next closed one (opening it shows the one after).
 	slots = c['slots']
+	for p in range(1, min(len(slots), _state.get('host', 0))):
+		if slots[p]['status'] == 'closed':
+			slots[p]['status'] = 'ai'
 	lastOpen = max([p for p, s in enumerate(slots) if s['status'] != 'closed'] + [0])
 	shown = min(len(slots), lastOpen + 2)
 	px, pw = x + 20, w - 40
@@ -865,15 +1036,21 @@ def _customPage(screen, W, H):
 		dy = ry + (rowH - 4 - 24) / 2
 		if p == 0:
 			_label(screen, 'CGHuman', _t('TXT_KEY_MAIN_MENU_HUMAN', u'Human'), cols[0] + 6, dy + 3)
+		elif _hostSeat(p):
+			# (another human: its team, leader and difficulty chosen in the room)
+			_label(screen, 'CGHuman%d' % p, _t('TXT_KEY_MAIN_MENU_HUMAN', u'Human'), cols[0] + 6, dy + 3)
+			_label(screen, 'CGInRoom%d' % p, grey(_own(u'Chosen by this player in the staging room', u'Choisi par ce joueur dans la salle de pr\xe9paration')),
+				cols[1] + 6, dy + 3)
+			continue
 		else:
 			_pullDown(screen, 'CGStatus%d' % p, cols[0], dy, widths[0],
 				[(_t('TXT_KEY_MAIN_MENU_AI', u'AI'), 'ai'), (_t('TXT_KEY_MAIN_MENU_CLOSED', u'Closed'), 'closed')], slot['status'])
 			items['CGStatus%d' % p] = ('ai', 'closed')
 		if slot['status'] == 'closed':
-			for k, text in ((1, u'Team %d' % (p + 1)), (2, random), (3, random), (4, aiHandicap)):
+			for k, text in ((1, _teamText(p)), (2, random), (3, random), (4, aiHandicap)):
 				_label(screen, 'CGClosed%d_%d' % (k, p), grey(text), cols[k] + 6, dy + 3)
 			continue
-		teams = [(u'Team %d' % (t + 1), t) for t in range(len(slots))]
+		teams = [(_teamText(t), t) for t in range(len(slots))]
 		_pullDown(screen, 'CGTeam%d' % p, cols[1], dy, widths[1], teams, slot['team'])
 		items['CGTeam%d' % p] = [d for t, d in teams]
 		# (every leader the slot can have: choosing one chooses its civilization, unless any
@@ -958,13 +1135,33 @@ def _customPage(screen, W, H):
 		_checkBox(screen, 'CGOption%d' % o, info.getType() in c['options'], cx, cy, box)
 		_label(screen, 'CGOptionLabel%d' % o, info.getDescription(), cx + box + 8, cy + 1, help=info.getHelp())
 
-	# Victories: those a single player game can have (the target score's needs one set).
-	vh = max(box + 1, min(box + 16, (bbottom - ctop - 8) / max(1, len(_victories()))))
+	# Victories: those a single player game can have (the target score's needs one set). A hosted
+	# game's multiplayer options below them, and its turn timer.
+	hosted = _state.get('host', 0) > 0
+	mp = hosted and _mpOptions() or []
+	vbottom = hosted and ctop + (bbottom - ctop) / 2 - 10 or bbottom
+	vh = max(box + 1, min(box + 16, (vbottom - ctop - 8) / max(1, len(_victories()))))
 	for k, v in enumerate(_victories()):
 		info = gc.getVictoryInfo(v)
 		cy = ctop + k * vh
 		_checkBox(screen, 'CGVictory%d' % v, info.getType() in c['victories'], bx[2] + 16, cy, box)
 		_label(screen, 'CGVictoryLabel%d' % v, info.getDescription(), bx[2] + 16 + box + 8, cy + 1)
+	if hosted:
+		mtop = ctop + len(_victories()) * vh + 12
+		_label(screen, 'CGMPTitle', _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer').upper(), bx[2] + 10, mtop, '2b')
+		mtop += 30
+		mh = max(box + 1, min(box + 12, (bbottom - mtop - 44) / max(1, len(mp))))
+		for k, (t, o) in enumerate(mp):
+			info = gc.getMPOptionInfo(o)
+			cy = mtop + k * mh
+			_checkBox(screen, 'CGMPOption%d' % o, t in c['mpOptions'], bx[2] + 16, cy, box)
+			_label(screen, 'CGMPOptionLabel%d' % o, info.getDescription(), bx[2] + 16 + box + 8, cy + 1, help=info.getHelp())
+		# (how long the turn timer gives, when it is on)
+		timers = [(gc.getTurnTimerInfo(i).getDescription(), gc.getTurnTimerInfo(i).getType()) for i in range(gc.getNumTurnTimerInfos())]
+		ty = mtop + len(mp) * mh + 6
+		_pullDown(screen, 'CGturnTimer', bx[2] + 16 + box + 8, ty, max(120, bwidths[2] - 32 - box - 8), timers, c.get('turnTimer') or _standardTurnTimer())
+		items['CGturnTimer'] = [d for tx, d in timers]
+		screen.enable('CGturnTimer', 'MPOPTION_TURN_TIMER' in c['mpOptions'])
 
 	if _state['message']:
 		_label(screen, 'CGMessage', u'<color=255,96,96>' + _state['message'] + u'</color>', W / 2, y + h - 52, 2, 1 << 2)
@@ -1017,6 +1214,11 @@ def _keepCustom():
 		c['startPoints'] = min(999999, max(0, int(points or u'0')))
 	except (ValueError, TypeError, AttributeError):
 		pass
+	if _state.get('host', 0) > 0:
+		c['mpOptions'] = [t for t, o in _mpOptions() if screen.getCheckBoxState('CGMPOption%d' % o)]
+		v = picked('CGturnTimer')
+		if v is not None:
+			c['turnTimer'] = v
 	shown = set(_gameOptions())
 	c['options'] = [gc.getGameOptionInfo(o).getType() for o in range(gc.getNumGameOptionInfos())
 		if (screen.getCheckBoxState('CGOption%d' % o) if o in shown else gc.getGameOptionInfo(o).getType() in c['options'])]
@@ -1027,9 +1229,9 @@ def _customChanged(function, id):
 	c = _custom()
 	size = c['size']
 	anyBefore = _leadAnyCiv(c)
-	if function in ('CGVictoryLabel', 'CGOptionLabel'):
+	if function in ('CGVictoryLabel', 'CGOptionLabel', 'CGMPOptionLabel'):
 		# (a click on the text turns its box)
-		name = (function == 'CGVictoryLabel' and 'CGVictory%d' or 'CGOption%d') % id
+		name = {'CGVictoryLabel': 'CGVictory%d', 'CGOptionLabel': 'CGOption%d', 'CGMPOptionLabel': 'CGMPOption%d'}[function] % id
 		screen = _screen()
 		screen.setState(name, not screen.getCheckBoxState(name))
 	_keepCustom()
@@ -1121,6 +1323,10 @@ def _customLaunch():
 	settings['players'] = len(open)
 	settings['seed'] = int(time.time() * 1000) & 0x7fffffff
 	settings['host'] = _state.get('host', 0)
+	if settings['host']:
+		settings['mpOptions'] = [str(t) for t in c['mpOptions']]
+		if 'MPOPTION_TURN_TIMER' in c['mpOptions'] and c.get('turnTimer'):
+			settings['turnTimer'] = str(c['turnTimer'])
 	_writeCustomFile(c)
 	_state['choice'] = ('new', settings)
 
@@ -1166,22 +1372,35 @@ def _launch():
 def handleInput(args):
 	"""A click (the host's arguments of CvScreensInterface.handleInput)."""
 	notify, data, function = args[0], args[1], args[5]
-	if _state['page'] == 'wait' and function == 'MenuWaitLeader' and notify == 11:
-		# (this player's leader in the room: kept here, and for the program to send)
+	if _state['page'] == 'wait' and _state.get('lobby') and function in ('MenuWaitLeader', 'MenuWaitTeam', 'MenuWaitHandicap') and notify == 11:
+		# (this player's choice in the room: kept here, and for the program to send)
 		screen = _screen()
-		i = screen.getPullDownData('MenuWaitLeader', screen.getSelectedPullDownID('MenuWaitLeader'))
+		i = screen.getPullDownData(function, screen.getSelectedPullDownID(function))
 		gc = _gc()
-		leaders = _leaders()
-		pick = ('', '')
-		if 0 <= i < len(leaders):
-			n, c, l, ci = leaders[i]
-			pick = (gc.getLeaderHeadInfo(l).getType(), gc.getCivilizationInfo(ci).getType())
-		_state['lobbyMine'] = pick
-		_state['lobbyPick'] = (str(pick[0]), str(pick[1]))
+		if function == 'MenuWaitLeader':
+			leaders = _leaders()
+			pick = ('', '')
+			if 0 <= i < len(leaders):
+				n, c, l, ci = leaders[i]
+				pick = (gc.getLeaderHeadInfo(l).getType(), gc.getCivilizationInfo(ci).getType())
+			_lobbyChose(leader=pick[0], civ=pick[1])
+		elif function == 'MenuWaitTeam':
+			_lobbyChose(team=i)
+		elif 0 <= i < gc.getNumHandicapInfos():
+			_lobbyChose(handicap=gc.getHandicapInfo(i).getType())
+		return 1
+	if _state['page'] == 'wait' and _state.get('lobby') and function in ('MenuWaitReady', 'MenuWaitReadyLabel') and notify == 0:
+		screen = _screen()
+		if function == 'MenuWaitReadyLabel':
+			screen.setState('MenuWaitReady', not screen.getCheckBoxState('MenuWaitReady'))
+		_lobbyChose(ready=bool(screen.getCheckBoxState('MenuWaitReady')))
+		return 1
+	if _state['page'] == 'wait' and function == 'MenuLobbySend' and notify == 0:
+		_lobbySay()
 		return 1
 	if _state['page'] == 'custom' and function.startswith('CG'):
 		# (a pull down chosen, NOTIFY_LISTBOX_ITEM_SELECTED; a check box or its text clicked)
-		if notify == 11 or (notify == 0 and function in ('CGVictory', 'CGOption', 'CGVictoryLabel', 'CGOptionLabel')):
+		if notify == 11 or (notify == 0 and function in ('CGVictory', 'CGOption', 'CGVictoryLabel', 'CGOptionLabel', 'CGMPOption', 'CGMPOptionLabel')):
 			_customChanged(function, args[3])
 			return 1
 		return 0
@@ -1227,7 +1446,9 @@ def handleInput(args):
 	elif function in ('MenuHostNew', 'MenuHostLoad'):
 		_state['humans'] = screen.getPullDownData('MenuHumans', screen.getSelectedPullDownID('MenuHumans'))
 		_state['host'] = max(2, _state['humans'])
-		_state['page'] = 'new' if function == 'MenuHostNew' else 'load'
+		# (a new game: the staging room's page, as the original's; the others choose in the room)
+		_state['message'] = u''
+		_state['page'] = 'custom' if function == 'MenuHostNew' else 'load'
 	elif function == 'MenuWaitCopy':
 		room = _state.get('room') or {}
 		try:

@@ -65,29 +65,44 @@ namespace oc4::host
 		// same), as one text; the host says it to each player who comes, a player to the host.
 		void setGame(std::string game) { m_game = std::move(game); }
 		const std::string& game() const { return m_game; }
-		// The waiting room before a new game: each seat (0 the host's), whether its player is there,
-		// and what it chose (LEADER_..., CIVILIZATION_...; empty: at random); mine, this player's.
+		// The waiting room before a new game, as the original's staging room: each seat (0 the
+		// host's), whether its player is there, and what it chose: its leader and civilization
+		// (LEADER_..., CIVILIZATION_...; empty: at random), its team (-1: its own), its difficulty
+		// (HANDICAP_...; empty: the game's), whether it is ready. Mine: this player's seat. And the
+		// host's settings, said (summary), and what the players said there (chat, the last lines).
+		struct LobbyPick
+		{
+			std::string leader, civilization;
+			int team = -1;
+			std::string handicap;
+			bool ready = false;
+			bool operator==(const LobbyPick&) const = default;
+		};
 		struct LobbySeat
 		{
 			int seat = -1;
 			bool here = false;
-			std::string leader, civilization;
+			LobbyPick pick;
 		};
 		struct Lobby
 		{
 			int mine = -1;
 			std::vector<LobbySeat> seats;
+			std::string summary;           // (UTF-8)
+			std::vector<std::string> chat; // (UTF-8: the seat (0 the host), \x1f, the line)
+			int players = 0;               // (the game's players, the AI's too: as many teams to choose from)
 		};
 		// The host, listening already: the room for this many players in all, the host's choice
 		// first; then, each frame, lobbyFrame takes who comes and goes and what they choose, and
 		// tells them (true when something changed); launchLobby tells them to join again for their
 		// seats (Notice::Rehost: the game is made, then hosted from its save) and closes it.
-		void openLobby(int players, std::string leader, std::string civilization);
+		void openLobby(int humans, int players, LobbyPick host, std::string summary);
 		bool lobbyFrame();
 		void launchLobby();
 		// Either: this player's choice (a player's goes to the host). The room as it is now (a
 		// player's: as the host last told; none without a room, or before it is told).
-		void pickInLobby(std::string leader, std::string civilization);
+		void pickInLobby(LobbyPick pick);
+		void sayInLobby(const std::string& line); // (UTF-8)
 		std::optional<Lobby> lobby() const;
 
 		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).

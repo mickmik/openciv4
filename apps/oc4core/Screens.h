@@ -106,9 +106,20 @@ namespace oc4::host
 			int seat = -1;
 			bool here = false;
 			std::string leader, civilization;
+			int team = -1;
+			std::string handicap;
+			bool ready = false;
 		};
-		void setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable);
-		std::optional<std::pair<std::string, std::string>> takeLobbyPick();
+		struct LobbyPick
+		{
+			std::string leader, civilization;
+			int team = -1;
+			std::string handicap;
+			bool ready = false;
+		};
+		void setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players);
+		std::optional<LobbyPick> takeLobbyPick();
+		std::optional<std::string> takeLobbySaid();
 		bool takeLobbyLaunch();
 		void closeMenu();
 		// Every frame: the screens' update, their redraw when something is dirty, and what

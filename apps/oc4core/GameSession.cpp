@@ -135,7 +135,7 @@ namespace oc4::host
 		ic.init(GAMEMODE_NORMAL); // game options to their XML defaults
 		// (a game made to be hosted is a multiplayer one, as the original's staging room makes it:
 		// CvGame::init turns a single player game's multiplayer options off)
-		const GameType type = s.mpOptions.empty() ? GAME_SP_NEW : GAME_MP_NEW;
+		const GameType type = s.mpOptions.empty() && !s.mpChosen ? GAME_SP_NEW : GAME_MP_NEW;
 		ic.setType(type);
 		// The "loaded" init core describes the game being played too: a new one (AND2 asks it
 		// whether the game is new before it offers to recalculate an old save's modifiers).
@@ -151,7 +151,10 @@ namespace oc4::host
 		ic.setSeaLevel(static_cast<SeaLevelTypes>(infoTypeOrStandard(s.seaLevel, NewGameSettings{}.seaLevel, "STANDARD_SEALEVEL")));
 		ic.setEra(static_cast<EraTypes>(infoTypeOrStandard(s.era, NewGameSettings{}.era, "STANDARD_ERA")));
 		ic.setGameSpeed(static_cast<GameSpeedTypes>(infoTypeOrStandard(s.gameSpeed, NewGameSettings{}.gameSpeed, "STANDARD_GAMESPEED")));
-		ic.setTurnTimer(static_cast<TurnTimerTypes>(GC.getDefineINT("STANDARD_TURNTIMER")));
+		{
+			const int timer = s.turnTimer.empty() ? -1 : GC.getInfoTypeForString(s.turnTimer.c_str(), true);
+			ic.setTurnTimer(static_cast<TurnTimerTypes>(timer >= 0 ? timer : GC.getDefineINT("STANDARD_TURNTIMER")));
+		}
 		ic.setCalendar(static_cast<CalendarTypes>(GC.getDefineINT("STANDARD_CALENDAR")));
 
 		// The map script's options, after setMapScriptName gave them their defaults.
@@ -309,7 +312,9 @@ namespace oc4::host
 			}
 			ic.setLeader(id, static_cast<LeaderHeadTypes>(leader));
 			ic.setTeam(id, static_cast<TeamTypes>(set && set->team >= 0 ? set->team : i));
-			ic.setHandicap(id, p == 0 ? humanHandicap : aiHandicap);
+			// (a human to be, in a hosted game: the difficulty it chose)
+			const int chosenHandicap = set && !set->handicap.empty() ? GC.getInfoTypeForString(set->handicap.c_str(), true) : -1;
+			ic.setHandicap(id, chosenHandicap >= 0 ? static_cast<HandicapTypes>(chosenHandicap) : p == 0 ? humanHandicap : aiHandicap);
 			ic.setColor(id, static_cast<PlayerColorTypes>(civInfo.getDefaultPlayerColor()));
 			ic.setPlayableCiv(id, civInfo.isPlayable());
 		}
