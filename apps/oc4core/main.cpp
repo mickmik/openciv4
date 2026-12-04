@@ -1074,6 +1074,49 @@ namespace
 						}
 						net.notify(host::Net::Notice::Retired, retired);
 					}
+					// Take over AI (the original's MPOPTION_TAKEOVER_AI): a player who comes to the game
+					// under way chooses an AI's civilization, which becomes human, and everyone joins the
+					// game again from a save, as when a player comes back.
+					if (!net.paused())
+					{
+						const bool takeover = game.isMPOption(MPOPTION_TAKEOVER_AI);
+						const auto takeable = [](int p) {
+							if (p < 0 || p >= GC.getMAX_CIV_PLAYERS())
+								return false;
+							const CvPlayerAI& pl = CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(p));
+							return pl.isAlive() && !pl.isHuman() && !pl.isBarbarian();
+						};
+						if (net.acceptNewcomer(takeover))
+						{
+							std::vector<std::pair<int, std::string>> seats;
+							for (int p = 0; p < GC.getMAX_CIV_PLAYERS(); ++p)
+								if (takeable(p))
+								{
+									const CvPlayerAI& pl = CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(p));
+									seats.emplace_back(p, host::gameText(pl.getName()) + " (" + host::gameText(pl.getCivilizationShortDescription()) + ")");
+								}
+							net.offerSeats(seats);
+						}
+						if (const auto seat = net.takeTakeover(); seat && takeover && takeable(*seat))
+						{
+							std::printf("  multiplayer: a player takes over seat %d\n", *seat);
+							GC.getInitCore().setSlotStatus(static_cast<PlayerTypes>(*seat), SS_TAKEN);
+							CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(*seat)).updateHuman();
+							int humans = 0;
+							for (int p = 0; p < GC.getMAX_CIV_PLAYERS(); ++p)
+							{
+								const CvPlayerAI& pl = CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(p));
+								humans += pl.isAlive() && pl.isHuman() ? 1 : 0;
+							}
+							const fs::path file = multiplayerFolder() / L"host-start.CivBeyondSwordSave";
+							session.saveGame(file);
+							net.notify(host::Net::Notice::Rehost, { *seat });
+							screens.showNetDialog("rehost", { *seat });
+							g_relaunch = std::vector<std::wstring>{ L"--play", L"--host", std::to_wstring(opt.hostPort), L"--humans", std::to_wstring(humans),
+								L"--load", file.wstring() };
+							leave = true;
+						}
+					}
 					for (const int seat : net.takeLostSeats())
 						awaited.push_back(seat);
 					if (awaited.size() != awaitedShown)
@@ -1149,7 +1192,7 @@ namespace
 							// (the host starts the game again: joined again from the menu's waiting
 							// room, for the same seat)
 							hostLost = true;
-							screens.showNetDialog("rehost");
+							screens.showNetDialog("rehost", told->seats);
 							g_relaunch = std::vector<std::wstring>{ L"--menu-join", fs::path(opt.join).wstring(), L"--seat",
 								std::to_wstring(int(game.getActivePlayer())) };
 							leave = true;
@@ -2362,6 +2405,9 @@ namespace
 				net.kick(*kick);
 		}
 		bool takeLaunch() { return m_screens.takeLobbyLaunch(); }
+		// A game under way: the AI's seats this player may take over, and the one it chose.
+		void setTakeover(const std::vector<std::pair<int, std::string>>& seats) { m_screens.setTakeover(seats); }
+		std::optional<int> takeTakeover() { return m_screens.takeTakeover(); }
 
 		// One frame of it; false once the player cancels (its button, Esc) or closes the window.
 		bool frame()
@@ -2597,6 +2643,8 @@ namespace
 					{
 						if (const auto lobby = net.lobby(); lobby && lobby->mine >= 0)
 							seat = lobby->mine;
+						if (net.takeoverSeat() >= 0) // (the AI's seat it took over)
+							seat = net.takeoverSeat();
 						net.stop();
 						if (std::string_view(e.what()).find("rehost") == std::string_view::npos)
 							throw;
@@ -2626,6 +2674,22 @@ namespace
 				room.set("join", french ? "L'hôte prépare la partie…" : "The host is making the game…");
 			else if (stage == 0)
 				room.set("join", french ? "Connexion à " + address + "…" : "Reaching " + address + "…", {}, address);
+			else if (const auto offered = net.takeoverSeats(); offered && net.takeoverSeat() < 0)
+			{
+				room.set("join", offered->empty() ? (french ? "La partie a déjà commencé, et l'ordinateur n'y joue aucune civilisation à prendre." :
+					"The game is under way, and the computer plays no civilization to take.") :
+					(french ? "La partie a déjà commencé. Choisis la civilisation que tu prends à l'ordinateur :" :
+						"The game is under way. Choose the civilization you take from the computer:"));
+				if (const auto chosen = room.takeTakeover())
+					net.chooseTakeover(*chosen);
+				else
+					room.setTakeover(*offered);
+			}
+			else if (net.takeoverSeat() >= 0)
+			{
+				room.setTakeover({});
+				room.set("join", french ? "L'hôte relance la partie pour que tu y entres…" : "The host starts the game again for you to come in…");
+			}
 			else if (lobby)
 				room.set("join", french ? "Connecté. L'hôte lance la partie quand tout le monde est là et prêt." : "Linked. The host launches the game once everyone is here and ready.");
 			else
@@ -2649,6 +2713,9 @@ namespace
 			why = french ? "Celui qui héberge a fermé sa partie." : "The host closed its game.";
 		else if (error.find("wrong password") != std::string::npos)
 			why = host::gameText(gDLL->getText("TXT_KEY_BAD_PASSWORD_TITLE").GetCString()) + "\n" + host::gameText(gDLL->getText("TXT_KEY_BAD_PASSWORD_DESC").GetCString());
+		else if (error.find("in progress") != std::string::npos)
+			why = french ? "La partie a déjà commencé. Sans l'option « Prendre contrôle IA », personne ne peut y entrer." :
+						   "The game is under way. Without the option \"Take over AI\", no one can come in.";
 		else if (error.find("kicked") != std::string::npos)
 			why = french ? "Celui qui héberge t'a expulsé de la partie." : "The host sent you away from the game.";
 		else

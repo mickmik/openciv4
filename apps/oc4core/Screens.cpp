@@ -904,6 +904,41 @@ if _walls:
 		}
 	}
 
+	void Screens::setTakeover(const std::vector<std::pair<int, std::string>>& seats)
+	{
+		if (!m_menu)
+			return;
+		try
+		{
+			py::list list;
+			for (const auto& [seat, text] : seats)
+				list.append(py::make_tuple(seat, py::bytes(text)));
+			py::module_::import("oc4menu").attr("setTakeover")(list);
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+	}
+
+	std::optional<int> Screens::takeTakeover()
+	{
+		if (!m_menu)
+			return std::nullopt;
+		try
+		{
+			const py::object seat = py::module_::import("oc4menu").attr("takeTakeover")();
+			if (seat.is_none())
+				return std::nullopt;
+			return seat.cast<int>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return std::nullopt;
+		}
+	}
+
 	std::optional<int> Screens::takeLobbyKick()
 	{
 		if (!m_menu)

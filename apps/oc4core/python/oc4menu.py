@@ -377,6 +377,21 @@ def takeLobbySaid():
 	return said
 
 
+def setTakeover(seats):
+	"""A game under way, Take over AI: the AI's seats this player may take, (seat, leader and civilization)."""
+	seats = [(int(seat), _u(text)) for seat, text in seats]
+	if seats != _state.get('takeover', []):
+		_state['takeover'] = seats
+		if _state['up'] and _state['page'] == 'wait':
+			_draw()
+
+
+def takeTakeover():
+	seat = _state.get('takeoverChosen')
+	_state['takeoverChosen'] = None
+	return seat
+
+
 def takeLobbyKick():
 	kick = _state.get('lobbyKick')
 	_state['lobbyKick'] = None
@@ -548,6 +563,10 @@ def _waitPage(screen, W, H):
 	h = 250 + 24 * len(room['lines']) + (110 if room['address'] else 0)
 	if lobby:
 		h += (32 if lobby['summary'] else 0) + 48 + 40 * len(lobby['seats']) + 26 + 22 * _LOBBY_CHAT_LINES + 10 + 8 + 40 + 20
+	takeover = room['role'] == u'join' and _state.get('takeover') or []
+	if takeover:
+		h += 10 + 46 * ((len(takeover) + 1) / 2)
+		w = max(w, 820)
 	x, y = (W - w) / 2, max(64, (H - h) / 2)
 	screen.addPanel('MenuWaitPanel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	title = _t('TXT_KEY_STAGING_ROOM_TITLE', u'STAGING ROOM') if lobby else _t('TXT_KEY_MAIN_MENU_MULTIPLAYER', u'Multiplayer')
@@ -573,6 +592,12 @@ def _waitPage(screen, W, H):
 	for i, line in enumerate(room['lines']):
 		screen.setLabel('MenuWaitLine%d' % i, 'Background', u'<font=2>' + line + u'</font>', 1 << 2, W / 2, at, 0, _cpe.FontTypes.GAME_FONT, general, -1, -1)
 		at += 24
+	# (a game under way: the AI's civilizations this player may take, two by row)
+	for i, (seat, text) in enumerate(takeover):
+		bw = (w - 80) / 2
+		_button(screen, 'MenuTakeover%d' % seat, text, x + 30 + (i % 2) * (bw + 20), at + 10 + 46 * (i / 2), bw)
+	if takeover:
+		at += 10 + 46 * ((len(takeover) + 1) / 2)
 	if lobby:
 		at = _lobbyRows(screen, lobby, x, at + 20, w)
 		at = _lobbyChat(screen, lobby, x, at + 6, w)
@@ -1438,6 +1463,11 @@ def handleInput(args):
 		return 1
 	if _state['page'] == 'wait' and function == 'MenuLobbySend' and notify == 0:
 		_lobbySay()
+		return 1
+	if _state['page'] == 'wait' and function == 'MenuTakeover' and notify == 0:
+		_state['takeoverChosen'] = int(args[3])
+		_state['takeover'] = []
+		_draw()
 		return 1
 	if _state['page'] == 'wait' and function == 'MenuLobbyKick' and notify == 0:
 		_state['lobbyKick'] = int(args[3])
