@@ -130,6 +130,7 @@ namespace oc4::anim
 			uint8_t slot = 0; // Uv: texture slot
 			UvOp op = UvOp::TranslateU;
 			const nif::NiObject* interpolator = nullptr; // float or point3 interpolators
+			const nif::NiObject* legacyData = nullptr;   // NiFloatData / NiPosData for pre-10.1 files
 		};
 
 		std::shared_ptr<const nif::File> m_file;
