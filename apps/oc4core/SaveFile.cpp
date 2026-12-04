@@ -13,6 +13,7 @@
 #endif
 #include <zlib.h>
 
+#include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -22,7 +23,8 @@ namespace oc4::host
 	namespace
 	{
 		constexpr size_t kChunk = 65536; // the original engine's compressed buffer size
-		constexpr size_t kTrailerZeros = 33;
+		constexpr size_t kTrailerZeros = 25; // (after the signs)
+		constexpr size_t kMd5Length = 32;
 
 		struct Reader
 		{
@@ -175,7 +177,45 @@ namespace oc4::host
 		}
 		s.gameData = inflateStream(compressed);
 		s.pythonData = r.str();
-		r.bytes(kTrailerZeros);
+		// The signs, then zeros up to the MD5, the file's last string (its length first).
+		const size_t md5At = file.size() >= r.p + 4 + kMd5Length ? file.size() - 4 - kMd5Length : 0;
+		int md5Length = -1;
+		if (md5At >= r.p)
+			std::memcpy(&md5Length, file.data() + md5At, 4);
+		if (md5Length != int(kMd5Length))
+			throw std::runtime_error("save file truncated");
+		const std::vector<std::byte> trailer(file.begin() + std::ptrdiff_t(r.p), file.begin() + std::ptrdiff_t(md5At));
+		try
+		{
+			Reader t{ trailer };
+			t.i32();
+			const int count = t.i32();
+			for (int i = 0; i < count && i < 100000; ++i)
+			{
+				t.i32();
+				Sign sign;
+				sign.x = t.i32();
+				sign.y = t.i32();
+				sign.player = t.i32();
+				const int n = t.i32();
+				if (n < 0 || n > 4096)
+					throw std::runtime_error("bad sign");
+				t.need(size_t(n) * 2);
+				for (int c = 0; c < n; ++c)
+				{
+					uint16_t ch;
+					std::memcpy(&ch, trailer.data() + t.p, 2);
+					t.p += 2;
+					sign.caption.push_back(wchar_t(ch));
+				}
+				s.signs.push_back(std::move(sign));
+			}
+		}
+		catch (const std::runtime_error&)
+		{
+			s.signs.clear(); // (not what the original writes: the game without them)
+		}
+		r.p = md5At;
 		s.md5 = r.str();
 		return s;
 	}
@@ -192,6 +232,21 @@ namespace oc4::host
 		w.i32(0);
 		deflateChunks(gameData, w);
 		w.str(pythonData);
+		w.i32(0);
+		w.i32(int(signs.size()));
+		for (const Sign& sign : signs)
+		{
+			w.i32(0);
+			w.i32(sign.x);
+			w.i32(sign.y);
+			w.i32(sign.player);
+			w.i32(int(sign.caption.size()));
+			for (const wchar_t c : sign.caption)
+			{
+				const uint16_t ch = uint16_t(c > 0xFFFF ? L'?' : c);
+				w.raw(&ch, 2);
+			}
+		}
 		const std::byte zeros[kTrailerZeros] = {};
 		w.raw(zeros, sizeof zeros);
 		w.str(md5Hex(gameData));

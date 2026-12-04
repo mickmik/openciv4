@@ -769,6 +769,14 @@ namespace oc4::host
 			parts[1] - parts[0], parts[2] - parts[1], parts[3] - parts[2], parts[4] - parts[3]);
 
 		// Script data: CvAppInterface.onSave() returns a pickle string.
+		// The signs on the map, as the original keeps them.
+		{
+			Engine& engine = m_utility.engine();
+			std::lock_guard lock(engine.marksMutex);
+			for (const Engine::Sign& s : engine.signs)
+				save.signs.push_back({ s.x, s.y, s.player, s.caption });
+		}
+
 		std::vector<byte> pickled;
 		if (m_python.callFunction("CvAppInterface", "onSave", nullptr, &pickled))
 			save.pythonData.assign(reinterpret_cast<const char*>(pickled.data()), pickled.size());
@@ -851,6 +859,15 @@ namespace oc4::host
 		}
 		else
 			m_utility.setProfileOptionsFromPlayer(GC.getGame().getActivePlayer());
+
+		// The signs on the map.
+		{
+			Engine& engine = m_utility.engine();
+			engine.clearSigns();
+			for (const SaveFile::Sign& s : save.signs)
+				if (GC.getMap().plot(s.x, s.y))
+					engine.addSign({ s.x, s.y, s.player, s.caption, true });
+		}
 
 		// Script data back to Python: CvAppInterface.onLoad((pickle,)).
 		void* args[] = { PyString_FromStringAndSize(save.pythonData.data(), Py_ssize_t(save.pythonData.size())) };
