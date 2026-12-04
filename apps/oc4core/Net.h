@@ -50,6 +50,8 @@ namespace oc4::host
 			Retired = 2, // these seats are the AI's from now on, the game goes on
 			HostQuit = 3, // the host saved the game and ended it
 			Rehost = 4,  // the host starts the game again from a save: join it again
+			Paused = 5,  // a player paused the game (its seat): no frames until one resumes it
+			Resumed = 6, // the game goes on
 		};
 		struct Told
 		{
@@ -63,29 +65,44 @@ namespace oc4::host
 		// same), as one text; the host says it to each player who comes, a player to the host.
 		void setGame(std::string game) { m_game = std::move(game); }
 		const std::string& game() const { return m_game; }
-		// The waiting room before a new game: each seat (0 the host's), whether its player is there,
-		// and what it chose (LEADER_..., CIVILIZATION_...; empty: at random); mine, this player's.
+		// The waiting room before a new game, as the original's staging room: each seat (0 the
+		// host's), whether its player is there, and what it chose: its leader and civilization
+		// (LEADER_..., CIVILIZATION_...; empty: at random), its team (-1: its own), its difficulty
+		// (HANDICAP_...; empty: the game's), whether it is ready. Mine: this player's seat. And the
+		// host's settings, said (summary), and what the players said there (chat, the last lines).
+		struct LobbyPick
+		{
+			std::string leader, civilization;
+			int team = -1;
+			std::string handicap;
+			bool ready = false;
+			bool operator==(const LobbyPick&) const = default;
+		};
 		struct LobbySeat
 		{
 			int seat = -1;
 			bool here = false;
-			std::string leader, civilization;
+			LobbyPick pick;
 		};
 		struct Lobby
 		{
 			int mine = -1;
 			std::vector<LobbySeat> seats;
+			std::string summary;           // (UTF-8)
+			std::vector<std::string> chat; // (UTF-8: the seat (0 the host), \x1f, the line)
+			int players = 0;               // (the game's players, the AI's too: as many teams to choose from)
 		};
 		// The host, listening already: the room for this many players in all, the host's choice
 		// first; then, each frame, lobbyFrame takes who comes and goes and what they choose, and
 		// tells them (true when something changed); launchLobby tells them to join again for their
 		// seats (Notice::Rehost: the game is made, then hosted from its save) and closes it.
-		void openLobby(int players, std::string leader, std::string civilization);
+		void openLobby(int humans, int players, LobbyPick host, std::string summary);
 		bool lobbyFrame();
 		void launchLobby();
 		// Either: this player's choice (a player's goes to the host). The room as it is now (a
 		// player's: as the host last told; none without a room, or before it is told).
-		void pickInLobby(std::string leader, std::string civilization);
+		void pickInLobby(LobbyPick pick);
+		void sayInLobby(const std::string& line); // (UTF-8)
 		std::optional<Lobby> lobby() const;
 
 		// Thrown by awaitWelcome when the host plays with another (what it plays with: what()).
@@ -138,6 +155,14 @@ namespace oc4::host
 		// The host: tells every player; a player: what the host told, oldest first.
 		void notify(Notice what, const std::vector<int>& seats = {});
 		std::optional<Told> takeNotice();
+		// The Pause key, any player's: the game paused (by it) or, paused, resumed; who paused it
+		// (-1 none: the game core's pause player, which the interface shows).
+		void requestPause(int seat);
+		int userPause() const { return m_userPause; }
+		// A player who retires (the game's Retire): the host hears it before the link goes, and its
+		// seat is the AI's at once, nobody waiting for it (takeRetiredSeats, the host's).
+		void retire();
+		std::vector<int> takeRetiredSeats();
 		// For the window's caption: the players, a game out of sync, a lost host.
 		std::string status() const;
 
@@ -178,6 +203,9 @@ namespace oc4::host
 		uint32_t m_matched = 0;                  // the host's: checksums that agreed
 		std::deque<Welcome> m_welcomes;
 		std::string m_game;                      // setGame
+		std::atomic<int> m_userPause = -1;       // requestPause
+		std::vector<int> m_retiredSeats;         // the host's: takeRetiredSeats
+		void togglePause(int seat);
 		std::optional<std::string> m_hostGame;   // a player's: what the host said it plays with
 		Lobby m_lobby;                           // the waiting room before a new game
 		bool m_lobbyChanged = false;             // the host's: to tell the players

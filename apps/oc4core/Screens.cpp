@@ -3,6 +3,7 @@
 #include "GameFont.h"
 #include "Interface.h"
 #include "MapCapture.h"
+#include "Net.h"
 #include "Utility.h"
 #include "Sounds.h"
 
@@ -543,6 +544,24 @@ namespace oc4::host
 		});
 		host.def("diplo_toggle", [&diplo](bool theirs, bool fromOffer, int type, int data, int amount) { diplo.toggle(theirs, fromOffer, type, data, amount); });
 		host.def("diplo_max_gold", [&diplo](bool theirs, bool perTurn) { return diplo.maxGold(theirs, perTurn); });
+		// A talk with another human (multiplayer): whether it is one, an answer of the engine's own,
+		// an item clicked, a line said; where the offers stand.
+		host.def("diplo_human", [&diplo] { return diplo.human(); });
+		host.def("diplo_answer", [&diplo](int which) { diplo.answer(which); });
+		host.def("diplo_human_toggle", [&diplo](bool theirs, bool fromOffer, int type, int data, int amount) { diplo.humanToggle(theirs, fromOffer, type, data, amount); });
+		host.def("diplo_say", [&diplo](py::object text) { diplo.say(toWide(text)); });
+		// Multiplayer: whether this game is one; a line said to all, the team or a player; whether a
+		// player flashes in the scoreboard (it asked to talk).
+		host.def("is_multiplayer", [] { return Net::get().active(); });
+		host.def("chat_send", [](py::object text, int target) {
+			const std::wstring line = toWide(text);
+			if (!line.empty())
+				gDLL->sendChat(CvWString(line.c_str()), static_cast<ChatTargetTypes>(target));
+		});
+		host.def("is_flashing", [](int player) {
+			CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace();
+			return ui && player >= 0 && ui->isFlashing(static_cast<PlayerTypes>(player));
+		});
 
 		// how wide a text is (CyInterface.determineWidth), in the window's font
 		host.def("ui_text_width", [](py::object text, int font) {
@@ -822,7 +841,7 @@ if _walls:
 		}
 	}
 
-	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable)
+	void Screens::setLobby(const std::vector<LobbyRow>& seats, int mine, bool launchable, const std::string& summary, const std::vector<std::string>& chat, int players)
 	{
 		if (!m_menu)
 			return;
@@ -830,8 +849,11 @@ if _walls:
 		{
 			py::list rows;
 			for (const LobbyRow& r : seats)
-				rows.append(py::make_tuple(r.seat, r.here, py::bytes(r.leader), py::bytes(r.civilization)));
-			py::module_::import("oc4menu").attr("setLobby")(rows, mine, launchable);
+				rows.append(py::make_tuple(r.seat, r.here, py::bytes(r.leader), py::bytes(r.civilization), r.team, py::bytes(r.handicap), r.ready));
+			py::list lines;
+			for (const std::string& line : chat)
+				lines.append(py::bytes(line));
+			py::module_::import("oc4menu").attr("setLobby")(rows, mine, launchable, py::bytes(summary), lines, players);
 		}
 		catch (py::error_already_set& e)
 		{
@@ -839,7 +861,7 @@ if _walls:
 		}
 	}
 
-	std::optional<std::pair<std::string, std::string>> Screens::takeLobbyPick()
+	std::optional<Screens::LobbyPick> Screens::takeLobbyPick()
 	{
 		if (!m_menu)
 			return std::nullopt;
@@ -849,7 +871,25 @@ if _walls:
 			if (pick.is_none())
 				return std::nullopt;
 			const py::tuple t = pick.cast<py::tuple>();
-			return std::pair{ t[0].cast<std::string>(), t[1].cast<std::string>() };
+			return LobbyPick{ t[0].cast<std::string>(), t[1].cast<std::string>(), t[2].cast<int>(), t[3].cast<std::string>(), t[4].cast<bool>() };
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			return std::nullopt;
+		}
+	}
+
+	std::optional<std::string> Screens::takeLobbySaid()
+	{
+		if (!m_menu)
+			return std::nullopt;
+		try
+		{
+			const py::object said = py::module_::import("oc4menu").attr("takeLobbySaid")();
+			if (said.is_none())
+				return std::nullopt;
+			return said.cast<std::string>();
 		}
 		catch (py::error_already_set& e)
 		{
@@ -1016,8 +1056,19 @@ if _walls:
 							set.leader = v["leader"].cast<std::string>();
 						if (v.contains("team"))
 							set.team = v["team"].cast<int>();
+						if (v.contains("handicap"))
+							set.handicap = v["handicap"].cast<std::string>();
 						choice.game.slots[slot.cast<int>()] = std::move(set);
 					}
+				// [MPOPTION_...]: a game to host, its multiplayer options (the staging room's)
+				if (d.contains("mpOptions"))
+				{
+					choice.game.mpChosen = true;
+					for (const py::handle o : d["mpOptions"])
+						choice.game.mpOptions.push_back(o.cast<std::string>());
+				}
+				if (d.contains("turnTimer"))
+					choice.game.turnTimer = d["turnTimer"].cast<std::string>();
 				if (d.contains("host"))
 					choice.host = d["host"].cast<int>();
 			}
@@ -1194,7 +1245,7 @@ if _walls:
 			switch (ui.turnLogRequest.exchange(Interface::TurnLog::None))
 			{
 			case Interface::TurnLog::Toggle: py::module_::import("oc4turnlog").attr("toggle")(); break;
-			case Interface::TurnLog::Show: py::module_::import("oc4turnlog").attr("show")(); break;
+			case Interface::TurnLog::Show: py::module_::import("oc4turnlog").attr("show")(ui.chatTarget.load()); break;
 			case Interface::TurnLog::Refresh: py::module_::import("oc4turnlog").attr("refresh")(); break;
 			default: break;
 			}

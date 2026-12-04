@@ -113,13 +113,46 @@ namespace oc4::host
 		// The most gold (per turn) a side can give.
 		int maxGold(bool theirs, bool perTurn) const;
 
+		// A talk with another human player (multiplayer), as the original's: one table that both
+		// change, each change going through the host's frames so that both tables stay the same.
+		// Each player offers the table as it is ("Offer trade": accepts it); a change takes both
+		// offers back; once both offer it, it is their deal. Its answers are the engine's own
+		// (negative comments, done by answer()), and a few lines of chat between the two.
+		void startHuman(PlayerTypes me, PlayerTypes other);
+		bool human() const { return m_human; }
+		bool weOffer() const { return m_weOffer; }
+		bool theyOffer() const { return m_theyOffer; }
+		const std::vector<std::wstring>& chat() const { return m_chat; }
+		enum Answer
+		{
+			kOffer = -100, kRetract, kClear, kCurrent, kTable, kExit
+		};
+		void answer(int which);
+		// A click on an item: sent, and done on both tables when its frame comes.
+		void humanToggle(bool theirs, bool fromOffer, int type, int data, int amount);
+		void say(const std::wstring& text);
+		// From the frames: every game runs them alike, each acting where its active player is one
+		// of the two (the contact: CvPlayer::contact's NetContactTypes).
+		void netContact(PlayerTypes from, PlayerTypes to, int kind);
+		void netToggle(PlayerTypes from, PlayerTypes to, PlayerTypes owner, int type, int data);
+		void netClear(PlayerTypes from, PlayerTypes to);
+		void netOffer(PlayerTypes from, PlayerTypes to, bool on);
+		void netExit(PlayerTypes from, PlayerTypes to);
+		void netChat(PlayerTypes from, PlayerTypes to, const std::wstring& text);
+
 	private:
 		void start(CvDiploParameters* params, PlayerTypes player);
 		// Both inventories again, the offered items marked (as AI_counterPropose reads them).
 		void rebuild();
 		Item describe(PlayerTypes owner, const TradeData& item, bool offered) const;
 
+		// (a talk with another human: the other, or NO_PLAYER when this game's player is not one of the two)
+		PlayerTypes humanOther(PlayerTypes from, PlayerTypes to) const;
+		void humanAnswers();
+
 		CvDiploParameters* m_params = nullptr;
+		bool m_human = false, m_weOffer = false, m_theyOffer = false;
+		std::vector<std::wstring> m_chat;
 		PlayerTypes m_player = NO_PLAYER, m_who = NO_PLAYER;
 		CLinkList<TradeData> m_ourOffer, m_theirOffer, m_ourInventory, m_theirInventory;
 		bool m_aiOffer = false, m_trading = false, m_showAll = true, m_current = false;

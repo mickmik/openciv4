@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -324,7 +325,13 @@ namespace oc4::host
 		// The turn log (Ctrl+Tab): the game core asks for it to come and go, to be shown, or
 		// says it changed; the screens see to it (python/oc4turnlog.py). Any thread.
 		void toggleTurnLog() override { turnLogRequest.store(TurnLog::Toggle); }
-		void showTurnLog(ChatTargetTypes) override { turnLogRequest.store(TurnLog::Show); }
+		void showTurnLog(ChatTargetTypes eTarget) override
+		{
+			chatTarget.store(int(eTarget));
+			turnLogRequest.store(TurnLog::Show);
+		}
+		// (to whom the player writes from it: the game's controls say, Tab its team, Shift+Tab all)
+		std::atomic<int> chatTarget = int(CHATTARGET_ALL);
 		void dirtyTurnLog(PlayerTypes ePlayer) override
 		{
 			if (ePlayer == GC.getGame().getActivePlayer() && turnLogRequest.load() == TurnLog::None)
@@ -341,6 +348,23 @@ namespace oc4::host
 			None, Toggle, Show, Refresh
 		};
 		std::atomic<TurnLog> turnLogRequest = TurnLog::None;
+		// Multiplayer: the players who try to talk to the active player, their leader flashing in the
+		// scoreboard until the player answers (CvPlayer::contact), and the talk being opened.
+		void setFlashing(PlayerTypes eWho, bool bFlashing) override
+		{
+			if (eWho < 0)
+				return;
+			if (bFlashing)
+				m_flashing.insert(int(eWho));
+			else
+				m_flashing.erase(int(eWho));
+			setDirty(Score_DIRTY_BIT, true);
+		}
+		bool isFlashing(PlayerTypes eWho) override { return m_flashing.count(int(eWho)) != 0; }
+		void setDiplomacyLocked(bool bLocked) override { m_diplomacyLocked = bLocked; }
+		bool isDiplomacyLocked() override { return m_diplomacyLocked; }
+		std::set<int> m_flashing;
+		bool m_diplomacyLocked = false;
 		void addQuestMessage(PlayerTypes ePlayer, CvWString szString, int iQuestId) override;
 		void showMessage(CvTalkingHeadMessage& msg) override;
 		void clearEventMessages() override;

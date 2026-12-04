@@ -497,10 +497,12 @@ namespace
 		return std::ranges::find(kScreens, control) != std::end(kScreens);
 	}
 
-	// Of the game's controls, those the host can do: all but the multiplayer game's (chat,
-	// pings, its administration) and the map's signs.
+	// Of the game's controls, those the host can do: all but the multiplayer game's administration,
+	// pings and the map's signs; its chat (Tab, Shift+Tab: the turn log, to write) in a multiplayer game.
 	bool playableControl(std::string_view control)
 	{
+		if ((control == "CONTROL_CHAT_ALL" || control == "CONTROL_CHAT_TEAM") && host::Net::get().active())
+			return true;
 		static constexpr std::string_view kNot[] = { "CONTROL_PING", "CONTROL_SIGN", "CONTROL_CHAT_ALL", "CONTROL_CHAT_TEAM", "CONTROL_ADMIN_DETAILS",
 			"CONTROL_DIPLOMACY", "CONTROL_ORTHO_CAMERA", "CONTROL_CYCLE_CAMERA_FLYING_MODES", "CONTROL_FLYING_CAMERA", "CONTROL_MOUSE_FLYING_CAMERA" };
 		return std::ranges::find(kNot, control) == std::end(kNot);
@@ -820,6 +822,13 @@ namespace
 			return best;
 		};
 		const auto press = [&](const render::MapWindow::KeyPress& k) {
+			// The Pause key in a multiplayer game: the game paused for everyone (or resumed), as the
+			// original's.
+			if (k.key == render::key::Pause && host::Net::get().active())
+			{
+				utility.sendPause(-1);
+				return;
+			}
 			// In a talk the advisors' and the Civilopedia's keys still open them, over it, as the
 			// original's do (seen in Wine: F1, F5, F6, F8, F9, F12 from an AI's talk); the talk
 			// stays under them and has its keys back when they close.
@@ -1044,8 +1053,26 @@ namespace
 					saved(file);
 					return file;
 				};
+				// (paused by a player's Pause key: the game core's pause player, which the interface shows)
+				if (net.active() && game.getPausePlayer() != static_cast<PlayerTypes>(net.userPause()))
+				{
+					game.setPausePlayer(static_cast<PlayerTypes>(net.userPause()));
+					ui.makeInterfaceDirty();
+				}
 				if (net.active() && net.isHost())
 				{
+					// (a player who retired: the AI's at once, everyone told)
+					if (const std::vector<int> retired = net.takeRetiredSeats(); !retired.empty())
+					{
+						for (const int seat : retired)
+						{
+							utility.sendMakeAI(static_cast<PlayerTypes>(seat));
+							ui.addMessage(game.getActivePlayer(), true, 10,
+								gDLL->getText("TXT_KEY_CONN_UPDATE_RETIRED", CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(seat)).getName()), nullptr,
+								MESSAGE_TYPE_INFO, nullptr, NO_COLOR, -1, -1, false, false);
+						}
+						net.notify(host::Net::Notice::Retired, retired);
+					}
 					for (const int seat : net.takeLostSeats())
 						awaited.push_back(seat);
 					if (awaited.size() != awaitedShown)
@@ -1582,6 +1609,9 @@ namespace
 			{
 				if (player.isTurnActive() || utility.diplomacy().active())
 					press(key);
+				// (the Pause key of a multiplayer game whenever, as the original's)
+				else if (key.key == render::key::Pause && host::Net::get().active())
+					utility.sendPause(-1);
 				// (out of its turn Esc still closes the screen on top: an advisor opened while the
 				// others move)
 				else if (key.key == render::key::Escape)
@@ -1829,9 +1859,10 @@ namespace
 			last = now;
 			// Not our turn: the others move, a tenth of a second of the game at a time (or one of
 			// its updates, however long), then the map is captured again.
-			// (a leader talking to the player holds them until the talk is over, as the original's)
+			// (a leader talking to the player holds them until the talk is over, as the original's;
+			// not in a multiplayer game, where the others' frames go on, the talk's own among them)
 			if (!CvPlayerAI::getPlayerNonInl(game.getActivePlayer()).isTurnActive() && game.getGameState() != GAMESTATE_OVER &&
-				!utility.diplomacy().active())
+				(!utility.diplomacy().active() || host::Net::get().active()))
 			{
 				// (a move shown: the next update a slice after the last, the window live meanwhile)
 				if (Clock::now() >= nextShownMoveUpdate)
@@ -2277,10 +2308,18 @@ namespace
 			std::vector<host::Screens::LobbyRow> rows;
 			if (lobby)
 				for (const host::Net::LobbySeat& seat : lobby->seats)
-					rows.push_back({ seat.seat, seat.here, seat.leader, seat.civilization });
-			m_screens.setLobby(rows, lobby ? lobby->mine : -1, launchable);
+					rows.push_back({ seat.seat, seat.here, seat.pick.leader, seat.pick.civilization, seat.pick.team, seat.pick.handicap, seat.pick.ready });
+			m_screens.setLobby(rows, lobby ? lobby->mine : -1, launchable, lobby ? lobby->summary : std::string(), lobby ? lobby->chat : std::vector<std::string>{},
+				lobby ? lobby->players : 0);
 		}
-		std::optional<std::pair<std::string, std::string>> takePick() { return m_screens.takeLobbyPick(); }
+		// What this player chose, said, asked for in it since the last frame (into Net's room).
+		void pass(host::Net& net)
+		{
+			if (const auto pick = m_screens.takeLobbyPick())
+				net.pickInLobby({ pick->leader, pick->civilization, pick->team, pick->handicap, pick->ready });
+			if (const auto said = m_screens.takeLobbySaid(); said && !said->empty())
+				net.sayInLobby(*said);
+		}
 		bool takeLaunch() { return m_screens.takeLobbyLaunch(); }
 
 		// One frame of it; false once the player cancels (its button, Esc) or closes the window.
@@ -2358,22 +2397,59 @@ namespace
 		std::fflush(stdout);
 		if (!said.address.empty())
 			render::MapWindow::copyText(said.address);
-		net.openLobby(played.humans, played.game.leader, played.game.civilization);
+		// (the host's choice: its page's; the game, in a line, for the others to see; as many teams
+		// as players, the AI's too)
+		const host::NewGameSettings& game = played.game;
+		const auto slot0 = game.slots.find(0);
+		host::Net::LobbyPick hostPick;
+		hostPick.leader = slot0 != game.slots.end() && !slot0->second.leader.empty() ? slot0->second.leader : game.leader;
+		hostPick.civilization = slot0 != game.slots.end() && !slot0->second.civilization.empty() ? slot0->second.civilization : game.civilization;
+		hostPick.team = slot0 != game.slots.end() ? slot0->second.team : -1;
+		hostPick.handicap = game.handicap;
+		hostPick.ready = true;
+		const auto described = [](auto&& info) { return host::gameText(info.getDescription()); };
+		const auto infoOf = [](const std::string& type) { return type.empty() ? -1 : GC.getInfoTypeForString(type.c_str(), true); };
+		std::string summary = game.mapScript;
+		if (const int w = infoOf(game.worldSize); w >= 0)
+			summary += ", " + described(GC.getWorldInfo(static_cast<WorldSizeTypes>(w)));
+		if (const int c = infoOf(game.climate); c >= 0)
+			summary += ", " + described(GC.getClimateInfo(static_cast<ClimateTypes>(c)));
+		if (const int l = infoOf(game.seaLevel); l >= 0)
+			summary += ", " + described(GC.getSeaLevelInfo(static_cast<SeaLevelTypes>(l)));
+		if (const int sp = infoOf(game.gameSpeed); sp >= 0)
+			summary += ", " + described(GC.getGameSpeedInfo(static_cast<GameSpeedTypes>(sp)));
+		if (const int e = infoOf(game.era); e >= 0)
+			summary += ", " + described(GC.getEraInfo(static_cast<EraTypes>(e)));
+		for (const std::string& option : game.mpOptions)
+			if (const int o = infoOf(option); o >= 0)
+				summary += ", " + described(GC.getMPOptionInfo(static_cast<MultiplayerOptionTypes>(o)));
+		int players = game.players;
+		if (players <= 0)
+			if (const int w = infoOf(game.worldSize); w >= 0)
+				players = GC.getWorldInfo(static_cast<WorldSizeTypes>(w)).getDefaultPlayers();
+		for (const auto& [slot, set] : game.slots)
+			if (set.status != host::SlotSetting::Status::Closed)
+				players = std::max(players, slot + 1);
+		players = std::max(players, played.humans);
+		net.openLobby(played.humans, players, hostPick, summary);
 		bool launched = false;
 		while (!gaveUp && !launched)
 		{
 			net.lobbyFrame();
 			const auto lobby = net.lobby();
 			int here = 0;
+			bool ready = true;
 			if (lobby)
 				for (const host::Net::LobbySeat& seat : lobby->seats)
+				{
 					here += seat.here ? 1 : 0;
+					ready = ready && (seat.seat == 0 || seat.pick.ready);
+				}
 			const bool everyone = lobby && here == int(lobby->seats.size());
 			room.set("host", said.headline, said.lines, said.address, here, played.humans);
-			room.setLobby(lobby, everyone);
-			if (const auto pick = room.takePick())
-				net.pickInLobby(pick->first, pick->second);
-			launched = room.takeLaunch() && everyone;
+			room.setLobby(lobby, everyone && ready);
+			room.pass(net);
+			launched = room.takeLaunch() && everyone && ready;
 			if (!launched)
 			{
 				gaveUp = !room.frame();
@@ -2389,25 +2465,52 @@ namespace
 		}
 		// (each seat's choice, when it is one of this game's: the host's its own, the others' their slots)
 		const auto known = [](const std::string& type) { return !type.empty() && GC.getInfoTypeForString(type.c_str(), true) >= 0; };
+		// (and its team, and the others' difficulties)
 		if (const auto lobby = net.lobby())
 			for (const host::Net::LobbySeat& seat : lobby->seats)
 			{
-				const bool chosen = known(seat.leader) && known(seat.civilization);
-				std::printf("  multiplayer: player %d plays %s\n", seat.seat + 1, chosen ? seat.leader.c_str() : "at random");
+				const host::Net::LobbyPick& pick = seat.pick;
+				const bool chosen = known(pick.leader) && known(pick.civilization);
+				const bool team = pick.team >= 0 && pick.team < lobby->players;
+				std::printf("  multiplayer: player %d plays %s, team %d, %s\n", seat.seat + 1, chosen ? pick.leader.c_str() : "at random",
+					team ? pick.team + 1 : seat.seat + 1, pick.handicap.empty() ? "the usual difficulty" : pick.handicap.c_str());
 				if (seat.seat == 0)
 				{
-					played.game.leader = chosen ? seat.leader : std::string();
-					played.game.civilization = chosen ? seat.civilization : std::string();
+					played.game.leader = chosen ? pick.leader : std::string();
+					played.game.civilization = chosen ? pick.civilization : std::string();
+					if (known(pick.handicap))
+						played.game.handicap = pick.handicap;
+					if (team || played.game.slots.contains(0))
+					{
+						host::SlotSetting& slot = played.game.slots[0];
+						slot.status = host::SlotSetting::Status::Human;
+						slot.leader = played.game.leader;
+						slot.civilization = played.game.civilization;
+						slot.team = team ? pick.team : -1;
+					}
 				}
-				else if (chosen)
+				else
 				{
 					host::SlotSetting slot;
 					slot.status = host::SlotSetting::Status::AI; // (a human's once hosted: setupMultiplayer)
-					slot.leader = seat.leader;
-					slot.civilization = seat.civilization;
+					if (chosen)
+					{
+						slot.leader = pick.leader;
+						slot.civilization = pick.civilization;
+					}
+					slot.team = team ? pick.team : -1;
+					// (a human's difficulty: the standard one when it did not choose, not the AI's)
+					if (known(pick.handicap))
+						slot.handicap = pick.handicap;
+					else if (const int standard = GC.getDefineINT("STANDARD_HANDICAP"); standard >= 0 && standard < GC.getNumHandicapInfos())
+						slot.handicap = GC.getHandicapInfo(static_cast<HandicapTypes>(standard)).getType();
 					played.game.slots[seat.seat] = slot;
 				}
 			}
+		// (the original staging room's default, when it did not choose: simultaneous turns)
+		if (!played.game.mpChosen)
+			played.game.mpOptions = { "MPOPTION_SIMULTANEOUS_TURNS" };
+		played.game.mpChosen = true;
 		net.launchLobby();
 		return true;
 	}
@@ -2483,12 +2586,12 @@ namespace
 			else if (stage == 0)
 				room.set("join", french ? "Connexion à " + address + "…" : "Reaching " + address + "…");
 			else if (lobby)
-				room.set("join", french ? "Connecté. L'hôte lance la partie quand tout le monde est là." : "Linked. The host launches the game once everyone is here.");
+				room.set("join", french ? "Connecté. L'hôte lance la partie quand tout le monde est là et prêt." : "Linked. The host launches the game once everyone is here and ready.");
 			else
 				room.set("join", french ? "Connecté. La partie commence dès que tous les joueurs sont là." : "Linked. The game starts once all the players are here.");
 			room.setLobby(lobby, false);
-			if (const auto pick = room.takePick(); pick && lobby)
-				net.pickInLobby(pick->first, pick->second);
+			if (lobby)
+				room.pass(net);
 			cancelled = !room.frame();
 			std::this_thread::sleep_for(std::chrono::milliseconds(16));
 		}

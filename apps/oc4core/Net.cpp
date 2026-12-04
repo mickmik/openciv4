@@ -37,6 +37,9 @@ namespace oc4::host
 			kGame = 8,    // the host to a player who said hello: what its game is played with (Net::setGame)
 			kPick = 9,    // a player to the host, in the waiting room before a new game: its leader and civilization
 			kLobby = 10,  // the host to each player then: who is there and what each chose (Net::Lobby)
+			kPause = 11,  // a player to the host: the Pause key (its seat)
+			kRetire = 12, // a player to the host: it retires, the AI takes its seat
+			kLobbyChat = 13, // a player to the host, in the waiting room: a line said there
 		};
 
 		// A link that says nothing for this long is gone, though its socket is still open: a
@@ -235,7 +238,8 @@ namespace oc4::host
 		std::thread reader;
 		std::atomic<bool> alive = true;
 		std::atomic<uint32_t> acked = 0; // frames it has run
-		std::string leader, civilization; // (the host's, in the waiting room: what the player chose)
+		Net::LobbyPick pick; // (the host's, in the waiting room: what the player chose)
+		bool retired = false;             // (the host's: it said it retires, before its link went)
 
 		bool send(uint8_t type, const Bytes& payload)
 		{
@@ -386,35 +390,59 @@ namespace oc4::host
 		return link;
 	}
 
-	void Net::openLobby(int players, std::string leader, std::string civilization)
+	void Net::openLobby(int humans, int players, LobbyPick host, std::string summary)
 	{
 		std::lock_guard lock(m_mutex);
 		m_lobby = {};
 		m_lobby.mine = 0;
-		for (int seat = 0; seat < players; ++seat)
-			m_lobby.seats.push_back({ seat, seat == 0, seat == 0 ? leader : std::string(), seat == 0 ? civilization : std::string() });
+		m_lobby.summary = std::move(summary);
+		m_lobby.players = players;
+		for (int seat = 0; seat < humans; ++seat)
+			m_lobby.seats.push_back({ seat, seat == 0, seat == 0 ? host : LobbyPick{} });
 		m_lobbyChanged = true;
 	}
 
-	void Net::pickInLobby(std::string leader, std::string civilization)
+	void Net::pickInLobby(LobbyPick pick)
 	{
 		if (m_host)
 		{
 			std::lock_guard lock(m_mutex);
 			if (!m_lobby.seats.empty())
 			{
-				m_lobby.seats[0].leader = std::move(leader);
-				m_lobby.seats[0].civilization = std::move(civilization);
+				m_lobby.seats[0].pick = std::move(pick);
 				m_lobbyChanged = true;
 			}
 			return;
 		}
 		Bytes b;
-		putText(b, leader);
-		putText(b, civilization);
+		putText(b, pick.leader);
+		putText(b, pick.civilization);
+		put32(b, uint32_t(pick.team));
+		putText(b, pick.handicap);
+		put32(b, pick.ready ? 1 : 0);
 		std::lock_guard lock(m_mutex);
 		if (!m_links.empty() && m_links.front()->alive)
 			m_links.front()->send(kPick, b);
+	}
+
+	void Net::sayInLobby(const std::string& line)
+	{
+		if (line.empty())
+			return;
+		if (m_host)
+		{
+			std::lock_guard lock(m_mutex);
+			m_lobby.chat.push_back(std::string("0\x1f") + line);
+			if (m_lobby.chat.size() > 8)
+				m_lobby.chat.erase(m_lobby.chat.begin());
+			m_lobbyChanged = true;
+			return;
+		}
+		Bytes b;
+		putText(b, line);
+		std::lock_guard lock(m_mutex);
+		if (!m_links.empty() && m_links.front()->alive)
+			m_links.front()->send(kLobbyChat, b);
 	}
 
 	bool Net::lobbyFrame()
@@ -438,8 +466,7 @@ namespace oc4::host
 					else
 					{
 						free->here = true;
-						free->leader.clear();
-						free->civilization.clear();
+						free->pick = {};
 						link->seat = free->seat;
 						std::printf("  multiplayer: player %d came to the waiting room\n", link->seat + 1);
 						Link& l = *link;
@@ -457,10 +484,9 @@ namespace oc4::host
 			if (l.alive)
 			{
 				for (LobbySeat& seat : m_lobby.seats)
-					if (seat.seat == l.seat && (seat.leader != l.leader || seat.civilization != l.civilization))
+					if (seat.seat == l.seat && !(seat.pick == l.pick))
 					{
-						seat.leader = l.leader;
-						seat.civilization = l.civilization;
+						seat.pick = l.pick;
 						m_lobbyChanged = true;
 					}
 				++it;
@@ -469,7 +495,7 @@ namespace oc4::host
 			std::printf("  multiplayer: player %d left the waiting room\n", l.seat + 1);
 			for (LobbySeat& seat : m_lobby.seats)
 				if (seat.seat == l.seat)
-					seat = { seat.seat, false, {}, {} };
+					seat = { seat.seat, false, {} };
 			std::unique_ptr<Link> gone = std::move(*it);
 			it = m_links.erase(it);
 			lock.unlock();
@@ -492,9 +518,22 @@ namespace oc4::host
 			{
 				put32(b, uint32_t(seat.seat));
 				put32(b, seat.here ? 1 : 0);
-				putText(b, seat.leader);
-				putText(b, seat.civilization);
+				putText(b, seat.pick.leader);
+				putText(b, seat.pick.civilization);
 			}
+			// (then, unknown to an older player: each seat's team, difficulty and readiness, the
+			// host's settings, the chat)
+			for (const LobbySeat& seat : m_lobby.seats)
+			{
+				put32(b, uint32_t(seat.pick.team));
+				putText(b, seat.pick.handicap);
+				put32(b, seat.pick.ready ? 1 : 0);
+			}
+			putText(b, m_lobby.summary);
+			put32(b, uint32_t(m_lobby.chat.size()));
+			for (const std::string& line : m_lobby.chat)
+				putText(b, line);
+			put32(b, uint32_t(m_lobby.players));
 			link->send(kLobby, b);
 		}
 		return true;
@@ -726,23 +765,61 @@ namespace oc4::host
 					LobbySeat seat;
 					seat.seat = int(c.u32());
 					seat.here = c.u32() != 0;
-					seat.leader = c.text();
-					seat.civilization = c.text();
+					seat.pick.leader = c.text();
+					seat.pick.civilization = c.text();
 					lobby.seats.push_back(std::move(seat));
 				}
 				if (!c.ok)
 					break;
+				if (c.at < payload.size())
+				{
+					for (LobbySeat& seat : lobby.seats)
+					{
+						seat.pick.team = int(c.u32());
+						seat.pick.handicap = c.text();
+						seat.pick.ready = c.u32() != 0;
+					}
+					lobby.summary = c.text();
+					const uint32_t lines = c.u32();
+					for (uint32_t i = 0; i < lines && c.ok; ++i)
+						lobby.chat.push_back(c.text());
+					lobby.players = int(c.u32());
+					if (!c.ok)
+						break;
+				}
 				std::lock_guard lock(m_mutex);
 				m_lobby = std::move(lobby);
 			}
+			else if (type == kPause && m_host)
+				togglePause(int(c.u32()));
+			else if (type == kRetire && m_host)
+				link.retired = true;
 			else if (type == kPick && m_host)
 			{
-				std::string leader = c.text(), civilization = c.text();
+				LobbyPick pick;
+				pick.leader = c.text();
+				pick.civilization = c.text();
+				if (!c.ok)
+					break;
+				if (c.at < payload.size())
+				{
+					pick.team = int(c.u32());
+					pick.handicap = c.text();
+					pick.ready = c.u32() != 0;
+				}
+				std::lock_guard lock(m_mutex);
+				link.pick = std::move(pick);
+			}
+			else if (type == kLobbyChat && m_host)
+			{
+				std::string line = c.text();
 				if (!c.ok)
 					break;
 				std::lock_guard lock(m_mutex);
-				link.leader = std::move(leader);
-				link.civilization = std::move(civilization);
+				m_lobby.chat.push_back(std::to_string(link.seat) + "\x1f" + line.substr(0, 300));
+				if (m_lobby.chat.size() > 8)
+					m_lobby.chat.erase(m_lobby.chat.begin());
+				m_lobbyChanged = true;
 			}
 			else if (type == kWelcome && !m_host)
 			{
@@ -781,6 +858,10 @@ namespace oc4::host
 				std::lock_guard lock(m_mutex);
 				if (told.what == Notice::Rehost)
 					m_rehost = true;
+				if (told.what == Notice::Paused)
+					m_userPause = told.seats.empty() ? 0 : told.seats.front();
+				if (told.what == Notice::Resumed)
+					m_userPause = -1;
 				m_notices.push_back(std::move(told));
 				g_welcomed.notify_all();
 			}
@@ -830,9 +911,9 @@ namespace oc4::host
 		{
 			if (m_running && link.seat >= 0)
 			{
-				std::printf("  multiplayer: player at seat %d left\n", link.seat);
+				std::printf("  multiplayer: player at seat %d %s\n", link.seat, link.retired ? "retired" : "left");
 				std::fflush(stdout);
-				m_lostSeats.push_back(link.seat);
+				(link.retired ? m_retiredSeats : m_lostSeats).push_back(link.seat);
 			}
 		}
 		else
@@ -885,7 +966,7 @@ namespace oc4::host
 				next = std::chrono::steady_clock::now(); // (a long stall: no burst after it)
 			Frame f;
 			{
-				if (m_paused)
+				if (m_paused || m_userPause >= 0)
 					continue;
 				std::lock_guard lock(m_mutex);
 				uint32_t slowest = m_executed;
@@ -1015,6 +1096,45 @@ namespace oc4::host
 		std::lock_guard lock(m_mutex);
 		m_links.push_back(std::move(link));
 		return true;
+	}
+
+	void Net::togglePause(int seat)
+	{
+		const bool pause = m_userPause < 0;
+		m_userPause = pause ? seat : -1;
+		std::printf("  multiplayer: %s by seat %d\n", pause ? "paused" : "resumed", seat);
+		notify(pause ? Notice::Paused : Notice::Resumed, { seat });
+	}
+
+	void Net::requestPause(int seat)
+	{
+		if (!m_active)
+			return;
+		if (m_host)
+		{
+			togglePause(seat);
+			return;
+		}
+		Bytes b;
+		put32(b, uint32_t(seat));
+		std::lock_guard lock(m_mutex);
+		if (!m_links.empty() && m_links.front()->alive)
+			m_links.front()->send(kPause, b);
+	}
+
+	void Net::retire()
+	{
+		if (!m_active || m_host)
+			return;
+		std::lock_guard lock(m_mutex);
+		if (!m_links.empty() && m_links.front()->alive)
+			m_links.front()->send(kRetire, {});
+	}
+
+	std::vector<int> Net::takeRetiredSeats()
+	{
+		std::lock_guard lock(m_mutex);
+		return std::exchange(m_retiredSeats, {});
 	}
 
 	std::vector<int> Net::takeLostSeats()

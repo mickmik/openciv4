@@ -2,6 +2,7 @@
 
 #include "CvDeal.h"
 #include "CvDiploParameters.h"
+#include "CvDLLInterfaceIFaceBase.h"
 #include "CvGameAI.h"
 #include "CvGameCoreUtils.h"
 #include "CvGlobals.h"
@@ -141,6 +142,8 @@ namespace oc4::host
 		m_userComments.clear();
 		m_aiText.clear();
 		m_trading = m_current = m_aiOffer = false;
+		m_human = m_weOffer = m_theyOffer = false;
+		m_chat.clear();
 		m_showAll = true;
 		++m_version;
 	}
@@ -360,7 +363,8 @@ namespace oc4::host
 		item.text = text.GetCString();
 		item.icon = icon.GetCString();
 		// (what its owner will not give: red in its list, the reason in its help)
-		item.denied = !offered && playerOf(owner).getTradeDenial(other, data) != NO_DENIAL;
+		// (a human's own, as the original: it says yes or no itself)
+		item.denied = !offered && !playerOf(owner).isHuman() && playerOf(owner).getTradeDenial(other, data) != NO_DENIAL;
 		return item;
 	}
 
@@ -473,4 +477,242 @@ namespace oc4::host
 		const PlayerTypes owner = theirs ? m_who : m_player, other = theirs ? m_player : m_who;
 		return perTurn ? playerOf(owner).AI_maxGoldPerTurnTrade(other) : playerOf(owner).AI_maxGoldTrade(other);
 	}
+
+	// ---------------------------------------------------------------- a talk with another human
+
+	namespace
+	{
+		bool french() { return gDLL->getCurrentLanguage() == 1; }
+		std::wstring text(const char* key) { return gDLL->getText(key).GetCString(); }
+		std::wstring textOf(const char* key, PlayerTypes p) { return gDLL->getText(key, playerOf(p).getNameKey()).GetCString(); }
+		void tell(PlayerTypes to, const std::wstring& what)
+		{
+			if (CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace())
+				ui->addMessage(to, true, GC.getEVENT_MESSAGE_TIME(), CvWString(what.c_str()), "AS2D_DIPLOMACY", MESSAGE_TYPE_INFO, nullptr, NO_COLOR, -1, -1, false, false);
+		}
+	}
+
+	PlayerTypes Diplomacy::humanOther(PlayerTypes from, PlayerTypes to) const
+	{
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		if (!m_human || me == NO_PLAYER)
+			return NO_PLAYER;
+		const PlayerTypes other = me == from ? to : me == to ? from : NO_PLAYER;
+		return other == m_who ? other : NO_PLAYER;
+	}
+
+	void Diplomacy::startHuman(PlayerTypes me, PlayerTypes other)
+	{
+		end();
+		m_params = new CvDiploParameters(other);
+		m_player = me;
+		m_who = other;
+		m_human = true;
+		m_trading = true;
+		m_showAll = true;
+		m_comment = -1;
+		g_lastDiplomacyPlayer = m_who;
+		rebuild();
+		humanAnswers();
+		++m_version;
+	}
+
+	// What the player can do, as the original's buttons (the game's own texts), and where the offers stand.
+	void Diplomacy::humanAnswers()
+	{
+		m_userComments.clear();
+		const bool empty = ourOfferEmpty() && theirOfferEmpty();
+		const auto add = [&](int which, const char* key) { m_userComments.push_back({ which, -1, -1, text(key) }); };
+		if (m_current)
+			add(kTable, "TXT_KEY_TRADE_CLEAR_TABLE");
+		else
+		{
+			if (!empty)
+				add(m_weOffer ? kRetract : kOffer, m_weOffer ? "TXT_KEY_MP_RETRACT_OFFER" : "TXT_KEY_MP_OFFER_TRADE");
+			if (!empty)
+				add(kClear, "TXT_KEY_TRADE_CLEAR_TABLE");
+			add(kCurrent, "TXT_KEY_MP_DIPLO_CURRENT_DEALS");
+		}
+		add(kExit, "TXT_KEY_MP_DIPLO_EXIT");
+		// (the offers: theirs, then ours, then the chat)
+		std::wstring say = empty ? (french() ? L"Placez sur la table ce que chacun donne, puis proposez l'échange." : L"Put on the table what each gives, then offer the trade.")
+								 : text(m_theyOffer ? "TXT_KEY_MP_THEY_ACCEPT" : "TXT_KEY_MP_THEY_NO_ACCEPT");
+		if (m_current)
+			say = text("TXT_KEY_MP_DIPLO_CANCEL_CURRENT_DEALS");
+		else if (m_weOffer && !m_theyOffer)
+			say += french() ? L" — vous avez proposé cet échange." : L" — you have offered this trade.";
+		// (the two's last lines, the original's "Diplomacy Chat"; the others in the turn log)
+		if (m_chat.empty())
+			say += L"\n<color=170,170,170,255>" + text("TXT_KEY_MP_DIPLO_CHAT") + L"</color>";
+		for (size_t i = m_chat.size() > 2 ? m_chat.size() - 2 : 0; i < m_chat.size(); ++i)
+			say += L"\n" + m_chat[i];
+		m_aiText = say;
+	}
+
+	void Diplomacy::answer(int which)
+	{
+		if (!m_human || !active())
+			return;
+		switch (which)
+		{
+		case kOffer:
+		case kRetract:
+			gDLL->sendOffer();
+			break;
+		case kClear:
+			gDLL->sendClearTableMessage(m_who);
+			break;
+		case kCurrent:
+			startTrade(true); // (the deals in force, as the original shows them: a click cancels one)
+			gDLL->sendRenegotiate(m_who);
+			humanAnswers();
+			break;
+		case kTable:
+			showAllTrade(true);
+			humanAnswers();
+			break;
+		case kExit:
+			gDLL->sendExitTrade();
+			break;
+		}
+		++m_version;
+	}
+
+	void Diplomacy::humanToggle(bool theirs, bool fromOffer, int type, int data, int amount)
+	{
+		if (!m_human || !active() || m_current)
+			return;
+		// (gold: its amount; taking it back, whatever it was)
+		const bool gold = CvDeal::isGold(static_cast<TradeableItems>(type));
+		gDLL->sendToggleTradeMessage(theirs ? m_who : m_player, static_cast<TradeableItems>(type), gold && !fromOffer ? amount : data, m_who, false, false);
+	}
+
+	void Diplomacy::say(const std::wstring& line)
+	{
+		if (m_human && active() && !line.empty())
+			gDLL->sendChat(CvWString(line.c_str()), static_cast<ChatTargetTypes>(m_who));
+	}
+
+	void Diplomacy::netContact(PlayerTypes from, PlayerTypes to, int kind)
+	{
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace();
+		if (me == NO_PLAYER || !ui)
+			return;
+		switch (kind)
+		{
+		case NETCONTACT_INITIAL:
+			// (the player asked: busy in a talk, or its leader flashing in the scoreboard until answered)
+			if (me != to)
+				break;
+			if (active())
+				gDLL->sendContactCiv(NETCONTACT_BUSY, from);
+			else
+			{
+				ui->setFlashing(from, true);
+				tell(me, textOf("TXT_KEY_MISC_TRYING_TO_CONTACT", from));
+			}
+			break;
+		case NETCONTACT_RESPONSE:
+			// (answered: both open the talk)
+			if (me == from || me == to)
+			{
+				const PlayerTypes other = me == from ? to : from;
+				ui->setFlashing(other, false);
+				ui->setDiplomacyLocked(false);
+				if (!active())
+					startHuman(me, other);
+			}
+			break;
+		case NETCONTACT_BUSY:
+			if (me == to)
+				tell(me, textOf("TXT_KEY_DIPLOMACY_BUSY", from));
+			break;
+		}
+	}
+
+	void Diplomacy::netToggle(PlayerTypes from, PlayerTypes to, PlayerTypes owner, int type, int data)
+	{
+		if (humanOther(from, to) == NO_PLAYER || m_current)
+			return;
+		const bool theirs = owner == m_who;
+		CLinkList<TradeData>& offer = theirs ? m_theirOffer : m_ourOffer;
+		const bool fromOffer = find(offer, type, data) != nullptr;
+		toggle(theirs, fromOffer, type, data, data);
+		// (a change: neither offers the table any more)
+		m_weOffer = m_theyOffer = false;
+		humanAnswers();
+		++m_version;
+	}
+
+	void Diplomacy::netClear(PlayerTypes from, PlayerTypes to)
+	{
+		if (humanOther(from, to) == NO_PLAYER)
+			return;
+		m_ourOffer.clear();
+		m_theirOffer.clear();
+		m_weOffer = m_theyOffer = false;
+		m_current = false;
+		rebuild();
+		humanAnswers();
+		++m_version;
+	}
+
+	void Diplomacy::netOffer(PlayerTypes from, PlayerTypes to, bool on)
+	{
+		const PlayerTypes other = humanOther(from, to);
+		if (other == NO_PLAYER)
+			return;
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		(from == me ? m_weOffer : m_theyOffer) = on;
+		// Both offer it: their deal, made by the game of the one who offered last (once), if all
+		// of it can still be given; the table cleared on both.
+		if (m_weOffer && m_theyOffer && from == me)
+		{
+			rebuild();
+			bool still = true;
+			for (auto [inventory, offer] : { std::pair{ &m_ourInventory, &m_ourOffer }, std::pair{ &m_theirInventory, &m_theirOffer } })
+				for (CLLNode<TradeData>* n = offer->head(); n && still; n = offer->next(n))
+				{
+					const CLLNode<TradeData>* in = find(*inventory, n->m_data.m_eItemType, n->m_data.m_iData);
+					still = in && !in->m_data.m_bHidden;
+				}
+			if (still)
+				gDLL->sendImplementDealMessage(m_who, &m_ourOffer, &m_theirOffer);
+			else
+				tell(me, french() ? L"Cet échange n'est plus possible." : L"This trade is no longer possible.");
+			gDLL->sendClearTableMessage(m_who);
+		}
+		humanAnswers();
+		++m_version;
+	}
+
+	void Diplomacy::netExit(PlayerTypes from, PlayerTypes to)
+	{
+		if (humanOther(from, to) == NO_PLAYER)
+			return;
+		const PlayerTypes me = GC.getGame().getActivePlayer();
+		if (from != me)
+			tell(me, (french() ? L"Fin de la diplomatie avec " : L"Diplomacy ended with ") + std::wstring(playerOf(from).getName()));
+		end();
+	}
+
+	void Diplomacy::netChat(PlayerTypes from, PlayerTypes to, const std::wstring& line)
+	{
+		if (humanOther(from, to) == NO_PLAYER)
+			return;
+		m_chat.push_back(std::wstring(playerOf(from).getName()) + L" : " + line);
+		if (m_chat.size() > 6)
+			m_chat.erase(m_chat.begin());
+		// (kept in the turn log too, as the game's other chat)
+		if (CvDLLInterfaceIFaceBase* ui = gDLL->getInterfaceIFace())
+		{
+			const PlayerTypes me = GC.getGame().getActivePlayer();
+			ui->addMessage(me, false, GC.getEVENT_MESSAGE_TIME(), CvWString(m_chat.back().c_str()), nullptr, MESSAGE_TYPE_CHAT, nullptr, NO_COLOR, -1, -1, false, false);
+			ui->dirtyTurnLog(me);
+		}
+		humanAnswers();
+		++m_version;
+	}
 }
+
