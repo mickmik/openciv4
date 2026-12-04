@@ -2441,7 +2441,7 @@ class CyInterface(object):
 	def toggleBareMapMode(self): pass
 	def isFocused(self): return False
 	def isFocusedWidget(self): return False
-	def isInAdvancedStart(self): return False
+	def isInAdvancedStart(self): return bool(oc4host.ui_in_advanced_start())
 	def isInMainMenu(self): return False
 	def isUnitFocus(self): return False
 	def isLeftMouseDown(self): return bool(oc4host.ui_mouse_buttons()[0])

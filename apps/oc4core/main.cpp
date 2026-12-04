@@ -1526,7 +1526,9 @@ namespace
 			// The WorldBuilder: the mouse over the map is its screen's (where it is, its buttons held,
 			// its clicks: CvScreensInterface's mouseOverPlot, leftMouseDown, rightMouseDown), and the
 			// plot its brush is on outlined (WorldBuilderGetHighlightPlot); the game's clicks wait.
-			window.setWorldBuilder(ui.worldBuilder());
+			// (the window's WorldBuilder shows the whole map; not Advanced Start's, whose fog is the
+			// team's, its sight bought too)
+			window.setWorldBuilder(ui.worldBuilder() && !ui.isInAdvancedStart());
 			if (ui.worldBuilder())
 			{
 				namespace py = pybind11;
@@ -1832,7 +1834,9 @@ namespace
 			if (!worker.running())
 				std::tie(ui.cameraX, ui.cameraY) = window.lookedAtPlot();
 			// (a battle shown: the game goes on a battle slice at a time, as its animation)
-			if (player.isTurnActive() && !host::Entities::battleWait() && !ui.worldBuilder())
+			// (the WorldBuilder holds the game still; not in Advanced Start, whose purchases are
+			// the game's orders, and whose others go on: in a multiplayer game, the frames)
+			if (player.isTurnActive() && !host::Entities::battleWait() && (!ui.worldBuilder() || ui.isInAdvancedStart()))
 			{
 				worker.start([&session] { session.update(); });
 				if (!worker.finishWithin(std::chrono::milliseconds(20)))
