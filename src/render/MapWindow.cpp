@@ -294,7 +294,6 @@ namespace oc4::render
 		bool globeView = false;
 		Vec3 globeFrom;           // (the camera's before the globe view)
 		float globeFromDistance = 0, globeFromTilt = 0;
-		double restingSince = 0; // when the mouse last moved (seconds of the window's clock)
 		double clock = 0;
 		float minimapRect[4]{}; // where the minimap was drawn (x0, y0, x1, y1)
 		Vec3 anchor;
@@ -511,13 +510,13 @@ namespace oc4::render
 		}
 
 		// The original's Combat Zoom (CAMERALOOKAT_BATTLE_ZOOM_IN, measured in Wine): the camera glides
-		// in over the battle's point (x, y in plots) to 913 units from it (5.07 plots of 180), 30 degrees
-		// above the ground, turned 40 degrees towards the side the attack goes (an attack east: the eye
-		// south-west of the battle, so the two sides face across the picture), and stays there.
-		// (Measured for attacks east; the turn is taken as the attack's east-west share.) OpenCiv4's
-		// distances are the original's eye distance / 1.59 (at zoom 0.3: 14.8 plots there, 9.3 here,
-		// the same picture), so 3.2 plots here.
-		static constexpr float kBattleDistance = 913.0f / 180.0f / 1.59f, kBattlePitch = 0.52f, kBattleTurn = 0.698f;
+		// in over the battle's point (x, y in plots) to CAMERA_BATTLE_ZOOM_IN_DISTANCE from it (900, a
+		// little farther than the closest the player can zoom, CAMERA_MIN_DISTANCE's 700: in the game's
+		// units, as the rest of the camera's distances), 30 degrees above the ground, turned 40 degrees
+		// towards the side the attack goes (an attack east: the eye south-west of the battle, so the two
+		// sides face across the picture), and stays there. (Measured for attacks east; the turn is
+		// taken as the attack's east-west share.)
+		static constexpr float kBattlePitch = 0.52f, kBattleTurn = 0.698f;
 		void enterBattleView(float x, float y, float dirX)
 		{
 			if (cityView)
@@ -525,7 +524,7 @@ namespace oc4::render
 			if (!battleView)
 				beforeBattle = glide ? glide->to : currentView();
 			battleView = true;
-			View to{ { x * plot(), y * plot(), 0 }, kBattleDistance * plot(), kBattlePitch, beforeBattle->yaw - kBattleTurn * std::clamp(dirX, -1.0f, 1.0f),
+			View to{ { x * plot(), y * plot(), 0 }, view->map().cameraBattleDistance, kBattlePitch, beforeBattle->yaw - kBattleTurn * std::clamp(dirX, -1.0f, 1.0f),
 				beforeBattle->tilt };
 			glideTo(to, 1.0f);
 		}
@@ -1072,7 +1071,6 @@ namespace oc4::render
 					{
 						const auto [dx, dy] = padDigitStep(padTileFlick.digit);
 						padPlaceCursor(padPlotX + dx, padPlotY + dy);
-						restingSince = clock;
 					}
 				}
 				const auto [cx, cy] = padPinTarget();
@@ -1102,7 +1100,6 @@ namespace oc4::render
 							const auto centred = [&](float v, int d) { return (std::floor(v / plot()) + float(d) + 0.5f) * plot(); };
 							camera.target.x = centred(camera.target.x, dx), camera.target.y = centred(camera.target.y, dy);
 							keepOnMap();
-							restingSince = clock;
 						}
 				}
 			}
@@ -1134,9 +1131,6 @@ namespace oc4::render
 				const Vec3 forward{ -std::cos(camera.yaw), -std::sin(camera.yaw), 0 }, side{ -std::sin(camera.yaw), std::cos(camera.yaw), 0 };
 				camera.target = camera.target + (forward * -pan.y + side * pan.x) * (camera.distance * 0.9f * dt);
 				keepOnMap();
-				// (the map moved under a pointer that did not: what it is over is another plot)
-				if (padPointer && mouseX >= 0)
-					restingSince = clock;
 			}
 			// The triggers zoom: ZR in, ZL out.
 			if (const int zoom = int(padTriggerHeld(padAxis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER])) - int(padTriggerHeld(padAxis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER])))
@@ -1314,8 +1308,6 @@ namespace oc4::render
 
 		void onMouseMove(int x, int y)
 		{
-			if (x != mouseX || y != mouseY)
-				restingSince = clock;
 			mouseX = x;
 			mouseY = y;
 			popup.hover(x, y);
@@ -2308,8 +2300,8 @@ namespace oc4::render
 				overlay->text(lines[i], x + 10, y + 6 + line * float(i), size, i == 0 ? Color{ 1, 0.92f, 0.7f } : Color{ 0.92f, 0.93f, 0.95f }, 1, i == 0);
 		}
 
-		// The game's help for the plot the mouse rests on: where the screens show their help (as the
-		// game's, over the map without a box), else next to the mouse.
+		// The game's help for the plot the mouse is over: where the screens show their help (as the
+		// game's, on its help panel), else next to the mouse.
 		void askActionHelp()
 		{
 			if (const int hover = actionAt(mouseX, mouseY); hover != helpAction)
@@ -2321,7 +2313,8 @@ namespace oc4::render
 
 		bool plotHelpWanted(std::pair<int, int> plot)
 		{
-			return plotHelp && plot.first >= 0 && !panning && !orbiting && clock - restingSince >= 0.4 && !overInterface();
+			// (at once, as the original's: no waiting for the mouse to rest)
+			return plotHelp && plot.first >= 0 && !panning && !orbiting && !overInterface();
 		}
 
 		// The mouse over the minimap or one of the interface's panels or controls.
