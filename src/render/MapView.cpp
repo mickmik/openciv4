@@ -971,6 +971,10 @@ float4 PSWater(WaterOut i) : SV_Target
 			int action = -1;     // acting (UnitView::action): since when (this view's clock), how long
 			float actionStart = 0, actionLength = 0;
 			float foundAt = -1;  // founding a city: since when (this view's clock)
+			// Its art's moves (ModelArt): turning at turnRate degrees a second (0: at once),
+			// leaning out by bankRate as it does; what it leaves behind it.
+			float turnRate = 0, bankRate = 0;
+			ModelArt::Trail trail;
 			LoadedModel* shadow = nullptr; // a figure's blob shadow, under this node
 			int shadowNode = -1;
 			float shadowScale = 1;
@@ -1084,8 +1088,41 @@ float4 PSWater(WaterOut i) : SV_Target
 			float start = 0, duration = 0;
 			float spread = 0; // the last figure arrives that much later (the original's run one by one)
 			float orderStart = 0, orderSeconds = 0; // the whole order's walk this leg is part of
+			// (a smooth mover's, CvArtInfoUnit::getSmoothMove: along the whole order, fast at first
+			// and slowing down to its plot; how far along it this leg begins, of how far in all)
+			bool ease = false;
+			float before = 0, orderLength = 0;
 		};
 		std::unordered_map<uint64_t, std::deque<Motion>> motions;
+		// The way each figure that turns at a rate faces (Instance::turnRate), how much it leans,
+		// when it was drawn last.
+		struct Heading
+		{
+			float yaw = 0, roll = 0, at = 0;
+		};
+		std::unordered_map<uint64_t, Heading> headings;
+		// What the figures with a trail left behind them (a ship's wake): the points they passed,
+		// newest last, how far each had gone; and the trail's look.
+		struct TrailPoint
+		{
+			Vec3 at;
+			float time = 0, distance = 0;
+		};
+		struct TrailLine
+		{
+			std::deque<TrailPoint> points;
+			Vec3 head;          // where the figure is now
+			float headTime = 0, distance = 0;
+			float width = 0;    // its width before the art's, at a zoom of 1
+			ModelArt::Trail art;
+		};
+		std::unordered_map<uint64_t, TrailLine> trailLines;
+		struct TrailModel
+		{
+			std::unique_ptr<GpuModel> gpu; // (none: its picture did not load)
+			scene::Material material;
+		};
+		std::unordered_map<std::string, TrailModel> trailModels; // by texture
 		std::unordered_map<uint64_t, Vec3> unitPositions; // the plot where each unit was last shown
 		// Where each unit's figure was drawn last (round its middle), for clicks on them.
 		struct FigureHit
@@ -3712,8 +3749,190 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		Vec3 motionPoint(const Motion& m, float delay = 0) const
 		{
+			if (m.ease && m.orderSeconds > 0)
+			{
+				const float leg = length(m.to - m.from);
+				const float t = leg > 0 ? std::clamp((easedDistance(m, time - delay) - m.before) / leg, 0.0f, 1.0f) : 1.0f;
+				return lerp(m.from, m.to, t);
+			}
 			const float t = m.duration > 0 ? std::clamp((time - delay - m.start) / m.duration, 0.0f, 1.0f) : 1.0f;
 			return lerp(m.from, m.to, t);
+		}
+
+		// A smooth mover's way along its order at a time: fast at first, slowing down to its plot,
+		// as the original's galley (Wine, close up: 45 % of a plot in its first 0.17 s, 60 % in
+		// 0.26 s, 75 % in 0.38 s of the second the order takes).
+		static float easedDistance(const Motion& m, float at)
+		{
+			const float u = std::clamp((at - m.orderStart) / m.orderSeconds, 0.0f, 1.0f);
+			return (1 - (1 - u) * (1 - u) * (1 - u)) * m.orderLength;
+		}
+		// (and back: when it is that far along)
+		static float easedTime(float orderStart, float orderSeconds, float distance, float orderLength)
+		{
+			const float f = orderLength > 0 ? std::clamp(distance / orderLength, 0.0f, 1.0f) : 1.0f;
+			return orderStart + orderSeconds * (1 - std::cbrt(1 - f));
+		}
+
+		static uint64_t figureKey(const Instance& inst) { return inst.unit + (uint64_t(inst.figureIndex * 4 + inst.role + 1) << 48); }
+
+		// A figure that turns at a rate (a ship, a chariot) coming round to face that way, as the
+		// original's (CvArtInfoUnit::getAngleInterpRate: the galley's 720 degrees a second, a
+		// quarter turn in an eighth of a second, Wine); it leans out of the turn as it comes
+		// round, by its bank rate of what it has left to turn (Wine: the galley's mast leans out).
+		float turnTowards(const Instance& inst, float facing, float& roll)
+		{
+			constexpr float pi = std::numbers::pi_v<float>;
+			auto [it, fresh] = headings.try_emplace(figureKey(inst));
+			Heading& h = it->second;
+			// (first seen, or not drawn for a while: as it is)
+			if (fresh || time - h.at > 1 || time < h.at)
+				h = { facing, 0, time };
+			const float dt = time - h.at;
+			const float step = inst.turnRate * pi / 180 * dt;
+			h.yaw += std::clamp(std::remainder(facing - h.yaw, 2 * pi), -step, step);
+			h.yaw = std::remainder(h.yaw, 2 * pi);
+			const float lean = std::clamp(-inst.bankRate * std::remainder(facing - h.yaw, 2 * pi), -0.6f, 0.6f);
+			h.roll += (lean - h.roll) * (1 - std::exp(-dt / 0.08f));
+			h.at = time;
+			roll = h.roll;
+			return h.yaw;
+		}
+
+		// A figure with a trail where it is now (moving or not): a point of its trail each
+		// twentieth of a plot it goes.
+		void noteTrail(const Instance& inst, Vec3 at, float width)
+		{
+			TrailLine& line = trailLines[figureKey(inst)];
+			if (line.art.texture != inst.trail.texture)
+				line = { {}, at, time, 0, width, inst.trail };
+			Vec3 d = at - line.head;
+			d.z = 0;
+			// (gone a long way at once: a new trail)
+			if (length(d) > 1.5f * S())
+				line.points.clear();
+			else
+				line.distance += length(d);
+			line.head = at, line.headTime = time, line.width = width;
+			if (line.points.empty() || line.distance - line.points.back().distance >= S() / 20)
+				line.points.push_back({ at, time, line.distance });
+		}
+
+		// The trails, as the original draws them (CvArtInfoUnit's TrailDefinition; Wine, close up:
+		// the galley's wake, two thin white lines opening behind it, gone soon after it passed):
+		// a strip along the points, its texture across it and along it, fading after fadeStart
+		// seconds, at most its length long.
+		void drawTrails(const Frustum& frustum, float zoom)
+		{
+			for (auto line = trailLines.begin(); line != trailLines.end();)
+			{
+				TrailLine& t = line->second;
+				// (Wine, close up: the galley's wake gone 0.7 to 0.8 s after it passed, where its
+				// numbers read as seconds give 0.55: its fall-off counted twice)
+				const float falloff = 2 * std::max(t.art.fadeFalloff, 0.01f);
+				const float life = std::max(t.art.fadeStart, 0.0f) + falloff;
+				const float maxLength = std::max(t.art.length, 1.0f) / 180 * S();
+				while (!t.points.empty() && (time - t.points.front().time > life || t.distance - t.points.front().distance > maxLength))
+					t.points.pop_front();
+				if (t.points.empty() && time - t.headTime > life)
+				{
+					line = trailLines.erase(line);
+					continue;
+				}
+				++line;
+				if (t.points.size() < 2)
+					continue;
+				const float dx = wrapOffset(t.head.x);
+				if (!frustum.sphere(t.head + Vec3{ dx, 0, 0 }, maxLength + t.width * zoom))
+					continue;
+				auto it = trailModels.find(t.art.texture);
+				if (it == trailModels.end())
+				{
+					std::string path = t.art.texture;
+					std::ranges::replace(path, '\\', '/');
+					std::ranges::transform(path, path.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+					scene::Model model;
+					scene::ParticleSystem& p = model.particles.emplace_back();
+					p.material.baseTexture = path;
+					p.material.baseClamp = scene::TexClamp::ClampClamp; // (the picture once, across it and along it)
+					p.material.alphaBlend = true;
+					p.material.zWrite = false;
+					p.material.cull = scene::Cull::None;
+					std::unique_ptr<GpuModel> gpu = renderer.upload(model, assets, AssetLocation{});
+					if (gpu && !gpu->hasParticleTexture(0))
+						gpu.reset();
+					if (!gpu)
+						problem(path + ": a unit's trail");
+					it = trailModels.emplace(t.art.texture, TrailModel{ std::move(gpu), p.material }).first;
+				}
+				if (!it->second.gpu)
+					continue;
+				// (newest first: from the figure back; each point where the figure's unwrapped
+				// plot is, over the water or the ground)
+				std::vector<TrailPoint> points(t.points.rbegin(), t.points.rend());
+				if (length(Vec3{ t.head.x - points.front().at.x, t.head.y - points.front().at.y, 0 }) > S() / 100)
+					points.insert(points.begin(), { t.head, t.headTime, t.distance });
+				const float width = std::max(t.art.width, 0.0f) * t.width * zoom;
+				if (width <= 0)
+					continue;
+				const int px = ((int(std::floor(t.head.x / S())) % map.width) + map.width) % map.width, py = int(std::floor(t.head.y / S()));
+				const bool onWater = py >= 0 && py < map.height && size_t(py * map.width + px) < map.plots.size() && map.plots[size_t(py * map.width + px)].water;
+				std::vector<scene::Vertex> quads;
+				std::array<scene::Vertex, 2> last{};
+				const float oldest = points.back().distance;
+				for (size_t i = 0; i < points.size(); ++i)
+				{
+					Vec3 p = points[i].at;
+					if (map.wrapX && std::abs(p.x - t.head.x) > worldW() / 2)
+						p.x -= std::copysign(worldW(), p.x - t.head.x);
+					const Vec3 a = points[i == 0 ? 0 : i - 1].at, b = points[i + 1 < points.size() ? i + 1 : i].at;
+					Vec3 along{ a.x - b.x, a.y - b.y, 0 };
+					if (map.wrapX && std::abs(along.x) > worldW() / 2)
+						along.x -= std::copysign(worldW(), along.x);
+					if (length(along) <= 0)
+						along = { 0, 1, 0 };
+					along = normalize(along);
+					const Vec3 side{ -along.y, along.x, 0 };
+					// (wider to its end by its taper; fading as it ages)
+					const float back = std::clamp((t.distance - points[i].distance) / maxLength, 0.0f, 1.0f);
+					const float w = width * (1 + std::max(t.art.taper, 0.0f) * back) / 2;
+					// (and coming in from under the figure over its width, going out over its last quarter
+					// plot: no edge across it at either end; on the water, the foam's whites added at
+					// 80 %: our sea is clearer than the original's)
+					const float age = time - points[i].time;
+					const float alpha = std::clamp(1 - (age - t.art.fadeStart) / falloff, 0.0f, 1.0f) *
+						std::clamp((t.distance - points[i].distance) / width, 0.0f, 1.0f) * std::clamp((points[i].distance - oldest) / (0.25f * S()), 0.0f, 1.0f) *
+						std::clamp((maxLength - (t.distance - points[i].distance)) / (0.25f * S()), 0.0f, 1.0f) * (onWater ? 0.8f : 1.0f);
+					const uint32_t color = 0x00FFFFFFu | uint32_t(std::lround(alpha * 255)) << 24;
+					// (its picture once along its whole length from the figure back: its chevrons drawn
+					// out into the two thin lines that open behind the original's galley)
+					const float v = (t.distance - points[i].distance) / maxLength;
+					std::array<scene::Vertex, 2> pair{};
+					for (int k = 0; k < 2; ++k)
+					{
+						Vec3 q = p + side * (k ? -w : w);
+						q.z = std::max(ground(q.x, q.y), 0.0f) + 0.016f * S();
+						q.x += dx;
+						// (on the inside of a bend its edge would come back over itself: it waits there)
+						if (i > 0 && dot(q - last[size_t(k)].position, along) > 0)
+							q = last[size_t(k)].position;
+						pair[size_t(k)].position = q;
+						pair[size_t(k)].normal = { 0, 0, 1 };
+						pair[size_t(k)].uv = { float(k), v };
+						pair[size_t(k)].color = color;
+					}
+					if (i > 0)
+						quads.insert(quads.end(), { last[0], last[1], pair[1], last[0], pair[1], pair[0] });
+					last = pair;
+				}
+				// (on the water, added to it: the wake's picture is a dark blue a quarter opaque between
+				// its foam, which would darken our clearer sea; the original's wake only whitens it.
+				// On the ground, over it: the tracks are dark)
+				scene::Material material = it->second.material;
+				if (onWater)
+					material.dstBlend = scene::Blend::One;
+				renderer.drawParticles(*it->second.gpu, 0, material, std::move(quads));
+			}
 		}
 
 		// The leg of a unit's walk on now (a figure delay seconds behind the first), if any.
@@ -3740,6 +3959,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		{
 			units.clear();
 			finishMotions();
+			std::erase_if(headings, [&](const auto& h) { return time - h.second.at > 10; });
 			// When each battle began, on this view's clock.
 			for (const BattleView& b : map.battles)
 				if (!battleStarts.contains(b.serial))
@@ -3809,14 +4029,22 @@ float4 PSWater(WaterOut i) : SV_Target
 						total += length(d);
 					Vec3 at = route.empty() ? it->second : route.back().to;
 					const float orderStart = start;
+					const bool smooth = u.moveSeconds > 0 && !u.models.empty() && size_t(u.models[0]) < map.models.size() && map.models[size_t(u.models[0])].smoothMove;
+					float before = 0;
 					for (const Vec3& d : legs)
 					{
-						const float duration = u.moveSeconds > 0 ? u.moveSeconds * length(d) / total : 0.25f + 0.3f * length(d) / S();
+						float duration = u.moveSeconds > 0 ? u.moveSeconds * length(d) / total : 0.25f + 0.3f * length(d) / S();
+						if (smooth)
+						{
+							start = easedTime(orderStart, u.moveSeconds, before, total);
+							duration = easedTime(orderStart, u.moveSeconds, before + length(d), total) - start;
+						}
 						// (the last figure up to 0.7 s behind, the more of them the more: a stack's)
 						const float figures = float(std::max<size_t>(u.models.size(), 1));
-						route.push_back({ at, at + d, start, duration, u.moveSeconds > 0 ? 0.7f * (1 - 1 / figures) : 0, orderStart, u.moveSeconds });
+						route.push_back({ at, at + d, start, duration, u.moveSeconds > 0 ? 0.7f * (1 - 1 / figures) : 0, orderStart, u.moveSeconds, smooth, before, total });
 						at = at + d;
 						start += duration;
+						before += length(d);
 					}
 					if (route.empty())
 						motions.erase(key);
@@ -3882,6 +4110,8 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.unit = key;
 					inst.resting = u.resting;
 					inst.ranged = art.ranged;
+					inst.turnRate = art.turnRate, inst.bankRate = art.bankRate;
+					inst.trail = art.trail;
 					// (the general fights as the first figure: it falls with the last)
 					inst.battle = u.battle, inst.attacking = u.attacking, inst.figureIndex = role ? 0 : int(i), inst.role = role;
 					inst.work = u.work;
@@ -5132,11 +5362,23 @@ float4 PSWater(WaterOut i) : SV_Target
 				Affine place = inst.place;
 				if (inst.figure)
 				{
+					// (a ship, a chariot: coming round at its rate, leaning out as it does)
+					float roll = 0;
+					const float turn = motion ? 0.0f : inst.turn;
+					if (inst.turnRate > 0 && !flying)
+						yaw = turnTowards(inst, yaw + turn, roll) - turn;
 					const float c = std::cos(yaw - inst.yaw), s = std::sin(yaw - inst.yaw);
 					const Vec3 offset{ inst.offset.x * c - inst.offset.y * s, inst.offset.x * s + inst.offset.y * c, 0 };
 					Vec3 at = anchor + offset * std::min(zoom, 1.6f);
 					at.z = ground(at.x, at.y) + lift;
-					place = placement(at, yaw + (motion ? 0.0f : inst.turn), inst.scale * zoom);
+					place = placement(at, yaw + turn, inst.scale * zoom);
+					// (models face -y: leaning about that axis)
+					if (roll != 0)
+						place = place * Affine{ toMat33(axisAngle({ 0, 1, 0 }, roll)), {}, 1 };
+					// (its width as its scale makes it: the galley's wake as wide as the original's next
+					// to it, Wine, close up: a seventh of a plot)
+					if (!inst.trail.texture.empty() && !flying)
+						noteTrail(inst, at, inst.scale * 128 / 180 * S());
 					if (!lm.bounds.empty())
 					{
 						// (as round as the figure is tall, a quarter of it: its weapons stick out of its bounds)
@@ -5173,10 +5415,11 @@ float4 PSWater(WaterOut i) : SV_Target
 						lm.run->apply(time, pose); // (stepping up, or back)
 					else if (motion && lm.run)
 					{
-						lm.run->apply(time - delay - motion->start, pose);
+						// (on through the plots of its order: the oars do not start again at each)
+						lm.run->apply(time - delay - motion->orderStart, pose);
 						// (its effects, the footprints: each time round)
 						if (const float d = lm.run->duration(); d > 0)
-							clipSounds(inst, *lm.run, std::fmod(std::max(time - delay - motion->start, 0.0f), d), false);
+							clipSounds(inst, *lm.run, std::fmod(std::max(time - delay - motion->orderStart, 0.0f), d), false);
 					}
 					else if (const auto [clip, at] = actionPose(inst); clip)
 					{
@@ -5464,6 +5707,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->renderer.setOccluding(false);
 			m->drawInstances(m->units, frustum, true);
 			m->renderer.setOccluding(true);
+			m->drawTrails(frustum, m->figureZoom());
 			if (options.flags)
 				m->drawFlags(frustum);
 			if (options.flags && options.healthBars && m->renderer.camera().distance > m->map.cameraMinDistance + 0.5f &&

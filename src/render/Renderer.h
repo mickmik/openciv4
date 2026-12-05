@@ -91,6 +91,8 @@ namespace oc4::render
 	{
 	public:
 		const RenderStats& stats() const { return m_stats; }
+		// (its particle system's picture loaded: drawParticles draws it textured)
+		bool hasParticleTexture(size_t system) const { return system < m_particleTextures.size() && m_particleTextures[system]; }
 
 	private:
 		friend class Renderer;
