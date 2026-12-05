@@ -265,9 +265,25 @@ namespace oc4::render
 
 	void UiLayer::drawPlotHelp(Overlay& o, const std::wstring& text)
 	{
-		const float w = m_helpWidth, h = o.richHeight(text, w - 10, m_sizes[2], false);
+		// On the theme's help panel (Panel_HudHelp_Style: help_panel.tga in a see-through blue),
+		// as wide as its longest line, from the help area's 150 pixels up to its width.
+		float widest = 0;
+		for (size_t at = 0; at <= text.size();)
+		{
+			const size_t end = std::min(text.find(L'\n', at), text.size());
+			widest = std::max(widest, o.richWidth(std::wstring_view(text).substr(at, end - at), m_sizes[2], false));
+			at = end + 1;
+		}
+		const float w = std::clamp(widest + 12, 150.0f, m_helpWidth), h = o.richHeight(text, w - 10, m_sizes[2], false);
 		const float x = (m_helpRight ? m_helpX : m_helpX - w) + 5;
-		const float y = std::clamp(m_helpDown ? m_helpY : m_helpY - h - 4, 0.0f, std::max(o.screenHeight() - h, 0.0f));
+		const float y = std::clamp(m_helpDown ? m_helpY : m_helpY - h - 4, 4.0f, std::max(o.screenHeight() - h - 4, 4.0f));
+		if (const Theme::Panel* p = m_theme.loaded() ? m_theme.panel("PANEL_STYLE_HUD_HELP") : nullptr; p && !p->inner.empty())
+		{
+			Theme::draw(o, p->inner, x - 5, y - 4, x + w - 5, y + h + 4);
+			Theme::draw(o, p->border, x - 5, y - 4, x + w - 5, y + h + 4);
+		}
+		else
+			o.rect(x - 5, y - 4, x + w - 5, y + h + 4, { 0.27f, 0.36f, 0.61f }, 0.35f, 4);
 		o.richBlock(text, x, y, w - 10, m_sizes[2], false, kText);
 	}
 

@@ -1199,6 +1199,7 @@ namespace oc4::host
 		s.cameraStartDistance = defineOr("CAMERA_START_DISTANCE", 2200);
 		s.cameraTopDistance = defineOr("CAMERA_SMALLEST_MAX_DISTANCE", 7000);
 		s.cameraCityDistance = defineOr("CAMERA_CITY_ZOOM_IN_DISTANCE", 3500);
+		s.cameraBattleDistance = defineOr("CAMERA_BATTLE_ZOOM_IN_DISTANCE", 900);
 		s.flagOffset = { GC.getDefineFLOAT("FLAG_OFFSET_X"), GC.getDefineFLOAT("FLAG_OFFSET_Y") };
 		const auto miscModel = [&](const char* tag) {
 			const CvArtInfoMisc* art = ARTFILEMGR.getMiscArtInfo(tag);

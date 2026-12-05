@@ -862,6 +862,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		bool embeddedMoves = false;              // ... which move or hide nodes, not only materials
 		std::vector<Affine> bindLocals, bindWorld;
 		std::vector<uint8_t> bindVisible;
+		std::vector<uint8_t> idleVisible; // (what its idle shows, at its start: restingVisible)
 		// Its nodes laid on the terrain (scene::DrawItem::contour), if any: 1 per such node.
 		std::vector<uint8_t> contourNodes;
 		// The node the pieces hang below; per node the piece it belongs to (itself above).
@@ -5064,8 +5065,11 @@ float4 PSWater(WaterOut i) : SV_Target
 				if (size_t(a.node) >= world.size()) // (its node itself hidden, a helper: shown all the same)
 					continue;
 				// ... unless the state playing hides it: a mine's smoke and fire, on in its On
-				// state, off in NotWorked.
+				// state, off in NotWorked; or what the figure plays does: a ship's froth, on as it
+				// sails (its run), off as it stands still (its idle, as the original's).
 				if (inst.sequence && inst.sequence->drivesVisibility(a.node) && size_t(a.node) < visible.size() && !visible[size_t(a.node)])
+					continue;
+				if (size_t(a.node) < visible.size() && !visible[size_t(a.node)] && size_t(a.node) < lm.bindVisible.size() && lm.bindVisible[size_t(a.node)])
 					continue;
 				const LoadedModel& am = *a.model;
 				const Affine at = world[size_t(a.node)] * placement({}, 0, a.scale);
@@ -5318,6 +5322,20 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 		}
 
+		// What a model shows standing still: its idle's first pose's (once), else its bind pose's.
+		static const std::vector<uint8_t>& restingVisible(LoadedModel& lm)
+		{
+			if (!lm.idle)
+				return lm.bindVisible;
+			if (lm.idleVisible.empty())
+			{
+				anim::Pose pose = anim::Pose::bind(lm.model);
+				lm.idle->apply(0, pose);
+				lm.idleVisible = lm.model.visibility(pose.hidden);
+			}
+			return lm.idleVisible;
+		}
+
 		// laid: -1 every instance, 1 only those laid on the terrain (Instance::laid), 0 the others.
 		void drawInstances(const std::vector<Instance>& list, const Frustum& frustum, bool needsSight = false, int laid = -1)
 		{
@@ -5399,15 +5417,17 @@ float4 PSWater(WaterOut i) : SV_Target
 						figureHits.push_back({ at + Vec3{ dx, 0, lm.bounds.center().z * size }, std::max((lm.bounds.max.z - lm.bounds.min.z) * size * 0.25f, 0.05f * S()), inst.plot });
 					}
 				}
-				// Far away the figures stand still: their animation would not show.
+				// Far away the figures stand still: their animation would not show (what their idle
+				// hides hidden: a ship's froth).
 				if (inst.figure && !motion && !flying && renderer.camera().distance > 28 * S())
 				{
 					place = translation({ dx, 0, 0 }) * place;
 					world.resize(lm.bindWorld.size());
 					for (size_t k = 0; k < world.size(); ++k)
 						world[k] = place * lm.bindWorld[k];
-					drawModel(lm, world, lm.bindVisible, {}, inst.team, inst.onGround, place.translation.z);
-					drawEffects(inst, world, lm.bindVisible);
+					const std::vector<uint8_t>& still = restingVisible(*inst.model);
+					drawModel(lm, world, still, {}, inst.team, inst.onGround, place.translation.z);
+					drawEffects(inst, world, still);
 					continue;
 				}
 				if (inst.animated || inst.figure)
