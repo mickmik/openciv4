@@ -1450,7 +1450,16 @@ namespace oc4::host
 							u.models.push_back(modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
 								info->getShadowScale()));
 							s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
-							s.models[size_t(u.models.back())].battleDistance = info->getBattleDistance();
+							render::ModelArt& art = s.models[size_t(u.models.back())];
+							art.battleDistance = info->getBattleDistance();
+							art.smoothMove = info->getSmoothMove();
+							// (no rate given: FLT_MAX, at once)
+							art.turnRate = info->getAngleInterpRate() < 1e6f ? std::max(info->getAngleInterpRate(), 0.0f) : 0.0f;
+							art.bankRate = info->getBankRate();
+							// (no trail: a width of -1)
+							if (const char* trail = info->getTrailTexture(); trail && *trail && info->getTrailWidth() > 0)
+								art.trail = { trail, info->getTrailWidth(), info->getTrailLength(), info->getTrailTaper(), info->getTrailFadeStarTime(),
+									info->getTrailFadeFalloff() };
 						}
 					// (the great general's figure: its era's warlord, as CvUnitInfo::getArtInfo picks the
 					// early, middle or late art; the tags are not exported, BtS names them)

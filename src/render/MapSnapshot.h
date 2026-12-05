@@ -87,6 +87,22 @@ namespace oc4::render
 		float shadowScale = 1;
 		bool ranged = false; // units: CvArtInfoUnit::getActAsRanged (their fortify is the ranged one)
 		float battleDistance = 0.35f; // units: CvArtInfoUnit::getBattleDistance (how far back it shoots from)
+		// Units: how they move (CvArtInfoUnit::getSmoothMove, getAngleInterpRate, getBankRate):
+		// ships, chariots and planes slow down as they come to their plot, turn at turnRate
+		// degrees a second (0: at once) and lean out by bankRate as they turn.
+		bool smoothMove = false;
+		float turnRate = 0, bankRate = 0;
+		// Units: what they leave behind them as they move (CvArtInfoUnit::getTrailTexture and the
+		// like): a ship's wake, a tank's tracks; no texture, none. Width: the figure's; length in
+		// the original's units (180 a plot); taper: how much wider it gets to its end; it fades
+		// after fadeStart seconds, in fadeFalloff more.
+		struct Trail
+		{
+			std::string texture;
+			float width = 1, length = 180, taper = 0, fadeStart = 0.2f, fadeFalloff = 0.35f;
+			bool operator==(const Trail&) const = default;
+		};
+		Trail trail;
 		bool operator==(const ModelArt&) const = default;
 	};
 
