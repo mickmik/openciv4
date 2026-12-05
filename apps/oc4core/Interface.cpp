@@ -449,6 +449,12 @@ namespace oc4::host
 		Movement& m = g_movements[movementKey(unit->getIDInfo())];
 		if (m.unit.eOwner < 0)
 			m.unit = unit->getIDInfo();
+		// (one in a stack no snapshot shows keeps its walks: those of a turn before, gone with its
+		// stack, are not walked again when it leaves it)
+		const int turn = GC.getGame().getGameTurn();
+		if (m.turn != turn && m.plots.size() > 1)
+			m.plots.erase(m.plots.begin(), m.plots.end() - 1);
+		m.turn = turn;
 		if (m.plots.empty() || m.plots.back() != at)
 			m.plots.push_back(at);
 		// (only the last few: a unit no snapshot shows, in a stack or out of sight, keeps no more)

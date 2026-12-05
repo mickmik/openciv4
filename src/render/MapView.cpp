@@ -1114,6 +1114,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			Vec3 head;          // where the figure is now
 			float headTime = 0, distance = 0;
 			float width = 0;    // its width before the art's, at a zoom of 1
+			bool moving = false; // on its way now (else no more of it)
 			ModelArt::Trail art;
 		};
 		std::unordered_map<uint64_t, TrailLine> trailLines;
@@ -3799,13 +3800,20 @@ float4 PSWater(WaterOut i) : SV_Target
 			return h.yaw;
 		}
 
-		// A figure with a trail where it is now (moving or not): a point of its trail each
-		// twentieth of a plot it goes.
-		void noteTrail(const Instance& inst, Vec3 at, float width)
+		// A figure with a trail where it is now: on its way, a point of its trail each twentieth of
+		// a plot it goes; not, none (turning where it is, or as the camera's zoom spreads the
+		// figures, it leaves no wake).
+		void noteTrail(const Instance& inst, Vec3 at, float width, bool moving)
 		{
 			TrailLine& line = trailLines[figureKey(inst)];
 			if (line.art.texture != inst.trail.texture)
-				line = { {}, at, time, 0, width, inst.trail };
+				line = { {}, at, time, 0, width, false, inst.trail };
+			line.moving = moving;
+			if (!moving)
+			{
+				line.head = at, line.headTime = time, line.width = width;
+				return;
+			}
 			Vec3 d = at - line.head;
 			d.z = 0;
 			// (gone a long way at once: a new trail)
@@ -3870,7 +3878,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				// (newest first: from the figure back; each point where the figure's unwrapped
 				// plot is, over the water or the ground)
 				std::vector<TrailPoint> points(t.points.rbegin(), t.points.rend());
-				if (length(Vec3{ t.head.x - points.front().at.x, t.head.y - points.front().at.y, 0 }) > S() / 100)
+				if (t.moving && length(Vec3{ t.head.x - points.front().at.x, t.head.y - points.front().at.y, 0 }) > S() / 100)
 					points.insert(points.begin(), { t.head, t.headTime, t.distance });
 				const float width = std::max(t.art.width, 0.0f) * t.width * zoom;
 				if (width <= 0)
@@ -3999,10 +4007,20 @@ float4 PSWater(WaterOut i) : SV_Target
 				// see only its end). As the original's: the plots one order walked, in a second
 				// (moveSeconds) at an even pace; a step the game did not tell, a short one.
 				const uint64_t key = uint64_t(uint32_t(u.owner)) << 32 | uint32_t(u.id);
-				if (const auto it = unitPositions.find(key); it != unitPositions.end() && u.id >= 0)
+				const auto stepAt = [&](const UnitView::MoveStep& step) {
+					Vec3 to{ (float(step.x) + 0.5f) * S(), (float(step.y) + 0.5f) * S(), 0 };
+					if (cityPlots.contains(step.x + step.y * map.width))
+						to.y -= 0.3f * S();
+					return to;
+				};
+				// (one not shown before, in a stack under another, walks out of it from the plot the
+				// game says it left)
+				const auto it = unitPositions.find(key);
+				if ((it != unitPositions.end() || u.moveSteps.size() > 1) && u.id >= 0)
 				{
 					auto& route = motions[key];
-					Vec3 from = route.empty() ? it->second : route.back().to;
+					const Vec3 last = it != unitPositions.end() ? it->second : stepAt(u.moveSteps.front());
+					Vec3 from = route.empty() ? last : route.back().to;
 					float start = route.empty() ? time : route.back().start + route.back().duration;
 					std::vector<Vec3> legs;
 					auto add = [&](Vec3 to) {
@@ -4017,17 +4035,12 @@ float4 PSWater(WaterOut i) : SV_Target
 						}
 					};
 					for (const UnitView::MoveStep& step : u.moveSteps)
-					{
-						Vec3 to{ (float(step.x) + 0.5f) * S(), (float(step.y) + 0.5f) * S(), 0 };
-						if (cityPlots.contains(step.x + step.y * map.width))
-							to.y -= 0.3f * S();
-						add(to);
-					}
+						add(stepAt(step));
 					add(center);
 					float total = 0;
 					for (const Vec3& d : legs)
 						total += length(d);
-					Vec3 at = route.empty() ? it->second : route.back().to;
+					Vec3 at = route.empty() ? last : route.back().to;
 					const float orderStart = start;
 					const bool smooth = u.moveSeconds > 0 && !u.models.empty() && size_t(u.models[0]) < map.models.size() && map.models[size_t(u.models[0])].smoothMove;
 					float before = 0;
@@ -5378,7 +5391,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					// (its width as its scale makes it: the galley's wake as wide as the original's next
 					// to it, Wine, close up: a seventh of a plot)
 					if (!inst.trail.texture.empty() && !flying)
-						noteTrail(inst, at, inst.scale * 128 / 180 * S());
+						noteTrail(inst, at, inst.scale * 128 / 180 * S(), motion != nullptr);
 					if (!lm.bounds.empty())
 					{
 						// (as round as the figure is tall, a quarter of it: its weapons stick out of its bounds)
