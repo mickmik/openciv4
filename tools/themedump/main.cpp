@@ -68,6 +68,8 @@ int main(int argc, char** argv)
 	}
 	for (const std::string& n : names)
 	{
+		if (n.find('/') == std::string::npos && theme.topLayer(n))
+			std::printf("%s: top layer\n", n.c_str());
 		if (const Theme::Panel* p = theme.panel(n))
 		{
 			std::printf("%s: panel\n", n.c_str());

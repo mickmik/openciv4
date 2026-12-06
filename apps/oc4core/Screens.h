@@ -40,13 +40,12 @@ namespace oc4::host
 	void registerScreenFunctions(Utility& utility);
 
 	// Which soundscape (an index of the soundscape table; -1: none) each terrain, feature and
-	// improvement type has, and each era's cities by size (small, medium, large): the types
-	// by the scripts' infos, their soundscapes from the XML (the DLL keeps them unexported).
+	// improvement type has (a city's is its own, CvCity::getSoundscapeScriptId): the types by
+	// the scripts' infos, their soundscapes from the XML (the DLL keeps them unexported).
 	// While the game is idle.
 	struct SoundscapePlaces
 	{
 		std::vector<int> terrain, feature, improvement;
-		std::vector<std::vector<int>> city;
 		std::vector<std::vector<int>> leaderPeaceMusic; // [leader][era]: a 2D script, -1: none
 	};
 	SoundscapePlaces soundscapePlaces(Utility& utility);

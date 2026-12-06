@@ -738,7 +738,9 @@ namespace oc4::host
 		std::printf("  (%lld game updates, %.2fs CPU)\n", m_autoPlay.updates, threadCpuSeconds() - m_autoPlay.cpuStart);
 	}
 
-	void GameSession::saveGame(const std::filesystem::path& path)
+	void GameSession::saveGame(const std::filesystem::path& path) { takeSave().write(path); }
+
+	SaveFile GameSession::takeSave()
 	{
 		CvEventReporter::getInstance().preSave(); // Python "OnPreSave"
 
@@ -780,8 +782,7 @@ namespace oc4::host
 		std::vector<byte> pickled;
 		if (m_python.callFunction("CvAppInterface", "onSave", nullptr, &pickled))
 			save.pythonData.assign(reinterpret_cast<const char*>(pickled.data()), pickled.size());
-
-		save.write(path);
+		return save;
 	}
 
 	namespace

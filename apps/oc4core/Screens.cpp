@@ -173,15 +173,10 @@ namespace oc4::host
 			types("getNumTerrainInfos", "getTerrainInfo", places.terrain);
 			types("getNumFeatureInfos", "getFeatureInfo", places.feature);
 			types("getNumImprovementInfos", "getImprovementInfo", places.improvement);
+			// (the cities' own: CvCity::getSoundscapeScriptId as each is heard. Reading the eras'
+			// tables here through CvEraInfo.getCitySoundscapeSciptId, which not every game core
+			// exports, threw and lost what follows)
 			const int eras = gc.attr("getNumEraInfos")().cast<int>();
-			for (int e = 0; e < eras; ++e)
-			{
-				py::object era = gc.attr("getEraInfo")(e);
-				std::vector<int> sizes;
-				for (int s = 0; s < NUM_CITYSIZE_TYPES; ++s)
-					sizes.push_back(era.attr("getCitySoundscapeSciptId")(s).cast<int>());
-				places.city.push_back(std::move(sizes));
-			}
 			const int leaders = gc.attr("getNumLeaderHeadInfos")().cast<int>();
 			for (int l = 0; l < leaders; ++l)
 			{
@@ -442,6 +437,18 @@ namespace oc4::host
 			const PlayerTypes me = GC.getGame().getActivePlayer();
 			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && ui.isEndTurnMessage();
 		});
+		// (the round button by the minimap: none once the player's turn is over and the game
+		// waits on the others, nor on a city's screen, as the original's)
+		host.def("ui_end_turn_button", [&ui] {
+			const PlayerTypes me = GC.getGame().getActivePlayer();
+			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && !ui.isCityScreenUp();
+		});
+		// (the game's switches, as its controls switch them)
+		host.def("ui_scores", [&ui] { return py::make_tuple(ui.isScoresVisible(), ui.isScoresMinimized()); });
+		host.def("ui_toggle_scores", [&ui](bool minimized) { minimized ? ui.toggleScoresMinimized() : ui.toggleScoresVisible(); });
+		host.def("ui_show_yields", [&ui] { return ui.isShowYields(); });
+		host.def("ui_toggle_yields", [&ui] { ui.toggleYieldVisibleMode(); });
+		host.def("ui_toggle_bare_map", [&ui] { ui.toggleBareMapMode(); });
 		host.def("ui_end_turn_state", [&ui] { return int(ui.isEndTurnMessage() ? END_TURN_GO : END_TURN_OVER_HIGHLIGHT); });
 		host.def("ui_should_show_research", [&ui] {
 			const PlayerTypes me = GC.getGame().getActivePlayer();
@@ -1657,6 +1664,9 @@ if _walls:
 				item.barPercent = t[24].cast<float>();
 				item.barLast = t.size() >= 26 && t[25].cast<bool>();
 			}
+			// (a multi list's button the scripts make pulse)
+			if (item.kind == Kind::ImageButton && t.size() >= 24)
+				item.pulse = t[23].cast<bool>();
 			if (item.kind == Kind::Leaderhead)
 			{
 				// (the leader's art: its model, its animations, its scene; "attitude action count")

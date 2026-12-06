@@ -134,7 +134,7 @@ class _Widget(object):
 		self.maxChars = 0      # an edit box's: at most this many characters (0: any)
 		self.allowed = None    # ... and only these (None: any)
 		self.bars = None       # stacked bars: [[percent, (r, g, b, a)], ...]
-		self.lists = None      # multi lists: [[(texture, wt, d1, d2, option, disabledTexture), ...], ...]
+		self.lists = None      # multi lists: [[(texture, wt, d1, d2, option, disabledTexture, pulse), ...], ...]
 		self.columns = None    # tables: [[header, width, right], ...]
 		self.rows = None       # tables: [{column: (text, icon, wt, d1, d2, justify)}, ...]
 		self.headers = True
@@ -1061,7 +1061,7 @@ class CyGInterfaceScreen(object):
 			return
 		while len(w.lists) <= int(listId):
 			w.lists.append([])
-		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None])
+		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None, False])
 		_changed()
 
 	def clearMultiList(self, szName):
@@ -1079,7 +1079,16 @@ class CyGInterfaceScreen(object):
 			pass
 
 	def selectMultiList(self, szName, iListID): pass
-	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId): pass
+	# (a button the scripts recommend, CyUnit.isActionRecommended: it glows slowly)
+	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId):
+		w = self._s.get(szName)
+		try:
+			b = w.lists[int(listId)][int(iIndexId)]
+			if b[6] != bool(bEnable):
+				b[6] = bool(bEnable)
+				_changed()
+		except (AttributeError, IndexError, TypeError):
+			pass
 
 	# ---------------------------------------------------------------- tables
 
@@ -1676,7 +1685,7 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 			if height and (by + bh <= y or by >= y + height):
 				continue
 			out.append((base + ((listId << 16) | index,), 'imagebutton', bx, by, bx + bw, by + bh, box, w.style, u'', b[5] if b[5] and b[5] != '-' else b[0],
-				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq))
+				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq, b[6]))
 		return
 	if kind == 'table':
 		# (the theme's cell height, GFC_Control_Size_ListItem; taller for a table whose cells have pictures)
@@ -1733,10 +1742,15 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 			cy += _LIST_ROW
 		return
 	if kind == 'multiline' and w.mode != 'flow' and width > 0 and height > 0:
-		# (in a box of its own: clipped there, and it scrolls when it is longer)
+		# (in a box of its own: clipped there, and it scrolls when it is longer, wrapped then at
+		# its width less the scroll bar's, as the engine's)
+		wraps = width
 		w.extent = _textHeight(w.text, width, w.font)
+		if w.extent > height and width > 2 * _BAR:
+			wraps = width - _BAR
+			w.extent = _textHeight(w.text, wraps, w.font)
 		_scrolls(w, x, y, x + width, y + height, s.id, _LIST_ROW, out)
-		out.append((base + (-1,), kind, x, y - w.offset, x + width, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + width, y + height)),
+		out.append((base + (-1,), kind, x, y - w.offset, x + wraps, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + width, y + height)),
 			w.style if w.style else w.pstyle, w.text, w.tex, w.tex2, w.font, w.flags, w.state, w.enabled, w.hittest, w.color, w.wt, w.d1, w.d2, w.opt,
 			w.z, w.seq))
 		return
@@ -1773,12 +1787,23 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 		scrolls = kind == 'panel' and w.scroll and width > 0 and height > 0
 		if scrolls:
 			inner, left, top = _clipTo(clip, (x, y, x + width, y + height)), x - w.hoffset, y - w.offset
+		# (an image button clips what is attached to it, as the engine's: a tech tree's progress
+		# bar placed past a box's foot shows as a thin line in it; so does a panel inside a
+		# scrolling one, clipped already)
+		elif width > 0 and height > 0 and (kind == 'imagebutton' or (kind == 'panel' and clip is not None)):
+			inner = _clipTo(clip, (x, y, x + width, y + height))
 		first = len(out)
 		childFlow = [left + 4, top + 4 + (18 if w.text else 0), w.vertical, max(0, width - 8), left + 4]
 		for c in w.children:
 			cw = s.widgets.get(c)
 			if cw is not None:
 				_display_widget(s, cw, left + w.inset, top + w.inset, inner, childFlow, out)
+		# (what is attached is drawn over what it is attached to, even when that was brought to the
+		# front after it, moveToFront: lifted to its place in the order, its own order kept)
+		for i in range(first, len(out)):
+			item = out[i]
+			if item[1] != 'scrollbar' and (-item[21], item[22]) < (-w.z, w.seq):
+				out[i] = item[:21] + (w.z, w.seq) + item[23:]
 		if scrolls:
 			held = [i for i in out[first:] if i[1] != 'scrollbar']
 			# (the margin below and right of what it holds only once that overflows: a strip of
@@ -1804,7 +1829,7 @@ def display():
 
 	Each item: ((file id, widget name, part), kind, x0, y0, x1, y1, clip, style, text, texture,
 	texture2, font, flags, state, enabled, hit test, colour, widget type, data1, data2, option,
-	z, order[, bar start, bar percent]).
+	z, order[, bar start, bar percent] or, for a multi list's button, [, pulse]).
 	"""
 	for f in beforeDisplay:
 		try:
@@ -2413,7 +2438,7 @@ class CyInterface(object):
 
 	def getEndTurnState(self): return _cpe.EndTurnButtonStates(oc4host.ui_end_turn_state())
 	def shouldDisplayEndTurn(self): return oc4host.ui_end_turn_message()
-	def shouldDisplayEndTurnButton(self): return True
+	def shouldDisplayEndTurnButton(self): return bool(oc4host.ui_end_turn_button())
 	def shouldDisplayWaitingOthers(self): return not oc4host.ui_turn_active()
 	def shouldDisplayWaitingYou(self): return False
 	def shouldDisplayReturn(self): return False
@@ -2430,15 +2455,15 @@ class CyInterface(object):
 	def checkFlashUpdate(self): return False
 	def checkFlashReset(self, ePlayer): pass
 
-	def isScoresVisible(self): return True
-	def isScoresMinimized(self): return False
-	def toggleScoresMinimized(self): pass
-	def toggleScoresVisible(self): pass
+	def isScoresVisible(self): return bool(oc4host.ui_scores()[0])
+	def isScoresMinimized(self): return bool(oc4host.ui_scores()[1])
+	def toggleScoresMinimized(self): oc4host.ui_toggle_scores(True)
+	def toggleScoresVisible(self): oc4host.ui_toggle_scores(False)
 	def isOOSVisible(self): return False
 	def isNetStatsVisible(self): return False
-	def isYieldVisibleMode(self): return False
-	def toggleYieldVisibleMode(self): pass
-	def toggleBareMapMode(self): pass
+	def isYieldVisibleMode(self): return bool(oc4host.ui_show_yields())
+	def toggleYieldVisibleMode(self): oc4host.ui_toggle_yields()
+	def toggleBareMapMode(self): oc4host.ui_toggle_bare_map()
 	def isFocused(self): return False
 	def isFocusedWidget(self): return False
 	def isInAdvancedStart(self): return bool(oc4host.ui_in_advanced_start())

@@ -392,6 +392,12 @@ namespace oc4::render
 			fillConvex({ { x[0], y[0] }, { x[1], y[1] }, { x[2], y[2] }, { x[3], y[3] } }, premultiplied(color, alpha));
 	}
 
+	void Overlay::convex(const std::vector<std::array<float, 2>>& points, Color color, float alpha)
+	{
+		if (m_drawing)
+			fillConvex(points, premultiplied(color, alpha));
+	}
+
 	void Overlay::image(uint64_t key, const std::vector<uint8_t>& bgra, uint32_t w, uint32_t h, uint64_t version, float x0, float y0, float x1, float y1,
 		float alpha)
 	{

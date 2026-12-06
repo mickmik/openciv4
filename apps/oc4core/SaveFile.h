@@ -47,6 +47,7 @@ namespace oc4::host
 
 		// Throws std::runtime_error on malformed files.
 		static SaveFile read(const std::filesystem::path& path);
-		void write(const std::filesystem::path& path) const;
+		// (fast: zlib's fastest level, for the autosaves: any level reads back alike)
+		void write(const std::filesystem::path& path, bool fast = false) const;
 	};
 }

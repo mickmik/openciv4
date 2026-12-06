@@ -295,6 +295,9 @@ namespace oc4::render
 		std::vector<FeatureArt> features; // by FeatureTypes
 		std::vector<int> improvements, bonuses; // by ImprovementTypes / BonusTypes: into models, -1 none
 		std::vector<std::string> bonusButtons;  // by BonusTypes: their button art (the resource layer's icons)
+		// By YieldTypes (food, production, commerce): the pictures of the game's symbols
+		// (CvYieldInfo::getSymbolPath's billboards' .dds), piles of 1 to 4 then the "five".
+		std::array<std::vector<std::string>, 3> yieldSymbolArt;
 		std::vector<RouteArt> routes;
 		std::vector<RiverArt> rivers;
 		std::vector<ModelArt> models;      // referenced by units, cities, improvements and bonuses

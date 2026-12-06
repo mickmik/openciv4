@@ -164,8 +164,12 @@ namespace oc4::render
 				std::string icon; // a DDS, or ",<file>,<atlas>,<column>,<row>" (64 pixel cells)
 				int group = 0;    // radio buttons and checkboxes
 				bool checked = false;
+				int width = 0, height = 0; // a picture drawn at that size (0: its own proportions, 64 high)
+				bool stretch = false;      // a button without a picture: the theme's stone button across the window
+				bool pulldown = false;     // a radio item that is a pull down's entry (one group, one box)
 			};
 			uint64_t serial = 0; // another popup when it changes
+			float width = 0;     // the window's width (0: the game's popups')
 			std::string header;
 			std::vector<Item> items;
 			bool okButton = false;
@@ -239,6 +243,7 @@ namespace oc4::render
 			float alpha = 1;
 			float barStart = 0, barPercent = 0; // (a scroll bar's: where its grip starts, how long it is, as parts of it)
 			bool barLast = false; // a stacked bar's last part (its rim goes over them all)
+			bool pulse = false;   // an image button that glows slowly (the scripts' enableMultiListPulse)
 			// A leader's head: its art (texture the NIF, texture2 the KFM, and the background
 			// KFM), its button where the art cannot be drawn, its attitude (AttitudeTypes), the
 			// gesture last asked of it (LeaderheadAction) and how many have been asked.

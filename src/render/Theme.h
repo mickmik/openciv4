@@ -61,6 +61,14 @@ namespace oc4::render
 			Middle middle = Middle::Stretch;
 			bool sides = true;     // the edges are drawn
 			bool section[4]{ true, true, true, true }; // its left, top, right, bottom columns / rows drawn
+			// How a piece fills its place across and down (the skin's section flags, and its
+			// LayerFlags' CENTER_TILE): stretched, tiled at the picture's size, or at its size at
+			// the start, the middle or the end. [left, top, right, bottom, middle][across, down].
+			enum class Fit : uint8_t
+			{
+				Stretch, Tile, Start, Center, End
+			};
+			Fit fit[5][2]{};
 			Color fill{};          // Middle::Fill
 			float fillAlpha = 0;
 			// Tinted by the panel's own inner colour (FactorColor GFC_Control_Panel_Color_Inner),
@@ -114,6 +122,9 @@ namespace oc4::render
 		// has none.
 		const Panel* panel(std::string_view style);
 		const Button* button(std::string_view style);
+		// A style the theme draws over everything else (GFC_Control_Flag TopLayer: GFC_CF_TOPLAYER):
+		// Caveman2Cosmos's help tables (Table_Help_Style, Table_Help_Alt_Style).
+		bool topLayer(std::string_view style);
 		// Any skin of a style by its property ("GFC_CtrlTheme_Bitmap_Control_Window_Skin_Inner_Default"),
 		// or a skin of the theme's own by its name (style empty); empty if there is none.
 		Skin skin(std::string_view style, std::string_view property);

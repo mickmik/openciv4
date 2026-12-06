@@ -1258,6 +1258,81 @@ float4 PSWater(WaterOut i) : SV_Target
 			return true;
 		}
 
+		// The ring the original lays where each turn of a go-to path ends
+		// (ART_UNITGROUP_WAYPOINTSELECTION, Art/Units/Selection Effect/Selection_Waypoint.nif): a
+		// ticked band turning once in 8 s (the file's own 'Rotator'), a darker disc inside, and an
+		// arrow pointing the way the path goes on. As large as the selection ring.
+		struct WaypointRing
+		{
+			bool tried = false, ok = false;
+			std::shared_ptr<const nif::File> file;
+			scene::Model model;
+			std::unique_ptr<GpuModel> gpu;
+			std::optional<anim::Sequence> own;
+		} waypoint;
+		std::vector<MapView::Waypoint> waypoints;
+
+		void loadWaypoint()
+		{
+			waypoint.tried = true;
+			const std::string key = "art/units/selection effect/selection_waypoint.nif";
+			try
+			{
+				const auto loc = assets.locate(key);
+				if (!loc)
+					throw std::runtime_error("not found");
+				waypoint.file = std::make_shared<const nif::File>(nif::parseFile(assets.read(*loc)));
+				waypoint.model = scene::buildModel(*waypoint.file);
+				// (as the selection ring: over the ground, under what stands on the plot)
+				for (auto& item : waypoint.model.items)
+				{
+					item.material.blendUnsorted = true;
+					item.material.zTest = true;
+					item.material.zWrite = true;
+					item.material.alphaTest = true;
+					item.material.alphaFunc = scene::Compare::Greater;
+					item.material.alphaRef = 8;
+				}
+				waypoint.gpu = renderer.upload(waypoint.model, assets, *loc);
+				if (anim::Sequence own = anim::Sequence::embedded(waypoint.file, waypoint.model); own.channelCount() > 0)
+					waypoint.own = std::move(own);
+				waypoint.ok = waypoint.gpu != nullptr;
+			}
+			catch (const std::exception& e)
+			{
+				problem(key + ": " + e.what());
+			}
+		}
+
+		void drawWaypoints()
+		{
+			if (waypoints.empty())
+				return;
+			if (!waypoint.tried)
+				loadWaypoint();
+			if (!waypoint.ok)
+				return;
+			anim::Pose pose = anim::Pose::bind(waypoint.model);
+			if (waypoint.own)
+				waypoint.own->apply(time, pose);
+			const auto local = waypoint.model.worldTransforms(pose.locals);
+			std::vector<scene::Material> materials;
+			for (const auto& item : waypoint.model.items)
+				materials.push_back(anim::animatedMaterial(item, pose));
+			const auto visible = waypoint.model.visibility(pose.hidden);
+			std::vector<Affine> world(local.size());
+			for (const MapView::Waypoint& w : waypoints)
+			{
+				Vec3 at{ (float(w.x) + 0.5f) * S(), (float(w.y) + 0.5f) * S(), 1.5f };
+				at.x += wrapOffset(at.x);
+				// (its band 154 across, as the selection ring's; the arrow is its +y)
+				const Affine place = placement(at, w.facing - std::numbers::pi_v<float> / 2, S() / 154.0f * 0.95f);
+				for (size_t k = 0; k < local.size(); ++k)
+					world[k] = place * local[k];
+				renderer.draw(*waypoint.gpu, world, visible, materials, kDefaultTeamColor, true);
+			}
+		}
+
 		// The plots the game colours in the circle style (PLOT_STYLE_CIRCLE: a worker's or a
 		// settler's recommended plots, a rally point): as the original's, the circle cell of
 		// Art/Terrain/PlotTextures/plottexture.dds (128 texels a plot; its ring 4 texels wide, 2 in
@@ -5737,6 +5812,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->drawPromotionGlows(frustum);
 			// (the selection rings under the units: the figures on them cover them)
 			m->ringsDrawn = m->drawRings();
+			m->drawWaypoints();
 			m->renderer.setOccluding(false);
 			m->drawInstances(m->units, frustum, true);
 			m->renderer.setOccluding(true);
@@ -5950,7 +6026,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			{
 				if (stored < 0)
 					continue;
-				const float b0 = X(-21), b1 = X(60);
+				// (from the middle of the population's mark, where CityBar_Base starts: the fills
+				// fill the whole bar that shows)
+				const float b0 = X(-52.935f), b1 = X(60);
 				const float s = std::clamp(stored, 0.0f, 1.0f), e = std::clamp(stored + rate, 0.0f, 1.0f);
 				overlay.rect(b0, Y(top - 3), b0 + (b1 - b0) * s, Y(top - 13), color, 0.75f);
 				overlay.rect(b0 + (b1 - b0) * s, Y(top - 3), b0 + (b1 - b0) * e, Y(top - 13), color, 0.35f);
@@ -6021,5 +6099,6 @@ float4 PSWater(WaterOut i) : SV_Target
 
 	const std::vector<std::string>& MapView::problems() const { return m->problems; }
 	void MapView::setGroundCircles(std::vector<GroundCircle> circles) { m->groundCircles = std::move(circles); }
+	void MapView::setWaypoints(std::vector<Waypoint> waypoints) { m->waypoints = std::move(waypoints); }
 	void MapView::setSoundHandler(std::function<void(const std::string&, float, float)> handler) { m->onSound = std::move(handler); }
 }

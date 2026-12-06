@@ -591,26 +591,27 @@ class CyGTabCtrl(object):
 	def attachHBox(self, parent, name):
 		# (openciv4's own option, on the Game tab above the language)
 		if str(parent) == 'GamePanelCenter' and str(name) == 'LangHBox':
-			self.attachCheckBox(parent, WASD_PAN_CHECKBOX, u'Pan the map with W A S D (Ctrl+Shift+W turns it off)', 'oc4options', 'handleWasdPanClicked',
+			# (in the game's two columns, as long as each other: the left one, then the right one)
+			self.attachCheckBox('GameVBox1', WASD_PAN_CHECKBOX, u'Pan the map with W A S D', 'oc4options', 'handleWasdPanClicked',
 				WASD_PAN_CHECKBOX, _wasdPanOn())
 			self.setToolTip(WASD_PAN_CHECKBOX, u'Holding W, A, S or D on its own moves the map, as the arrows do. Their own hotkeys '
 				u'(S Sentry, A Automate, W next unit, D destroy) then need the unit\'s buttons; with Shift, Ctrl or Alt they are the '
-				u'game\'s as ever, and in menus and screens they are letters.')
-			self.attachCheckBox(parent, AUTO_END_TURN_CHECKBOX, u'End idle turns automatically (Ctrl+Shift+E)', 'oc4options', 'handleAutoEndTurnClicked',
+				u'game\'s as ever, and in menus and screens they are letters. Ctrl+Shift+W turns it off.')
+			self.attachCheckBox('GameVBox2', AUTO_END_TURN_CHECKBOX, u'End idle turns automatically (Ctrl+Shift+E)', 'oc4options', 'handleAutoEndTurnClicked',
 				AUTO_END_TURN_CHECKBOX, _autoEndTurnOn())
 			self.setToolTip(AUTO_END_TURN_CHECKBOX, u'When no unit needs orders and nothing is open, the turn ends after 2 seconds '
 				u'even if you did nothing in it. Press a key or click while it waits to stay on that turn. Popups, the city '
 				u'screen and other screens pause it. Pair with Automate Production and automated workers to let the game run.')
-			self.attachCheckBox(parent, EDGE_SCROLL_CHECKBOX, u'Scroll the map at the screen edge', 'oc4options', 'handleEdgeScrollClicked',
+			self.attachCheckBox('GameVBox2', EDGE_SCROLL_CHECKBOX, u'Scroll the map at the screen edge', 'oc4options', 'handleEdgeScrollClicked',
 				EDGE_SCROLL_CHECKBOX, _edgeScrollOn())
 			self.setToolTip(EDGE_SCROLL_CHECKBOX, u'Moving the mouse to the edge of the screen or window moves the map that way. '
 				u'Turn it off to pan only with the arrow keys (or W A S D) and the mouse.')
-			self.attachCheckBox(parent, KEEP_ATTACKER_CHECKBOX, u'Keep the camera on a unit after it attacks', 'oc4options', 'handleKeepAttackerClicked',
+			self.attachCheckBox('GameVBox2', KEEP_ATTACKER_CHECKBOX, u'Keep the camera on a unit after it attacks', 'oc4options', 'handleKeepAttackerClicked',
 				KEEP_ATTACKER_CHECKBOX, _keepAttackerOn())
 			self.setToolTip(KEEP_ATTACKER_CHECKBOX, u'After your unit attacks, the camera stays on it and it stays selected until you '
 				u'click or press a key, so you see how the battle ended. Off, as in the original game, the next unit that needs '
 				u'orders is selected and the camera goes to it as soon as the battle is over.')
-			self.attachCheckBox(parent, WIDE_TECH_CHECKBOX, u'Technology advisor as wide as the window', 'oc4options', 'handleWideTechClicked',
+			self.attachCheckBox('GameVBox2', WIDE_TECH_CHECKBOX, u'Technology advisor as wide as the window', 'oc4options', 'handleWideTechClicked',
 				WIDE_TECH_CHECKBOX, _profile['wideTech'])
 			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
 				u'and is a little higher, so that it needs no scroll bar at its side. Off, it is the original\'s 1024 x 768.')
@@ -742,7 +743,8 @@ def _screen():
 
 # ---------------------------------------------------------------- laying it out
 
-_ROW = {'label': 20, 'checkbox': 22, 'radio': 22, 'dropdown': 26, 'button': 28, 'edit': 26, 'hslider': 18, 'hsep': 10,
+# (as the original lays its controls out: a check box's row 31 apart from the next)
+_ROW = {'label': 24, 'checkbox': 28, 'radio': 28, 'dropdown': 28, 'button': 30, 'edit': 28, 'hslider': 18, 'hsep': 10,
 	'spacer': 8, 'image': 4, 'vsep': 0}
 _GAP = 3
 _PAD = 8
@@ -798,7 +800,10 @@ def _shares(n, w):
 	fixed = dict((c.id, 12) for c in n.children if c.kind in ('vsep', 'spacer'))
 	if len(n.children) > 1:
 		for c in n.children:
-			if c.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in c.flags:
+			# (a label beside a pull down laid out at its left, the Game tab's language: as wide as
+			# its word, the pull down right beside it, as the original's)
+			beside = any(o.kind == 'dropdown' and 'LAYOUT_LEFT' in o.flags for o in n.children)
+			if c.kind == 'label' and ('CF_LABEL_DEFAULTSIZE' in c.flags or beside):
 				fixed[c.id] = min(_natural(c), w / 2)
 			# (a column of such labels, beside what they name: as wide as the widest)
 			elif c.kind == 'vbox' and c.children and all(r.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in r.flags for r in c.children):
@@ -809,6 +814,14 @@ def _shares(n, w):
 	return [fixed.get(c.id, each) for c in n.children]
 
 
+def _buttonWidth(n):
+	"""A button as wide as its word, as the original's."""
+	try:
+		return max(80, oc4screens._textWidth(u'<font=3>' + n.text + u'</font>', _cpe.FontTypes.GAME_FONT) + 40)
+	except Exception:
+		return max(80, 9 * len(n.text) + 40)
+
+
 def _place(screen, n, x, y, w, h):
 	k = n.kind
 	name = 'OptW%d' % n.id
@@ -817,7 +830,16 @@ def _place(screen, n, x, y, w, h):
 	if k == 'hbox':
 		rows = _rows(n, w)
 		cx = x
-		for c, cw in zip(n.children, _shares(n, w)):
+		widths = _shares(n, w)
+		# (a row of buttons centred, LAYOUT_HCENTER: each as wide as its word, the row in the middle)
+		if 'LAYOUT_HCENTER' in n.flags and n.children and all(c.kind in ('button', 'spacer') for c in n.children):
+			widths = [_buttonWidth(c) if c.kind == 'button' else 12 for c in n.children]
+			cx = x + max(0, (w - sum(widths) - _GAP * 4 * (len(widths) - 1)) / 2)
+			for c, cw in zip(n.children, widths):
+				_place(screen, c, cx, y, cw, _height(c, cw))
+				cx += cw + _GAP * 4
+			return
+		for c, cw in zip(n.children, widths):
 			if rows is None:
 				_place(screen, c, cx, y, cw, _height(c, cw))
 			else:
@@ -833,26 +855,38 @@ def _place(screen, n, x, y, w, h):
 		pad = _PAD if k == 'panel' else 0
 		if k == 'panel':
 			screen.addPanel(name, u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_IN)
+			if n.style:
+				screen.setStyle(name, n.style)
+		heights = [_height(c, w - 2 * pad) for c in n.children]
+		# (the height to spare goes to what expands, LAYOUT_SIZE_VEXPANDING: the Game tab's options,
+		# so that the language and its buttons sit at the foot, as the original's)
+		spare = (h - 2 * pad) - (sum(heights) + _GAP * max(0, len(heights) - 1))
+		# (a tab's form fills the window under the tabs: what it holds, the boxes in it, with it)
+		grow = [i for i, c in enumerate(n.children) if 'LAYOUT_SIZE_VEXPANDING' in c.flags or (k == 'form' and c.kind in ('vbox', 'panel'))]
+		if spare > 0 and grow:
+			for i in grow:
+				heights[i] += spare / len(grow)
 		cy = y + pad
-		for c in n.children:
-			ch = _height(c, w - 2 * pad)
+		for c, ch in zip(n.children, heights):
 			_place(screen, c, x + pad, cy, w - 2 * pad, ch)
 			cy += ch + _GAP
 		return
 	if k == 'label':
-		screen.setLabel(name, 'Background', u'<font=2>' + n.text + u'</font>', 1 << 0, x, y + 2, 0, font, general, -1, -1)
+		screen.setLabel(name, 'Background', u'<font=2>' + n.text + u'</font>', 1 << 0, x, y + 4, 0, font, general, -1, -1)
 	elif k in ('checkbox', 'radio'):
-		screen.addCheckBoxGFC(name, '', '', x, y, 20, 20, general, -1, -1, '')
+		# (the theme's standard check box, a cross when on; its words in the normal font, size 3)
+		screen.addCheckBoxGFC(name, '', '', x, y + 2, 22, 22, general, -1, -1, '')
+		screen.setStyle(name, 'GFC_Control_StandardCheckBox_Style')
 		w_ = screen._s.get(name)
 		if w_ is not None:
 			w_.state = bool(n.value)
-		screen.setText(name + 'L', 'Background', u'<font=2>' + n.text + u'</font>', 1 << 0, x + 26, y + 2, 0, font, general, -1, -1)
+		screen.setText(name + 'L', 'Background', u'<font=3>' + n.text + u'</font>', 1 << 0, x + 28, y + 3, 0, font, general, -1, -1)
 		if n.tip:
 			w_ = screen._s.get(name)
 			if w_ is not None:
 				w_.help = n.tip
 	elif k == 'button':
-		screen.setButtonGFC(name, n.text, '', x, y, min(w, 220), 26, general, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
+		screen.setButtonGFC(name, n.text, '', x, y, min(w, _buttonWidth(n)), 28, general, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
 	elif k == 'edit':
 		screen.addEditBoxGFC(name, x, y, min(w, 260), 24, general, -1, -1, font)
 		screen.setEditBoxString(name, n.text)
@@ -908,36 +942,41 @@ def relayout():
 	# (the size the script asked for, setSize, kept on the display)
 	w, h = min(ctrl._size[0], RW), min(ctrl._size[1], RH)
 	x0, y0 = (RW - w) / 2, max(0, (RH - h) / 2)
-	screen.addPanel('OptBack', u'', u'', True, False, x0, y0, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
-	screen.setLabel('OptTitle', 'Background', u'<font=3b>' + ctrl._title + u'</font>', 1 << 2, x0 + w / 2, y0 + 10, 0,
+	# the theme's standard window: its inside and its frame under its title bar, the title at the left
+	for name, top, height, style in (('OptBack', _TITLE_H, h - _TITLE_H, _WINDOW_INNER), ('OptFrame', _TITLE_H, h - _TITLE_H, _WINDOW_FRAME),
+			('OptTitleBar', 0, _TITLE_H, _WINDOW_TITLE)):
+		screen.addPanel(name, u'', u'', True, False, x0, y0 + top, w, height, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+		screen.setStyle(name, style)
+	screen.setLabel('OptTitle', 'Background', u'<font=3b>' + _DARK + ctrl._title + u'</color></font>', 1 << 0, x0 + 12, y0 + 3, -0.3,
 		_cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
-	# the tabs: each as wide as its label, in as many rows as they need (BUG's 14 do not fit one),
-	# each row stretched across the window
-	y = _tabRows(screen, ctrl, x0 + 10, y0 + 38, w - 20)
+	# the tabs, each as wide as its word, the tab baseline under them (in as many rows as they need:
+	# BUG's 14 do not fit one)
+	y = _tabRows(screen, ctrl, x0 + 15, y0 + _TITLE_H + 8, w - 30)
 	form = ctrl._tabs[min(ctrl._tab, len(ctrl._tabs) - 1)][0]
-	_place(screen, form, x0 + 14, y + 6, w - 28, h - (y + 6 - y0) - 14)
+	_place(screen, form, x0 + 16, y + 8, w - 32, h - (y + 8 - y0) - 16)
 
 
+# The window, as the theme's standard one (the original's options screen is the tab control's
+# own window): its inside, its frame, its title bar; the tabs' skins and their baseline.
+_WINDOW_INNER = '@GFC_Control_DefaultWindow_Style|GFC_CtrlTheme_Bitmap_Control_Window_Skin_Inner_Default'
+_WINDOW_FRAME = '@SF_CtrlTheme_Civ4_Control_Window_Standard_InFrameBorder_Normal_Style|GFC_CtrlTheme_Bitmap_Control_Border_Skin_Full_Default'
+_WINDOW_TITLE = '@|SF_CtrlTheme_Civ4_Control_Window_Skin_Standard_TitleBar_Full_Default'
+_TAB_STYLE = '@GFC_CtrlTheme_Bitmap_Control_Tab_SkinStyle_Top_Begin_BaseLevel_Single|GFC_CtrlTheme_Bitmap_Control_Tab_Skin_'
+_TITLE_H = 26
 _TAB_HEIGHT = 28
+_DARK = u'<color=40,28,16>'  # (the title's and the tabs' words: the theme's dark brown)
 
 
 def _tabWidth(label):
 	try:
-		return oc4screens._textWidth(label, _cpe.FontTypes.GAME_FONT) + 24
+		return oc4screens._textWidth(u'<font=3>' + label + u'</font>', _cpe.FontTypes.GAME_FONT) + 24
 	except Exception:
 		return 9 * len(label) + 24
 
 
 def _tabRows(screen, ctrl, x, y, width):
-	"""Lays the tab buttons out in rows; returns where the row under the last one would start."""
-	n = len(ctrl._tabs)
-	tw = width / max(1, n)
-	if all(_tabWidth(label) <= tw - 4 for form, label in ctrl._tabs):
-		# (all fit alike in one row: one row of equal tabs, the game's own options screen)
-		for i, (form, label) in enumerate(ctrl._tabs):
-			screen.setButtonGFC('OptTab%d' % i, label, '', x + i * tw, y, tw - 4, _TAB_HEIGHT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1,
-				_cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
-		return y + _TAB_HEIGHT + 4
+	"""Lays the tabs out, each as wide as its word, in rows; returns where the row under the last
+	one would start (under the baseline)."""
 	rows, row, used = [], [], 0
 	for i, (form, label) in enumerate(ctrl._tabs):
 		tw = _tabWidth(label)
@@ -945,20 +984,25 @@ def _tabRows(screen, ctrl, x, y, width):
 			rows.append(row)
 			row, used = [], 0
 		row.append((i, label, tw))
-		used += tw + 4
+		used += tw + 1
 	if row:
 		rows.append(row)
+	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	for r in rows:
-		natural = sum(tw for i, label, tw in r) + 4 * (len(r) - 1)
-		extra = (width - natural) / max(1, len(r)) if len(rows) == 1 or r is not rows[-1] else 0
 		cx = x
 		for i, label, tw in r:
-			bw = tw + extra
-			screen.setButtonGFC('OptTab%d' % i, label, '', cx, y, bw, _TAB_HEIGHT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1,
-				_cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
-			cx += bw + 4
-		y += _TAB_HEIGHT + 4
-	return y
+			back = 'OptTabBack%d' % i
+			screen.addPanel(back, u'', u'', True, False, cx, y, tw, _TAB_HEIGHT, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+			screen.setStyle(back, _TAB_STYLE + ('Full_Select' if i == ctrl._tab else 'Full_Default'))
+			screen.setLabel('OptTabText%d' % i, 'Background', u'<font=3>' + _DARK + label + u'</color></font>', 1 << 2, cx + tw / 2, y + 6, -0.3,
+				_cpe.FontTypes.GAME_FONT, general, -1, -1)
+			# (the click: over the whole tab, unseen)
+			screen.setImageButton('OptTab%d' % i, '', cx, y, tw, _TAB_HEIGHT, general, -1, -1)
+			cx += tw + 1
+		y += _TAB_HEIGHT
+	screen.addPanel('OptBaseline', u'', u'', True, False, x - 7, y - 1, width + 14, 6, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	screen.setStyle('OptBaseline', _TAB_STYLE + 'Baseline_Default')
+	return y + 4
 
 
 def handleInput(args):

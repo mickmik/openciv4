@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -350,6 +351,16 @@ namespace oc4::render
 		m_helpDown = expandDown;
 	}
 
+	bool UiLayer::topLayer(const std::string& style)
+	{
+		if (style.empty() || style == "0" || !m_theme.loaded())
+			return false;
+		const auto it = m_topLayer.find(style);
+		if (it != m_topLayer.end())
+			return it->second;
+		return m_topLayer[style] = m_theme.topLayer(style);
+	}
+
 	void UiLayer::draw(Overlay& o, const std::function<void(float, float, float, float, bool)>& minimap, double clock,
 		const std::function<bool(const Item&)>& leaderhead)
 	{
@@ -358,7 +369,14 @@ namespace oc4::render
 		for (const Item& it : m_items)
 			if (it.kind == Kind::Minimap)
 				map = &it;
-		for (size_t i = 0; i < m_items.size(); ++i)
+		// (the theme's top layer last, over every screen whatever came after it: the help tables)
+		std::vector<size_t> order;
+		order.reserve(m_items.size());
+		for (int pass = 0; pass < 2; ++pass)
+			for (size_t i = 0; i < m_items.size(); ++i)
+				if (topLayer(m_items[i].style) == (pass == 1))
+					order.push_back(i);
+		for (const size_t i : order)
 		{
 			Item& it = m_items[i];
 			const bool hot = int(i) == m_hover && it.enabled;
@@ -439,6 +457,14 @@ namespace oc4::render
 			case Kind::ImageButton:
 				if (icon(it.texture, x0, y0, x1, y1, alpha))
 				{
+					// (recommended: a warm glow over it, swelling and fading once in two seconds)
+					if (it.pulse)
+					{
+						const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+						const float glow = 0.5f - 0.5f * float(std::cos(t * std::numbers::pi));
+						o.rect(x0, y0, x1, y1, { 1, 0.85f, 0.45f }, 0.28f * glow * alpha, 3);
+						o.frame(x0, y0, x1, y1, { 1, 0.85f, 0.45f }, (0.35f + 0.55f * glow) * alpha, 3, 2);
+					}
 					if (hot)
 						o.frame(x0, y0, x1, y1, kHot, 1, 3, 2);
 				}

@@ -25,7 +25,7 @@ namespace oc4::render
 		}
 
 		// (as the game's popups: their width, margins, the choices' pictures, the OK button's height)
-		constexpr float kWidth = 396, kPadX = 21, kPadTop = 18, kPadBottom = 20, kIcon = 28, kOk = 24;
+		constexpr float kWidth = 396, kPadX = 21, kPadTop = 18, kPadBottom = 20, kIcon = 28, kOk = 24, kCombo = 26;
 		constexpr Color kPanel{ 0.05f, 0.06f, 0.09f }, kEdge{ 0.78f, 0.64f, 0.36f }, kText{ 0.97f, 0.97f, 0.97f }, kHot{ 1, 0.83f, 0.49f };
 		constexpr Color kButton{ 0.13f, 0.16f, 0.22f }, kButtonHover{ 0.24f, 0.31f, 0.44f }, kEditFill{ 0.09f, 0.11f, 0.2f }, kEditRim{ 0.62f, 0.72f, 0.9f };
 
@@ -77,6 +77,14 @@ namespace oc4::render
 		m_hoverOk = false;
 		m_keyboard = false;
 		m_scrollTo = -1;
+		m_open = -1;
+		m_drop.clear();
+	}
+
+	bool PopupPanel::pulldownHead(size_t i) const
+	{
+		const auto& items = m_view->items;
+		return items[i].pulldown && (i == 0 || !items[i - 1].pulldown || items[i - 1].group != items[i].group);
 	}
 
 	void PopupPanel::hover(int x, int y)
@@ -89,6 +97,14 @@ namespace oc4::render
 		if (!m_view)
 			return;
 		const float fx = float(x), fy = float(y);
+		// (an open pull down's list lies over the rest)
+		if (m_open >= 0)
+		{
+			for (const auto& [item, r] : m_drop)
+				if (r.contains(fx, fy))
+					m_hover = item;
+			return;
+		}
 		m_hoverOk = m_view->okButton && m_ok.contains(fx, fy);
 		if (!m_list.contains(fx, fy))
 			return;
@@ -104,8 +120,23 @@ namespace oc4::render
 		hover(x, y);
 		if (m_answered)
 			return true;
+		// (a pull down's list open: an entry clicked is chosen; anywhere else closes it)
+		if (m_open >= 0)
+		{
+			if (m_hover >= 0)
+				choose(m_hover);
+			m_open = -1;
+			m_drop.clear();
+			hover(x, y);
+			return true;
+		}
 		if (m_hoverOk)
 			answer(-1);
+		else if (m_hover >= 0 && pulldownHead(size_t(m_hover)))
+		{
+			m_open = m_hover;
+			m_hover = -1; // (none of its entries lit until the mouse is over one)
+		}
 		else if (m_hover >= 0)
 			choose(m_hover);
 		return true;
@@ -132,7 +163,7 @@ namespace oc4::render
 		constexpr int kOkStop = -2;
 		std::vector<int> stops;
 		for (size_t i = 0; i < m_view->items.size(); ++i)
-			if (chooses(m_view->items[i].kind))
+			if (chooses(m_view->items[i].kind) && !hidden(i))
 				stops.push_back(int(i));
 		if (m_view->okButton)
 			stops.push_back(kOkStop);
@@ -219,6 +250,26 @@ namespace oc4::render
 		m_answered = true;
 	}
 
+	// The theme's standard button (BUTTON_STYLE_STANDARD: stone, dark text) with its text centred.
+	void PopupPanel::drawStoneButton(Overlay& o, float x0, float y0, float x1, float y1, const std::wstring& text, bool hot)
+	{
+		const Theme::Skin* skin = m_button ? &m_button->skin[hot && !m_button->skin[1].empty() ? 1 : 0] : nullptr;
+		if (skin && !skin->empty())
+			Theme::draw(o, *skin, x0, y0, x1, y1);
+		else
+		{
+			o.rect(x0, y0, x1, y1, hot ? kButtonHover : kButton, 0.95f, 5);
+			o.frame(x0, y0, x1, y1, kEdge, 0.8f, 5, 1);
+		}
+		const size_t st = hot ? 1 : 0;
+		const bool coloured = m_button && m_button->coloured;
+		if (coloured)
+			o.setShadow(m_button->shadow[st], m_button->shadowAlpha[st]);
+		o.richText(text, (x0 + x1) / 2, y0 + (y1 - y0 - m_textSize * 1.3f) / 2, m_textSize, false, coloured ? m_button->text[st] : kText,
+			coloured ? m_button->textAlpha[st] : 1, Overlay::Align::Center);
+		o.resetShadow();
+	}
+
 	void PopupPanel::draw(Overlay& o, const std::function<std::string(int)>& help)
 	{
 		if (!m_view)
@@ -232,6 +283,15 @@ namespace oc4::render
 			m_frame = m_theme.skin("SF_CtrlTheme_Civ4_Control_Window_NoTitleBar_InFrameBorder_Normal_Style", "GFC_CtrlTheme_Bitmap_Control_Border_Skin_Full_Default");
 			m_tooltip = m_theme.skin("GFC_Control_StandardToolTip_Style", "GFC_CtrlTheme_Bitmap_Control_ToolTip_Skin_Inner_Default");
 			m_button = m_theme.button("BUTTON_STYLE_STANDARD");
+			constexpr std::string_view combo = "GFC_Control_StandardComboBox_Style", button = "SF_CtrlTheme_Civ4_Control_ComboBox_Standard_PopupButton_Style";
+			m_comboBox = { m_theme.skin(combo, "GFC_CtrlTheme_Bitmap_Control_ComboBox_Skin_ViewItem_Default"),
+				m_theme.skin(combo, "GFC_CtrlTheme_Bitmap_Control_ComboBox_Skin_ViewItem_Rollover") };
+			m_comboButton = { m_theme.skin(button, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Default"),
+				m_theme.skin(button, "GFC_CtrlTheme_Bitmap_Control_Button_Skin_Rollover") };
+			m_dropInner = m_theme.skin("SF_CtrlTheme_Civ4_Control_ComboBox_Standard_PopupBoxTable_Style", "GFC_CtrlTheme_Bitmap_Control_Table_Skin_Inner_Default");
+			m_dropBorder = m_theme.skin("SF_CtrlTheme_Civ4_Control_ComboBox_Standard_PopupBoxTableBorder_Style",
+				"GFC_CtrlTheme_Bitmap_Control_Border_Skin_Full_Default");
+			m_dropSelect = m_theme.skin(combo, "GFC_CtrlTheme_Bitmap_Control_ComboBox_Skin_PopupItem_Select");
 			m_headerSize = m_theme.font(4).size;
 			m_textSize = m_theme.font(3).size;
 			m_helpSize = m_theme.font(2).size;
@@ -239,7 +299,14 @@ namespace oc4::render
 		const auto& items = m_view->items;
 		const float sw = o.screenWidth(), sh = o.screenHeight();
 		// As the game's: its width, at the right under the top bar (in the middle when narrow).
-		const float w = std::min(kWidth, sw - 40), inner = w - 2 * kPadX;
+		// (a window of its own width: wider when a button's text would not fit on its stone, as the
+		// fallback font is wider than the game's)
+		float wanted = m_view->width > 0 ? m_view->width : kWidth;
+		if (m_view->width > 0)
+			for (const auto& item : items)
+				if (item.kind == Kind::Button && item.stretch)
+					wanted = std::max(wanted, o.richWidth(widen(item.text), m_textSize, false) + 2 * kPadX + 20);
+		const float w = std::min(wanted, sw - 40), inner = w - 2 * kPadX;
 		const bool right = sw >= 2.5f * w && !m_view->centered;
 		const float x0 = right ? sw - 20 - w : (sw - w) / 2;
 		const std::wstring header = widen(m_view->header);
@@ -253,11 +320,15 @@ namespace oc4::render
 			switch (items[i].kind)
 			{
 			case Kind::Text: heights[i] = o.richHeight(texts[i], inner, m_textSize, false) + 10; break;
-			case Kind::Button: heights[i] = std::max(kIcon, o.richHeight(texts[i], inner - (icon ? kIcon + 5 : 0), m_textSize, false)) + 8; break;
+			case Kind::Button:
+				heights[i] = items[i].stretch ? kOk + 6 : std::max(kIcon, o.richHeight(texts[i], inner - (icon ? kIcon + 5 : 0), m_textSize, false)) + 8;
+				break;
 			case Kind::Radio:
+				heights[i] = items[i].pulldown ? (pulldownHead(i) ? kCombo + 8 : 0.0f) : std::max(26.0f, o.richHeight(texts[i], inner - 30, m_textSize, false) + 8);
+				break;
 			case Kind::Check: heights[i] = std::max(26.0f, o.richHeight(texts[i], inner - 30, m_textSize, false) + 8); break;
 			case Kind::Separator: heights[i] = 12; break;
-			case Kind::Image: heights[i] = 72; break;
+			case Kind::Image: heights[i] = (items[i].height > 0 ? float(items[i].height) : 64.0f) + 8; break;
 			case Kind::Edit: heights[i] = 34; break;
 			}
 			content += heights[i];
@@ -311,6 +382,8 @@ namespace oc4::render
 			const float ih = heights[i];
 			const Rect r{ x0 + kPadX, iy, rightEdge, iy + ih };
 			iy += ih;
+			if (ih <= 0) // (a pull down's entry: in its list only)
+				continue;
 			if (r.y1 <= m_list.y0 || r.y0 >= m_list.y1)
 				continue;
 			m_items[i] = { r.x0, std::max(r.y0, m_list.y0), r.x1, std::min(r.y1, m_list.y1) };
@@ -320,6 +393,13 @@ namespace oc4::render
 			case Kind::Text: o.richBlock(texts[i], r.x0, r.y0 + 4, r.x1 - r.x0, m_textSize, false, kText); break;
 			case Kind::Button:
 			{
+				// Across the window without a picture: the theme's stone button, its text centred
+				// (the game menu's, as the original's).
+				if (item.stretch)
+				{
+					drawStoneButton(o, r.x0, r.y0 + 3, r.x1, r.y1 - 3, texts[i], hot);
+					break;
+				}
 				// A choice: its picture and its text, gold under the mouse (its own colours stay).
 				float tx = r.x0;
 				if (const ButtonArt::Icon* ic = m_art.icon(item.icon))
@@ -335,6 +415,29 @@ namespace oc4::render
 			case Kind::Radio:
 			case Kind::Check:
 			{
+				if (item.pulldown)
+				{
+					// A combo box: the entry chosen in the theme's box, its arrow button at the right.
+					size_t shown = i;
+					for (size_t k = i; k < items.size() && items[k].pulldown && items[k].group == item.group; ++k)
+						if (m_checked[k])
+							shown = k;
+					const float by0 = r.y0 + 4, by1 = by0 + kCombo, bw = 25;
+					const bool open = m_open == int(i), lit = hot || open;
+					if (!m_comboBox[0].empty())
+					{
+						Theme::draw(o, m_comboBox[lit && !m_comboBox[1].empty() ? 1 : 0], r.x0, by0, r.x1 - bw, by1);
+						Theme::draw(o, m_comboButton[lit && !m_comboButton[1].empty() ? 1 : 0], r.x1 - bw, by0, r.x1, by1);
+					}
+					else
+					{
+						o.rect(r.x0, by0, r.x1, by1, kEditFill, 0.95f, 3);
+						o.frame(r.x0, by0, r.x1, by1, lit ? kHot : kEdge, 0.8f, 3, 1);
+						o.text(L"\u25BE", r.x1 - bw / 2, by0 + 4, m_textSize, kText, 1, false, Overlay::Align::Center);
+					}
+					o.richText(texts[shown], r.x0 + 6, by0 + (kCombo - m_textSize * 1.3f) / 2, m_textSize, false, kText);
+					break;
+				}
 				const float cx = r.x0 + 9, cy = r.y0 + 13;
 				if (item.kind == Kind::Radio)
 				{
@@ -365,9 +468,12 @@ namespace oc4::render
 			case Kind::Image:
 				if (const ButtonArt::Icon* ic = m_art.icon(item.icon))
 				{
-					// (64 high, as wide as its proportions have it: the game menu's title is 4:1)
-					const float cx = (r.x0 + r.x1) / 2, hw = std::min(32.0f * float(ic->width) / float(std::max(ic->height, 1u)), (r.x1 - r.x0) / 2);
-					o.image(ic->key, ic->bgra, ic->width, ic->height, 1, cx - hw, r.y0 + 4, cx + hw, r.y0 + 68);
+					// (at the size given, as the original draws it: the game menu's title 192 by 48;
+					// else 64 high, as wide as its proportions have it)
+					const float ph = item.height > 0 ? float(item.height) : 64.0f;
+					const float pw = item.width > 0 ? float(item.width) : ph * float(ic->width) / float(std::max(ic->height, 1u));
+					const float cx = (r.x0 + r.x1) / 2, hw = std::min(pw / 2, (r.x1 - r.x0) / 2);
+					o.image(ic->key, ic->bgra, ic->width, ic->height, 1, cx - hw, r.y0 + 4, cx + hw, r.y0 + 4 + ph);
 				}
 				break;
 			}
@@ -391,23 +497,48 @@ namespace oc4::render
 			// The OK: the theme's stone button across the window, dark text on it.
 			const float bx = x0 + kPadX, bx1 = x0 + w - kPadX, by = y0 + h - kPadBottom - kOk;
 			m_ok = { bx, by, bx1, by + kOk };
-			const Theme::Skin* skin = m_button ? &m_button->skin[m_hoverOk && !m_button->skin[1].empty() ? 1 : 0] : nullptr;
-			if (skin && !skin->empty())
-				Theme::draw(o, *skin, bx, by, bx1, by + kOk);
-			else
-			{
-				o.rect(bx, by, bx1, by + kOk, m_hoverOk ? kButtonHover : kButton, 0.95f, 5);
-				o.frame(bx, by, bx1, by + kOk, kEdge, 0.8f, 5, 1);
-			}
-			const size_t st = m_hoverOk ? 1 : 0;
-			const bool coloured = m_button && m_button->coloured;
-			if (coloured)
-				o.setShadow(m_button->shadow[st], m_button->shadowAlpha[st]);
-			o.richText(L"OK", (bx + bx1) / 2, by + (kOk - m_textSize * 1.3f) / 2, m_textSize, false, coloured ? m_button->text[st] : kText,
-				coloured ? m_button->textAlpha[st] : 1, Overlay::Align::Center);
-			o.resetShadow();
+			drawStoneButton(o, bx, by, bx1, by + kOk, L"OK", m_hoverOk);
 		}
 
+		// An open pull down's list under its box, over the rest of the window.
+		m_drop.clear();
+		if (m_open >= 0 && size_t(m_open) < m_items.size() && m_items[size_t(m_open)].x1 > m_items[size_t(m_open)].x0)
+		{
+			const Rect& head = m_items[size_t(m_open)];
+			const float row = m_textSize * 1.3f + 6, lx0 = head.x0, lx1 = head.x1;
+			std::vector<size_t> entries;
+			for (size_t k = size_t(m_open); k < items.size() && items[k].pulldown && items[k].group == items[size_t(m_open)].group; ++k)
+				entries.push_back(k);
+			float ly0 = head.y0 + 4 + kCombo;
+			const float lh = row * float(entries.size()) + 6;
+			if (ly0 + lh > sh - 4)
+				ly0 = std::max(4.0f, head.y0 + 4 - lh); // (above the box when there is no room under it)
+			m_dropBox = { lx0, ly0, lx1, ly0 + lh };
+			if (!m_dropInner.empty() || !m_dropBorder.empty())
+			{
+				Theme::draw(o, m_dropInner, lx0, ly0, lx1, ly0 + lh);
+				Theme::draw(o, m_dropBorder, lx0, ly0, lx1, ly0 + lh);
+			}
+			else
+			{
+				o.rect(lx0, ly0, lx1, ly0 + lh, kPanel, 0.98f, 3);
+				o.frame(lx0, ly0, lx1, ly0 + lh, kEdge, 0.9f, 3, 1);
+			}
+			for (size_t e = 0; e < entries.size(); ++e)
+			{
+				const Rect er{ lx0 + 3, ly0 + 3 + row * float(e), lx1 - 3, ly0 + 3 + row * float(e + 1) };
+				m_drop.push_back({ int(entries[e]), er });
+				const bool lit = int(entries[e]) == m_hover;
+				if (lit)
+				{
+					if (!m_dropSelect.empty())
+						Theme::draw(o, m_dropSelect, er.x0, er.y0, er.x1, er.y1);
+					else
+						o.rect(er.x0, er.y0, er.x1, er.y1, kButtonHover, 0.9f, 2);
+				}
+				o.richText(texts[entries[e]], er.x0 + 4, er.y0 + 3, m_textSize, false, lit && m_dropSelect.empty() ? kHot : kText);
+			}
+		}
 		// The help for what is under the mouse, in the theme's tooltip beside the window.
 		if (m_hover != m_helpItem)
 		{

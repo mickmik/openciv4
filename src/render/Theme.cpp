@@ -4,6 +4,7 @@
 #include "core/FileUtil.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -782,12 +783,32 @@ namespace oc4::render
 				margins(s, v, l.indent);
 			if (const Value* v = has("CenterColor"))
 				colour(s, v, l.fill, l.fillAlpha);
-			static const char* const kSections[] = { "LeftFlags", "TopFlags", "RightFlags", "BottomFlags" };
-			for (int i = 0; i < 4; ++i)
+			static const char* const kSections[] = { "LeftFlags", "TopFlags", "RightFlags", "BottomFlags", "CenterFlags" };
+			using Fit = Layer::Fit;
+			static const std::pair<std::string_view, std::pair<int, Fit>> kFits[] = {
+				{ "GFC_BITMAPSKIN_SECTION_HTILE", { 0, Fit::Tile } },
+				{ "GFC_BITMAPSKIN_SECTION_HFIXED", { 0, Fit::Start } },
+				{ "GFC_BITMAPSKIN_SECTION_HFIXED_CENTER", { 0, Fit::Center } },
+				{ "GFC_BITMAPSKIN_SECTION_HFIXED_RIGHT", { 0, Fit::End } },
+				{ "GFC_BITMAPSKIN_SECTION_HBILINEAR", { 0, Fit::Stretch } },
+				{ "GFC_BITMAPSKIN_SECTION_HSCALE", { 0, Fit::Stretch } },
+				{ "GFC_BITMAPSKIN_SECTION_VTILE", { 1, Fit::Tile } },
+				{ "GFC_BITMAPSKIN_SECTION_VFIXED", { 1, Fit::Start } },
+				{ "GFC_BITMAPSKIN_SECTION_VFIXED_CENTER", { 1, Fit::Center } },
+				{ "GFC_BITMAPSKIN_SECTION_VFIXED_BOTTOM", { 1, Fit::End } },
+				{ "GFC_BITMAPSKIN_SECTION_VBILINEAR", { 1, Fit::Stretch } },
+				{ "GFC_BITMAPSKIN_SECTION_VSCALE", { 1, Fit::Stretch } },
+			};
+			for (int i = 0; i < 5; ++i)
 				if (const Value* v = resolve(s, has(kSections[i])); v && v->kind == Value::Kind::Call)
 					for (const Value& f : v->args)
-						if (f.text == "GFC_BITMAPSKIN_SECTION_EMPTY")
+					{
+						if (f.text == "GFC_BITMAPSKIN_SECTION_EMPTY" && i < 4)
 							l.section[i] = false;
+						for (const auto& [name, fit] : kFits)
+							if (f.text == name)
+								l.fit[i][fit.first] = fit.second;
+					}
 			if (const Value* v = resolve(s, has("LayerFlags")); v && v->kind == Value::Kind::Call)
 				for (const Value& f : v->args)
 				{
@@ -795,6 +816,8 @@ namespace oc4::render
 						l.middle = Layer::Middle::Fixed;
 					else if (f.text == "GFC_BITMAPSKIN_CENTER_EMPTY")
 						l.middle = Layer::Middle::Empty;
+					else if (f.text == "GFC_BITMAPSKIN_CENTER_TILE")
+						l.fit[4][0] = l.fit[4][1] = Layer::Fit::Tile;
 					else if (f.text == "GFC_BITMAPSKIN_CENTER_FILL")
 						l.middle = Layer::Middle::Fill;
 					else if (f.text == "GFC_BITMAPSKIN_SIDES_NOTVISIBLE")
@@ -941,6 +964,20 @@ namespace oc4::render
 		return (m->buttons[std::string(style)] = std::move(b)).get();
 	}
 
+	bool Theme::topLayer(std::string_view style)
+	{
+		const Style* s = m->styleFor(style);
+		if (!s)
+			return false;
+		const Value* v = m->resolve(s, m->lookup(s, "GFC_Control_Flag_TopLayer"));
+		if (!v || v->kind != Value::Kind::Call)
+			return false;
+		for (const Value& f : v->args)
+			if (f.text == "GFC_CF_TOPLAYER")
+				return true;
+		return false;
+	}
+
 	Theme::Skin Theme::skin(std::string_view style, std::string_view property)
 	{
 		if (!m->loaded)
@@ -1056,6 +1093,35 @@ namespace oc4::render
 			o.imagePart(b.picture->key, b.picture->bgra, b.picture->width, b.picture->height, 1, x0, y0, x1, y1, b.x0, b.y0, b.x1, b.y1, alpha);
 	}
 
+	namespace
+	{
+		// The pieces of a picture's part (s0..s1) filling a place (d0..d1) one way, as the fit
+		// says: (place from, to, part from, to).
+		std::vector<std::array<float, 4>> fitted(Theme::Layer::Fit fit, float d0, float d1, float s0, float s1)
+		{
+			using Fit = Theme::Layer::Fit;
+			const float size = s1 - s0, room = d1 - d0;
+			std::vector<std::array<float, 4>> out;
+			if (fit == Fit::Stretch || size <= 0)
+				out.push_back({ d0, d1, s0, s1 });
+			else if (fit == Fit::Tile)
+				for (float d = d0; d < d1 && out.size() < 512; d += size)
+				{
+					const float e = std::min(d + size, d1);
+					out.push_back({ d, e, s0, s0 + (e - d) });
+				}
+			else
+			{
+				// (at its size: at the start, in the middle or at the end, cut to the place)
+				const float at = fit == Fit::Start ? d0 : fit == Fit::End ? d1 - size : std::round(d0 + (room - size) / 2);
+				const float a = std::max(at, d0), b = std::min(at + size, d1);
+				if (b > a)
+					out.push_back({ a, b, s0 + (a - at), s0 + (b - at) });
+			}
+			return out;
+		}
+	}
+
 	void Theme::draw(Overlay& o, const Skin& skin, float rx0, float ry0, float rx1, float ry1, float alpha)
 	{
 		for (const Layer& l : skin)
@@ -1095,9 +1161,16 @@ namespace oc4::render
 								continue;
 							if ((i == 0 && !l.section[0]) || (j == 0 && !l.section[1]) || (i == 2 && !l.section[2]) || (j == 2 && !l.section[3]))
 								continue;
-							if (dx[i + 1] > dx[i] && dy[j + 1] > dy[j] && sx[i + 1] > sx[i] && sy[j + 1] > sy[j])
-								o.imagePart(b.picture->key, b.picture->bgra, b.picture->width, b.picture->height, 1, dx[i], dy[j], dx[i + 1], dy[j + 1], sx[i],
-									sy[j], sx[i + 1], sy[j + 1], alpha);
+							if (!(dx[i + 1] > dx[i] && dy[j + 1] > dy[j] && sx[i + 1] > sx[i] && sy[j + 1] > sy[j]))
+								continue;
+							// (its section's fit: the middle's, a side's along its length; corners at their size)
+							const int section = middle ? 4 : !side ? -1 : i == 0 ? 0 : i == 2 ? 2 : j == 0 ? 1 : 3;
+							const Layer::Fit across = section < 0 ? Layer::Fit::Stretch : l.fit[section][0];
+							const Layer::Fit down = section < 0 ? Layer::Fit::Stretch : l.fit[section][1];
+							for (const auto& [ax0, ax1, as0, as1] : fitted(across, dx[i], dx[i + 1], sx[i], sx[i + 1]))
+								for (const auto& [ay0, ay1, at0, at1] : fitted(down, dy[j], dy[j + 1], sy[j], sy[j + 1]))
+									o.imagePart(b.picture->key, b.picture->bgra, b.picture->width, b.picture->height, 1, ax0, ay0, ax1, ay1, as0, at0, as1, at1,
+										alpha);
 						}
 				}
 			}

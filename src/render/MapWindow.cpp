@@ -1275,8 +1275,8 @@ namespace oc4::render
 			const bool viewKey = ctrl && !alt && (shift ? k == 'S' : std::string_view("GFIUVP").find(char(k)) != std::string_view::npos);
 			if (playing && !viewKey)
 			{
-				if (k != key::Shift && k != key::Control && k != key::Menu)
-					keys.push_back({ k, shift, ctrl, alt });
+				// (Shift, Ctrl and Alt alone too: the game's scripts see them, as the original's)
+				keys.push_back({ k, shift, ctrl, alt });
 				return;
 			}
 			switch (k)
@@ -1355,7 +1355,10 @@ namespace oc4::render
 			// interface's buttons, End Turn, the action bar): only a screen of its own over the map
 			// takes clicks. (a release still ends what was held before it came)
 			if (down && popup.active() && !(ui.active() && ui.solid(x, y, false)))
+			{
+				popup.closeList();
 				return;
+			}
 			// On the main interface's minimap: the camera goes there (and follows while held), as the
 			// original's (where the team's map is not centred yet, the minimap and the camera's leash
 			// keep the map's edges hidden).
@@ -1704,6 +1707,7 @@ namespace oc4::render
 			// (beyond the map: black as the ground not seen, until the team's map is centred)
 			renderer->beginFrame(camera, view->seenBounds() ? Vec3{ 0, 0, 0 } : Vec3{ 0.05f, 0.07f, 0.10f });
 			view->options.cityScreen = cityView;
+			placeWaypoints();
 			view->draw();
 			renderer->endFrame();
 			syncHeads();
@@ -2080,6 +2084,60 @@ namespace oc4::render
 			return float(side);
 		}
 
+		// A plot's yields as the original shows them: the game's symbols (CvYieldInfo's SymbolPaths:
+		// billboards 50 units across, piles of 1 to 4 and the "five"), as many fives as there are,
+		// then the pile of the rest; each yield at its own place on the plot, food low on the left,
+		// production low on the right, commerce above the middle. False without their pictures.
+		template <class ToScreen>
+		bool drawYieldSymbols(const PlotView& p, int x, int y, const ToScreen& toScreen)
+		{
+			const auto& map = view->map();
+			const float S = plot();
+			// (all their pictures first: without one, none of them)
+			std::array<std::vector<const ButtonArt::Icon*>, 3> shown;
+			for (int k = 0; k < 3; ++k)
+			{
+				const int n = p.yields[k];
+				const auto& pictures = map.yieldSymbolArt[size_t(k)];
+				if (n <= 0)
+					continue;
+				if (pictures.size() < 5)
+					return false;
+				for (int i = 0; i < n / 5; ++i)
+					shown[size_t(k)].push_back(art.icon(pictures[4]));
+				if (n % 5)
+					shown[size_t(k)].push_back(art.icon(pictures[size_t(n % 5 - 1)]));
+				for (const auto* ic : shown[size_t(k)])
+					if (!ic)
+						return false;
+			}
+			// (commerce first: it is the farthest, the others lie over it)
+			static constexpr int kOrder[3] = { 2, 0, 1 };
+			static constexpr float kAt[3][2] = { { -0.22f, -0.2f }, { 0.22f, -0.2f }, { 0, 0.14f } };
+			for (int k : kOrder)
+			{
+				const auto& icons = shown[size_t(k)];
+				if (icons.empty())
+					continue;
+				const float wx = (float(x) + 0.5f + kAt[k][0]) * S, wy = (float(y) + 0.5f + kAt[k][1]) * S;
+				float sx, sy, ex, ey;
+				// (a billboard standing on the ground there, as large as 50 units show at that depth)
+				if (!toScreen(wx, wy, 0, sx, sy) || !toScreen(wx + 50, wy, 0, ex, ey))
+					continue;
+				const float size = std::hypot(ex - sx, ey - sy);
+				if (size < 4)
+					continue;
+				// (more than one: side by side, overlapping by half)
+				const float step = size * 0.5f, left = sx - step * float(icons.size() - 1) / 2;
+				for (size_t i = 0; i < icons.size(); ++i)
+				{
+					const float cx = left + step * float(i);
+					overlay->image(icons[i]->key, icons[i]->bgra, icons[i]->width, icons[i]->height, 1, cx - size / 2, sy - size, cx + size / 2, sy);
+				}
+			}
+			return true;
+		}
+
 		// The game's layers over the plots near the camera: the yields (as many symbols as the
 		// plot gives, a row each), the resources' bubbles, the units' icons over their stacks.
 		void drawLayers()
@@ -2122,10 +2180,10 @@ namespace oc4::render
 					if (layers.resources && !cityView && p.bonus >= 0 && size_t(p.bonus) < map.bonusButtons.size())
 						if (const ButtonArt::Icon* ic = art.icon(map.bonusButtons[size_t(p.bonus)]))
 							bubbles.push_back({ sx, sy, ic, bubbleSide(size_t(x) + size_t(y) * size_t(map.width), sx) });
-					if (low && layers.yields)
+					if (low && layers.yields && !drawYieldSymbols(p, x, y, toScreen))
 					{
-						// (a row a yield, as many of its symbol as it gives: five and more as a number; on
-						// the plot, as the original lays them, so as large as the plot shows on the screen)
+						// (without the game's symbols: a row a yield, its font symbol as many times as it
+						// gives, five and more as a number; as large as the plot shows on the screen)
 						float ex = sx, ey = sy;
 						toScreen((float(x) + 1.5f) * plot(), (float(y) + 0.5f) * plot(), 0, ex, ey);
 						const float size = std::max(9.0f, 0.1f * std::hypot(ex - sx, ey - sy));
@@ -2170,19 +2228,51 @@ namespace oc4::render
 				}
 		}
 
-		// The way the right button shows: from plot to plot on the ground, the number of turns
-		// where each turn's move ends and at its end; a red circle alone where they cannot go.
+		bool pathShown() const { return (pathing || goingTo || padShowsPath()) && !path.points.empty(); }
+
+		// A plot's centre, on a wrapping map its copy nearest the camera (world units).
+		std::pair<float, float> pathPlace(const MapWindow::PathView::Point& p) const
+		{
+			float wx = (float(p.x) + 0.5f) * plot(), wy = (float(p.y) + 0.5f) * plot();
+			if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0)
+				while (std::abs(wx - camera.target.x) > size.x / 2)
+					wx += wx < camera.target.x ? size.x : -size.x;
+			return { wx, wy };
+		}
+
+		static bool turnEndsAt(const MapWindow::PathView& path, size_t i)
+		{
+			return i > 0 && (i + 1 == path.points.size() || path.points[i + 1].turn != path.points[i].turn);
+		}
+
+		// Where each turn of the path ends, for the scene's waypoint rings (none when there is no
+		// way there: a red circle alone then): their arrows the way the path goes on.
+		void placeWaypoints()
+		{
+			std::vector<MapView::Waypoint> rings;
+			if (pathShown() && path.reachable)
+				for (size_t i = 1; i < path.points.size(); ++i)
+					if (turnEndsAt(path, i))
+					{
+						const auto& a = path.points[i + 1 < path.points.size() ? i : i - 1];
+						const auto& b = path.points[i + 1 < path.points.size() ? i + 1 : i];
+						const auto [ax, ay] = pathPlace(a);
+						const auto [bx, by] = pathPlace(b);
+						rings.push_back({ path.points[i].x, path.points[i].y, std::atan2(by - ay, bx - ax) });
+					}
+			view->setWaypoints(std::move(rings));
+		}
+
+		// The way the right button shows, as the original's: a row of small white dots lying on
+		// the ground (about five a plot, each a fifteenth of a plot across), the game's waypoint
+		// ring where each turn's move ends with that turn's number large in it; a red circle
+		// alone where they cannot go.
 		void drawPath()
 		{
-			if ((!pathing && !goingTo && !padShowsPath()) || path.points.empty())
+			if (!pathShown())
 				return;
 			const XMMATRIX vp = viewProjection();
-			const auto toScreen = [&](const MapWindow::PathView::Point& p, float& sx, float& sy) {
-				float wx = (float(p.x) + 0.5f) * plot(), wy = (float(p.y) + 0.5f) * plot();
-				// (on a wrapping map, the copy of the plot nearest the camera)
-				if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0)
-					while (std::abs(wx - camera.target.x) > size.x / 2)
-						wx += wx < camera.target.x ? size.x : -size.x;
+			const auto toScreen = [&](float wx, float wy, float& sx, float& sy) {
 				XMFLOAT4 c;
 				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + 2, 1), vp));
 				if (c.w <= 0)
@@ -2191,29 +2281,78 @@ namespace oc4::render
 				sy = (0.5f - c.y / c.w * 0.5f) * overlay->screenHeight();
 				return true;
 			};
-			const Color way = path.reachable ? Color{ 0.95f, 0.95f, 0.85f } : Color{ 1, 0.3f, 0.25f };
-			std::vector<std::pair<float, float>> at(path.points.size());
-			std::vector<bool> shown(path.points.size());
-			for (size_t i = 0; i < path.points.size(); ++i)
-				shown[i] = toScreen(path.points[i], at[i].first, at[i].second);
-			// (no way there: only a red circle where it would lead, as the original)
-			for (size_t i = 1; path.reachable && i < at.size(); ++i)
-				if (shown[i - 1] && shown[i])
-				{
-					overlay->line(at[i - 1].first, at[i - 1].second, at[i].first, at[i].second, { 0, 0, 0 }, 0.6f, 5);
-					overlay->line(at[i - 1].first, at[i - 1].second, at[i].first, at[i].second, way, 0.95f, 2.5f);
-				}
-			for (size_t i = 1; i < at.size(); ++i)
+			const float S = plot();
+			if (!path.reachable)
 			{
-				const bool last = i + 1 == at.size(), turnEnds = last || path.points[i + 1].turn != path.points[i].turn;
-				if (!shown[i] || !turnEnds)
-					continue;
-				const float r = last ? 11.0f : 9.0f;
-				overlay->ellipse(at[i].first, at[i].second, r, r, { 0.05f, 0.06f, 0.1f }, 0.85f, r * 2);
-				overlay->ellipse(at[i].first, at[i].second, r, r, way, 0.95f, 1.5f);
-				if (path.reachable)
-					overlay->text(std::to_wstring(path.points[i].turn), at[i].first, at[i].second - 8, 13, way, 1, true, Overlay::Align::Center);
+				const auto [wx, wy] = pathPlace(path.points.back());
+				if (float sx, sy; toScreen(wx, wy, sx, sy))
+				{
+					overlay->ellipse(sx, sy, 11, 11, { 0.05f, 0.06f, 0.1f }, 0.85f, 22);
+					overlay->ellipse(sx, sy, 11, 11, { 1, 0.3f, 0.25f }, 0.95f, 1.5f);
+				}
+				return;
 			}
+			// (a disc on the ground, its rim projected point by point: foreshortened as the ground is)
+			const auto dot = [&](float wx, float wy) {
+				constexpr int kRim = 10;
+				const float r = S / 30;
+				std::vector<std::array<float, 2>> rim;
+				for (int k = 0; k < kRim; ++k)
+				{
+					const float a = float(k) * 2 * std::numbers::pi_v<float> / kRim;
+					float sx, sy;
+					if (!toScreen(wx + r * std::cos(a), wy + r * std::sin(a), sx, sy))
+						return;
+					rim.push_back({ sx, sy });
+				}
+				overlay->convex(rim, { 1, 1, 1 }, 0.9f);
+			};
+			// (none under the rings: their dark discs are the way's stops)
+			const float clear = S * 0.42f;
+			std::vector<std::pair<float, float>> stops;
+			for (size_t i = 1; i < path.points.size(); ++i)
+				if (turnEndsAt(path, i))
+					stops.push_back(pathPlace(path.points[i]));
+			const auto nearStop = [&](float x, float y) {
+				for (const auto& [sx, sy] : stops)
+					if (std::hypot(x - sx, y - sy) < clear)
+						return true;
+				return false;
+			};
+			// (evenly along the whole way: five a straight step, seven a diagonal one)
+			const float spacing = S / 5;
+			float carried = 0;
+			for (size_t i = 1; i < path.points.size(); ++i)
+			{
+				const auto [ax, ay] = pathPlace(path.points[i - 1]);
+				auto [bx, by] = pathPlace(path.points[i]);
+				// (across a wrapping map's seam: the step as short as it is)
+				if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0 && std::abs(bx - ax) > size.x / 2)
+					bx += bx < ax ? size.x : -size.x;
+				const float length = std::hypot(bx - ax, by - ay);
+				for (float d = carried; d < length; d += spacing)
+				{
+					const float x = ax + (bx - ax) * d / length, y = ay + (by - ay) * d / length;
+					if (!nearStop(x, y))
+						dot(x, y);
+				}
+				carried = length > 0 ? std::fmod(carried - length, spacing) : carried;
+				if (carried < 0)
+					carried += spacing;
+			}
+			for (size_t i = 1; i < path.points.size(); ++i)
+				if (turnEndsAt(path, i))
+				{
+					const auto [wx, wy] = pathPlace(path.points[i]);
+					float sx, sy;
+					if (!toScreen(wx, wy, sx, sy))
+						continue;
+					// (the number as large as the ring's dark disc lets it, smaller as the camera goes up)
+					float ex, ey;
+					const float across = toScreen(wx + S * 0.3f, wy, ex, ey) ? std::hypot(ex - sx, ey - sy) : 20;
+					const float size = std::clamp(across, 12.0f, 34.0f);
+					overlay->text(std::to_wstring(path.points[i].turn), sx, sy - size * 0.62f, size, { 1, 1, 1 }, 1, true, Overlay::Align::Center);
+				}
 		}
 
 		// The messages: centred lines under the top of the interface, the newest lowest.
@@ -2550,7 +2689,8 @@ namespace oc4::render
 			{
 			case SDL_EVENT_KEY_DOWN:
 				// (Alt+F4 closes, through SDL's close request)
-				if (const unsigned k = keyOfSdl(e.key.key))
+				// (Shift, Ctrl or Alt held: once, not again as the key repeats)
+				if (const unsigned k = keyOfSdl(e.key.key); k && !(e.key.repeat && (k == key::Shift || k == key::Control || k == key::Menu)))
 					onKey(k);
 				break;
 			case SDL_EVENT_TEXT_INPUT: // (typed into a popup's edit box, or a screen's)

@@ -90,6 +90,7 @@ namespace oc4::host
 		void setGreatWallCities(std::vector<std::pair<int, int>> cities) { m_greatWallCities = std::move(cities); }
 	private:
 		std::vector<std::pair<int, int>> m_greatWallCities;
+		void loadYieldSymbols(render::MapSnapshot& s);
 		void loadArtList(std::vector<render::MapSnapshot::Attachable>& out, const char* file, const char* element);
 		int houseSet(int era, int artStyle);
 

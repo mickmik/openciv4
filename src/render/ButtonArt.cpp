@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
+#include <optional>
 
 namespace oc4::render
 {
@@ -16,6 +17,37 @@ namespace oc4::render
 		constexpr uint64_t kIconKeys = 1ull << 40; // overlay picture keys (0 is the minimap)
 		constexpr uint64_t kFlagKeys = 2ull << 40; // the map's flag art has its own ButtonArt cache
 		constexpr uint32_t kAtlasCell = 64;
+	}
+
+	namespace
+	{
+		// A relative path under a folder, each part matched whatever its case (the game's paths
+		// are Windows', the files on disk as their folders have them); none when not there.
+		std::optional<std::filesystem::path> caseless(const std::filesystem::path& folder, std::string_view relative)
+		{
+			std::filesystem::path at = folder;
+			for (size_t start = 0; start < relative.size();)
+			{
+				const size_t end = std::min(relative.find('/', start), relative.size());
+				const std::string part = toLowerAscii(std::string(relative.substr(start, end - start)));
+				start = end + 1;
+				if (part.empty())
+					continue;
+				std::error_code ec;
+				bool found = false;
+				for (const auto& e : std::filesystem::directory_iterator(at, ec))
+					if (toLowerAscii(e.path().filename().string()) == part)
+					{
+						at = e.path();
+						found = true;
+						break;
+					}
+				if (!found)
+					return std::nullopt;
+			}
+			std::error_code ec;
+			return std::filesystem::is_regular_file(at, ec) ? std::optional(at) : std::nullopt;
+		}
 	}
 
 	const ButtonArt::Picture* ButtonArt::picture(const std::string& file)
@@ -29,15 +61,19 @@ namespace oc4::render
 			std::vector<std::byte> bytes;
 			if (const auto loc = m_assets.locate(key))
 				bytes = m_assets.read(*loc);
-			// (one of the theme's, "resource/temp/civ4_title_small.dds": in the Resource beside a
-			// layer's Assets, as the game menu's title)
+			// (one of the theme's, "resource/temp/civ4_title_small.dds": in the Resource beside the
+			// game's own Assets, as the game menu's title. The original reads it from the game's
+			// folder: a mod's copy does not replace it, a modded game shows the game's title.
+			// Its letters as the file system has them, whatever the case asked)
 			else if (key.starts_with("resource/"))
 				for (const auto& root : m_assets.layerRoots())
-					if (std::error_code ec; std::filesystem::is_regular_file(root.parent_path() / file, ec))
-					{
-						bytes = readWholeFile(root.parent_path() / file);
-						break;
-					}
+				{
+					if (root.parent_path().parent_path().filename() == "Mods")
+						continue;
+					if (const auto found = caseless(root.parent_path(), key))
+						bytes = readWholeFile(*found);
+					break;
+				}
 			if (!bytes.empty())
 			{
 				const gfx::Image image = gfx::loadTexture(bytes); // (DDS, or the font's TGA)

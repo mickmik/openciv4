@@ -113,6 +113,7 @@ extern char** environ;
 #include <set>
 #include <unordered_map>
 #include <string>
+#include <thread>
 #include <string_view>
 
 namespace fs = std::filesystem;
@@ -121,6 +122,31 @@ using namespace oc4;
 namespace
 {
 	fs::path documentsFolder();
+
+	// A number CivilizationIV.ini (in the user's Beyond the Sword folder) sets, "Key = value" in
+	// any of its sections; fallback when it has none.
+	int civilizationIniInt(std::string_view key, int fallback)
+	{
+		std::ifstream in(documentsFolder() / L"My Games" / L"Beyond the Sword" / L"CivilizationIV.ini");
+		for (std::string line; std::getline(in, line);)
+		{
+			const size_t eq = line.find('=');
+			if (eq == std::string::npos || line.starts_with(';'))
+				continue;
+			std::string name = line.substr(0, eq);
+			while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back())))
+				name.pop_back();
+			while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front())))
+				name.erase(name.begin());
+			if (_stricmp(name.c_str(), std::string(key).c_str()) != 0)
+				continue;
+			const std::string value = line.substr(eq + 1);
+			char* end = nullptr;
+			const long v = std::strtol(value.c_str(), &end, 10);
+			return end != value.c_str() ? int(v) : fallback;
+		}
+		return fallback;
+	}
 
 	// What the program runs as next, when a game leaves for another (the game menu's load,
 	// its main menu): these options with the install's and the mod's of this run.
@@ -631,10 +657,8 @@ namespace
 		if (playLog && sounds.started())
 		{
 			const auto count = [](const std::vector<int>& v) { return std::count_if(v.begin(), v.end(), [](int s) { return s >= 0; }); };
-			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements, the first era's cities %d %d %d\n",
-				count(scapes.terrain), scapes.terrain.size(), count(scapes.feature), scapes.feature.size(), count(scapes.improvement),
-				scapes.improvement.size(), scapes.city.empty() ? -1 : scapes.city[0][0], scapes.city.empty() ? -1 : scapes.city[0][1],
-				scapes.city.empty() ? -1 : scapes.city[0][2]);
+			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements\n", count(scapes.terrain), scapes.terrain.size(),
+				count(scapes.feature), scapes.feature.size(), count(scapes.improvement), scapes.improvement.size());
 			std::printf("  camera (plots): closest %.1f, start %.1f, farthest %.1f, now %.1f\n", cameraNearest, cameraStart, cameraTop, window.look().distance);
 		}
 		const auto soundscapeHere = [&]() -> int {
@@ -644,13 +668,10 @@ namespace
 			const auto of = [](const std::vector<int>& table, int i) { return i >= 0 && size_t(i) < table.size() ? table[size_t(i)] : -1; };
 			// (a city's own, its dogs and talk, only while its screen is up: the original's; from
 			// whatever distance the city screen looks)
+			// (CvCity::getSoundscapeScriptId, a DllExport: its owner's era's for its size)
 			if (const CvCity* city = ui.isCityScreenUp() ? ui.getHeadSelectedCity() : nullptr)
-			{
-				const EraTypes era = CvPlayerAI::getPlayerNonInl(city->getOwner()).getCurrentEra();
-				if (era >= 0 && size_t(era) < scapes.city.size())
-					if (const int s = of(scapes.city[size_t(era)], int(city->getCitySizeType())); s >= 0)
-						return s;
-			}
+				if (const int s = city->getSoundscapeScriptId(); s >= 0)
+					return s;
 			const CvPlot* plot = map.plot(int(std::floor(look.x)), int(std::floor(look.y)));
 			if (look.distance > cameraTop || !plot || team == NO_TEAM || !plot->isRevealed(team, false))
 				return -1;
@@ -823,6 +844,18 @@ namespace
 			return best;
 		};
 		const auto press = [&](const render::MapWindow::KeyPress& k) {
+			// Shift, Ctrl or Alt alone: to the scripts as their keys (KB_LSHIFT, KB_LCONTROL, KB_LALT),
+			// as the original's (screens redraw a unit's help on them), never as a hotkey.
+			if (k.key == render::key::Shift || k.key == render::key::Control || k.key == render::key::Menu)
+			{
+				const int code = k.key == render::key::Shift ? FInputDevice::KB_LSHIFT : k.key == render::key::Control ? FInputDevice::KB_LCONTROL : FInputDevice::KB_LALT;
+				const auto [mx, my] = window.mousePosition();
+				const auto [plotX, plotY] = window.hoveredPlot();
+				screens.keyEvent(code, k.shift, k.ctrl, k.alt, std::max(mx, 0), std::max(my, 0), plotX, plotY);
+				if (log)
+					std::printf("  key %u alone: to the scripts (%d)\n", k.key, code);
+				return;
+			}
 			// The Pause key in a multiplayer game: the game paused for everyone (or resumed), as the
 			// original's.
 			if (k.key == render::key::Pause && host::Net::get().active())
@@ -919,10 +952,17 @@ namespace
 		host::TurnWorker worker;
 		// (the others' next game update while a move of theirs is shown: shownMoveOn)
 		Clock::time_point nextShownMoveUpdate{};
-		// A game played by hand is saved at each turn's start (Documents\My Games\openciv4\Saves\
-		// auto, ten in turn), as the original does; a scripted one is not.
+		// A game played by hand is saved at the start of a turn now and then (Documents\My Games\
+		// openciv4\Saves\auto), as the original does; a scripted one is not.
+		std::thread autoSaving; // (the last autosave being written)
 		if (opt.viewSeconds <= 0)
-			utility.engine().onAutoSave = [&session, &game](bool) {
+			utility.engine().onAutoSave = [&session, &game, &autoSaving](bool initial) {
+				// (as CivilizationIV.ini says, as the original's: every AutoSaveInterval turns, 0 none,
+				// MaxAutoSaves of them kept, then the oldest written over; the game's first too)
+				const int interval = civilizationIniInt("AutoSaveInterval", 4), kept = std::max(1, civilizationIniInt("MaxAutoSaves", 5));
+				const int turn = game.getGameTurn();
+				if (interval <= 0 || (!initial && turn % interval != 0))
+					return;
 				PWSTR documents = nullptr;
 				if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
 					return;
@@ -935,14 +975,29 @@ namespace
 					for (const wchar_t c : std::wstring(GC.getInitCore().getCivShortDesc(active).GetCString()))
 						civ += std::iswalnum(c) ? c : L'_';
 				const std::wstring stem = std::format(L"AutoSave_{}_{:08X}", civ, GC.getInitCore().getMapRandSeed());
-				const fs::path path = folder / std::format(L"{}_{}.CivBeyondSwordSave", stem, game.getGameTurn() % 10);
+				const fs::path path = folder / std::format(L"{}_{}.CivBeyondSwordSave", stem, turn / interval % kept);
+				const fs::path forGood = turn % 25 == 0 ? folder / std::format(L"{}_turn{}.CivBeyondSwordSave", stem, turn) : fs::path();
+				// The game as it is now, taken here; compressed and written meanwhile, as the game
+				// goes on (a big game's took 1.6 s of a 3 s AI turn), the last one first finished.
 				try
 				{
-					fs::create_directories(folder);
-					session.saveGame(path);
-					if (game.getGameTurn() % 25 == 0)
-						fs::copy_file(path, folder / std::format(L"{}_turn{}.CivBeyondSwordSave", stem, game.getGameTurn()), fs::copy_options::overwrite_existing);
-					std::printf("  autosaved turn %d: %s\n", game.getGameTurn(), path.string().c_str());
+					auto save = std::make_shared<host::SaveFile>(session.takeSave());
+					if (autoSaving.joinable())
+						autoSaving.join();
+					autoSaving = std::thread([save, folder, path, forGood, turn] {
+						try
+						{
+							fs::create_directories(folder);
+							save->write(path, true);
+							if (!forGood.empty())
+								fs::copy_file(path, forGood, fs::copy_options::overwrite_existing);
+							std::printf("  autosaved turn %d: %s\n", turn, path.string().c_str());
+						}
+						catch (const std::exception& e)
+						{
+							std::printf("  autosave failed: %s\n", e.what());
+						}
+					});
 				}
 				catch (const std::exception& e)
 				{
@@ -952,8 +1007,14 @@ namespace
 		struct ForgetAutoSave
 		{
 			host::Utility& utility;
-			~ForgetAutoSave() { utility.engine().onAutoSave = {}; }
-		} forgetAutoSave{ utility };
+			std::thread& writing;
+			~ForgetAutoSave()
+			{
+				utility.engine().onAutoSave = {};
+				if (writing.joinable())
+					writing.join();
+			}
+		} forgetAutoSave{ utility, autoSaving };
 		// The game menu's and the controls' saves (Ctrl+S, Shift+F5) into the original's folders,
 		// said in a message; loading another game, the main menu and the way out leave this
 		// game: the program starts again for what comes next (Shift+F8: the quick save).
@@ -1405,7 +1466,7 @@ namespace
 			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
 				script.insert(0, "#0");
 			if (const auto now = Clock::now(); player.isTurnActive() && !script.empty() && now - typed > std::chrono::milliseconds(400) &&
-				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || !ui.shownPopup())) // (the rest waits for the popup's answer)
+				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || script.front() == '<' || !ui.shownPopup())) // (the rest waits for the popup's answer; a pixel's click may answer it)
 			{
 				typed = now;
 				render::MapWindow::PlotClick click;
@@ -2222,8 +2283,9 @@ namespace
 
 	// The original writes CivilizationIV.ini into the user's game folder on its first start, and
 	// mods' scripts read it (Caveman2Cosmos's ScreenResolution reads [DEBUG] ScreenWidth and
-	// ScreenHeight, and [GAME] Era and MainMenuMods, which it sets to its own). The engine reads none
-	// of it: written when it is not there, with the keys they read and the original's defaults.
+	// ScreenHeight, and [GAME] Era and MainMenuMods, which it sets to its own). The engine reads only
+	// its autosaves' settings (civilizationIniInt): written when it is not there, with the keys they
+	// read and the original's defaults.
 	void ensureCivilizationIni()
 	{
 		const fs::path documents = documentsFolder();
@@ -2235,7 +2297,7 @@ namespace
 			return;
 		fs::create_directories(folder, ec);
 		std::ofstream(folder / L"CivilizationIV.ini") << "[DEBUG]\n\n; The window's size, or 0 for the profile's\nScreenWidth = 0\nScreenHeight = 0\n\n"
-			"[CONFIG]\n\n[GAME]\n\n; Game era to start in\nEra = ERA_ANCIENT\n\n; Mods the main menu lists\nMainMenuMods = \n";
+			"[CONFIG]\n\n; Turns between autosaves (0: none)\nAutoSaveInterval = 4\n\n; Autosaves kept\nMaxAutoSaves = 5\n\n[GAME]\n\n; Game era to start in\nEra = ERA_ANCIENT\n\n; Mods the main menu lists\nMainMenuMods = \n";
 	}
 
 	// Where a multiplayer game's start is kept (the host's save, the one a player got).
@@ -3002,6 +3064,9 @@ int wmain(int argc, wchar_t** argv)
 		stage("CvGlobals::init", [&] {
 			GC.init();
 			ARTFILEMGR.Init(); // allocates the tag -> art info maps
+			// (the game text manager's own start, a DllExport: Beyond the Sword's does nothing,
+			// but mods allocate there what their help texts use later)
+			CvGameTextMgr::GetInstance().Initialize();
 			return true;
 		});
 
