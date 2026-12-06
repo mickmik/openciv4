@@ -1742,10 +1742,15 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 			cy += _LIST_ROW
 		return
 	if kind == 'multiline' and w.mode != 'flow' and width > 0 and height > 0:
-		# (in a box of its own: clipped there, and it scrolls when it is longer)
+		# (in a box of its own: clipped there, and it scrolls when it is longer, wrapped then at
+		# its width less the scroll bar's, as the engine's)
+		wraps = width
 		w.extent = _textHeight(w.text, width, w.font)
+		if w.extent > height and width > 2 * _BAR:
+			wraps = width - _BAR
+			w.extent = _textHeight(w.text, wraps, w.font)
 		_scrolls(w, x, y, x + width, y + height, s.id, _LIST_ROW, out)
-		out.append((base + (-1,), kind, x, y - w.offset, x + width, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + width, y + height)),
+		out.append((base + (-1,), kind, x, y - w.offset, x + wraps, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + width, y + height)),
 			w.style if w.style else w.pstyle, w.text, w.tex, w.tex2, w.font, w.flags, w.state, w.enabled, w.hittest, w.color, w.wt, w.d1, w.d2, w.opt,
 			w.z, w.seq))
 		return
@@ -1782,12 +1787,23 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 		scrolls = kind == 'panel' and w.scroll and width > 0 and height > 0
 		if scrolls:
 			inner, left, top = _clipTo(clip, (x, y, x + width, y + height)), x - w.hoffset, y - w.offset
+		# (an image button clips what is attached to it, as the engine's: a tech tree's progress
+		# bar placed past a box's foot shows as a thin line in it; so does a panel inside a
+		# scrolling one, clipped already)
+		elif width > 0 and height > 0 and (kind == 'imagebutton' or (kind == 'panel' and clip is not None)):
+			inner = _clipTo(clip, (x, y, x + width, y + height))
 		first = len(out)
 		childFlow = [left + 4, top + 4 + (18 if w.text else 0), w.vertical, max(0, width - 8), left + 4]
 		for c in w.children:
 			cw = s.widgets.get(c)
 			if cw is not None:
 				_display_widget(s, cw, left + w.inset, top + w.inset, inner, childFlow, out)
+		# (what is attached is drawn over what it is attached to, even when that was brought to the
+		# front after it, moveToFront: lifted to its place in the order, its own order kept)
+		for i in range(first, len(out)):
+			item = out[i]
+			if item[1] != 'scrollbar' and (-item[21], item[22]) < (-w.z, w.seq):
+				out[i] = item[:21] + (w.z, w.seq) + item[23:]
 		if scrolls:
 			held = [i for i in out[first:] if i[1] != 'scrollbar']
 			# (the margin below and right of what it holds only once that overflows: a strip of
