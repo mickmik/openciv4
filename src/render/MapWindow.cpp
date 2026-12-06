@@ -2213,7 +2213,7 @@ namespace oc4::render
 			if (low && layers.units && !cityView)
 				for (const UnitView& u : map.units)
 				{
-					if (u.button.empty() || (view->options.fog && !map.plots[size_t(u.x) + size_t(u.y) * size_t(map.width)].visible))
+					if (u.button.empty() || u.passing || (view->options.fog && !map.plots[size_t(u.x) + size_t(u.y) * size_t(map.width)].visible))
 						continue;
 					float sx = 0, sy = 0;
 					if (!toScreen((float(u.x) + 0.5f) * plot(), (float(u.y) + 0.5f) * plot(), 0.5f * plot(), sx, sy))
