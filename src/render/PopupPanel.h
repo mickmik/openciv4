@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <map>
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,7 +27,13 @@ namespace oc4::render
 
 		void set(const MapWindow::PopupView* view);
 		bool active() const { return m_view.has_value(); }
-		bool contains(int x, int y) const { return active() && m_panel.contains(float(x), float(y)); }
+		// A click elsewhere: an open pull down's list closes.
+		void closeList()
+		{
+			m_open = -1;
+			m_drop.clear();
+		}
+		bool contains(int x, int y) const { return active() && (m_panel.contains(float(x), float(y)) || (m_open >= 0 && m_dropBox.contains(float(x), float(y)))); }
 
 		// Input in window pixels. While it is up the panel takes every click and key; the
 		// wheel only over it. The arrows go through what can be chosen, and Return does it.
@@ -54,6 +61,9 @@ namespace oc4::render
 		void answer(int item);
 		void choose(int item); // as a click on it
 		void moveChoice(int delta);
+		// A pull down's first entry: where its box shows (the others show only in its list).
+		bool pulldownHead(size_t item) const;
+		bool hidden(size_t item) const { return m_view->items[item].pulldown && !pulldownHead(item); }
 
 		ButtonArt& m_art;
 		Theme& m_theme;
@@ -76,5 +86,12 @@ namespace oc4::render
 		int m_scrollTo = -1;     // the item to bring into the list at the next draw
 		std::wstring m_help;
 		int m_mouseX = -1, m_mouseY = -1;
+		// The pull downs (the DLL's popupCreatePullDown, the scripts' createPullDown): combo boxes,
+		// the theme's; the one whose list is open (its first entry; -1 none) and its entries' places.
+		std::array<Theme::Skin, 2> m_comboBox, m_comboButton;
+		Theme::Skin m_dropInner, m_dropBorder, m_dropSelect;
+		int m_open = -1;
+		std::vector<std::pair<int, Rect>> m_drop;
+		Rect m_dropBox; // (its list, which may reach past the window)
 	};
 }

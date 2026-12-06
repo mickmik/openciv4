@@ -1355,7 +1355,10 @@ namespace oc4::render
 			// interface's buttons, End Turn, the action bar): only a screen of its own over the map
 			// takes clicks. (a release still ends what was held before it came)
 			if (down && popup.active() && !(ui.active() && ui.solid(x, y, false)))
+			{
+				popup.closeList();
 				return;
+			}
 			// On the main interface's minimap: the camera goes there (and follows while held), as the
 			// original's (where the team's map is not centred yet, the minimap and the camera's leash
 			// keep the map's edges hidden).
