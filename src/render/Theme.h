@@ -122,6 +122,9 @@ namespace oc4::render
 		// has none.
 		const Panel* panel(std::string_view style);
 		const Button* button(std::string_view style);
+		// A style the theme draws over everything else (GFC_Control_Flag TopLayer: GFC_CF_TOPLAYER):
+		// Caveman2Cosmos's help tables (Table_Help_Style, Table_Help_Alt_Style).
+		bool topLayer(std::string_view style);
 		// Any skin of a style by its property ("GFC_CtrlTheme_Bitmap_Control_Window_Skin_Inner_Default"),
 		// or a skin of the theme's own by its name (style empty); empty if there is none.
 		Skin skin(std::string_view style, std::string_view property);
