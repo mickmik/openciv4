@@ -657,10 +657,8 @@ namespace
 		if (playLog && sounds.started())
 		{
 			const auto count = [](const std::vector<int>& v) { return std::count_if(v.begin(), v.end(), [](int s) { return s >= 0; }); };
-			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements, the first era's cities %d %d %d\n",
-				count(scapes.terrain), scapes.terrain.size(), count(scapes.feature), scapes.feature.size(), count(scapes.improvement),
-				scapes.improvement.size(), scapes.city.empty() ? -1 : scapes.city[0][0], scapes.city.empty() ? -1 : scapes.city[0][1],
-				scapes.city.empty() ? -1 : scapes.city[0][2]);
+			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements\n", count(scapes.terrain), scapes.terrain.size(),
+				count(scapes.feature), scapes.feature.size(), count(scapes.improvement), scapes.improvement.size());
 			std::printf("  camera (plots): closest %.1f, start %.1f, farthest %.1f, now %.1f\n", cameraNearest, cameraStart, cameraTop, window.look().distance);
 		}
 		const auto soundscapeHere = [&]() -> int {
@@ -670,13 +668,10 @@ namespace
 			const auto of = [](const std::vector<int>& table, int i) { return i >= 0 && size_t(i) < table.size() ? table[size_t(i)] : -1; };
 			// (a city's own, its dogs and talk, only while its screen is up: the original's; from
 			// whatever distance the city screen looks)
+			// (CvCity::getSoundscapeScriptId, a DllExport: its owner's era's for its size)
 			if (const CvCity* city = ui.isCityScreenUp() ? ui.getHeadSelectedCity() : nullptr)
-			{
-				const EraTypes era = CvPlayerAI::getPlayerNonInl(city->getOwner()).getCurrentEra();
-				if (era >= 0 && size_t(era) < scapes.city.size())
-					if (const int s = of(scapes.city[size_t(era)], int(city->getCitySizeType())); s >= 0)
-						return s;
-			}
+				if (const int s = city->getSoundscapeScriptId(); s >= 0)
+					return s;
 			const CvPlot* plot = map.plot(int(std::floor(look.x)), int(std::floor(look.y)));
 			if (look.distance > cameraTop || !plot || team == NO_TEAM || !plot->isRevealed(team, false))
 				return -1;

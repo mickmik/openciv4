@@ -173,15 +173,10 @@ namespace oc4::host
 			types("getNumTerrainInfos", "getTerrainInfo", places.terrain);
 			types("getNumFeatureInfos", "getFeatureInfo", places.feature);
 			types("getNumImprovementInfos", "getImprovementInfo", places.improvement);
+			// (the cities' own: CvCity::getSoundscapeScriptId as each is heard. Reading the eras'
+			// tables here through CvEraInfo.getCitySoundscapeSciptId, which not every game core
+			// exports, threw and lost what follows)
 			const int eras = gc.attr("getNumEraInfos")().cast<int>();
-			for (int e = 0; e < eras; ++e)
-			{
-				py::object era = gc.attr("getEraInfo")(e);
-				std::vector<int> sizes;
-				for (int s = 0; s < NUM_CITYSIZE_TYPES; ++s)
-					sizes.push_back(era.attr("getCitySoundscapeSciptId")(s).cast<int>());
-				places.city.push_back(std::move(sizes));
-			}
 			const int leaders = gc.attr("getNumLeaderHeadInfos")().cast<int>();
 			for (int l = 0; l < leaders; ++l)
 			{
