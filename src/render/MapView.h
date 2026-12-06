@@ -92,6 +92,15 @@ namespace oc4::render
 		};
 		void setGroundCircles(std::vector<GroundCircle> circles);
 
+		// Where each turn of the go-to path shown ends: the game's waypoint ring there, its arrow
+		// the way the path goes on (facing: radians from +x, counter-clockwise).
+		struct Waypoint
+		{
+			int x = 0, y = 0;
+			float facing = 0;
+		};
+		void setWaypoints(std::vector<Waypoint> waypoints);
+
 		// Art that could not be loaded, once per asset.
 		const std::vector<std::string>& problems() const;
 
