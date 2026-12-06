@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -439,6 +440,14 @@ namespace oc4::render
 			case Kind::ImageButton:
 				if (icon(it.texture, x0, y0, x1, y1, alpha))
 				{
+					// (recommended: a warm glow over it, swelling and fading once in two seconds)
+					if (it.pulse)
+					{
+						const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+						const float glow = 0.5f - 0.5f * float(std::cos(t * std::numbers::pi));
+						o.rect(x0, y0, x1, y1, { 1, 0.85f, 0.45f }, 0.28f * glow * alpha, 3);
+						o.frame(x0, y0, x1, y1, { 1, 0.85f, 0.45f }, (0.35f + 0.55f * glow) * alpha, 3, 2);
+					}
 					if (hot)
 						o.frame(x0, y0, x1, y1, kHot, 1, 3, 2);
 				}

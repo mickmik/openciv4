@@ -239,6 +239,7 @@ namespace oc4::render
 			float alpha = 1;
 			float barStart = 0, barPercent = 0; // (a scroll bar's: where its grip starts, how long it is, as parts of it)
 			bool barLast = false; // a stacked bar's last part (its rim goes over them all)
+			bool pulse = false;   // an image button that glows slowly (the scripts' enableMultiListPulse)
 			// A leader's head: its art (texture the NIF, texture2 the KFM, and the background
 			// KFM), its button where the art cannot be drawn, its attitude (AttitudeTypes), the
 			// gesture last asked of it (LeaderheadAction) and how many have been asked.

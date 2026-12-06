@@ -442,6 +442,18 @@ namespace oc4::host
 			const PlayerTypes me = GC.getGame().getActivePlayer();
 			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && ui.isEndTurnMessage();
 		});
+		// (the round button by the minimap: none once the player's turn is over and the game
+		// waits on the others, nor on a city's screen, as the original's)
+		host.def("ui_end_turn_button", [&ui] {
+			const PlayerTypes me = GC.getGame().getActivePlayer();
+			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && !ui.isCityScreenUp();
+		});
+		// (the game's switches, as its controls switch them)
+		host.def("ui_scores", [&ui] { return py::make_tuple(ui.isScoresVisible(), ui.isScoresMinimized()); });
+		host.def("ui_toggle_scores", [&ui](bool minimized) { minimized ? ui.toggleScoresMinimized() : ui.toggleScoresVisible(); });
+		host.def("ui_show_yields", [&ui] { return ui.isShowYields(); });
+		host.def("ui_toggle_yields", [&ui] { ui.toggleYieldVisibleMode(); });
+		host.def("ui_toggle_bare_map", [&ui] { ui.toggleBareMapMode(); });
 		host.def("ui_end_turn_state", [&ui] { return int(ui.isEndTurnMessage() ? END_TURN_GO : END_TURN_OVER_HIGHLIGHT); });
 		host.def("ui_should_show_research", [&ui] {
 			const PlayerTypes me = GC.getGame().getActivePlayer();
@@ -1609,6 +1621,9 @@ if _walls:
 				item.barPercent = t[24].cast<float>();
 				item.barLast = t.size() >= 26 && t[25].cast<bool>();
 			}
+			// (a multi list's button the scripts make pulse)
+			if (item.kind == Kind::ImageButton && t.size() >= 24)
+				item.pulse = t[23].cast<bool>();
 			if (item.kind == Kind::Leaderhead)
 			{
 				// (the leader's art: its model, its animations, its scene; "attitude action count")
