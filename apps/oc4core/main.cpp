@@ -823,6 +823,18 @@ namespace
 			return best;
 		};
 		const auto press = [&](const render::MapWindow::KeyPress& k) {
+			// Shift, Ctrl or Alt alone: to the scripts as their keys (KB_LSHIFT, KB_LCONTROL, KB_LALT),
+			// as the original's (screens redraw a unit's help on them), never as a hotkey.
+			if (k.key == render::key::Shift || k.key == render::key::Control || k.key == render::key::Menu)
+			{
+				const int code = k.key == render::key::Shift ? FInputDevice::KB_LSHIFT : k.key == render::key::Control ? FInputDevice::KB_LCONTROL : FInputDevice::KB_LALT;
+				const auto [mx, my] = window.mousePosition();
+				const auto [plotX, plotY] = window.hoveredPlot();
+				screens.keyEvent(code, k.shift, k.ctrl, k.alt, std::max(mx, 0), std::max(my, 0), plotX, plotY);
+				if (log)
+					std::printf("  key %u alone: to the scripts (%d)\n", k.key, code);
+				return;
+			}
 			// The Pause key in a multiplayer game: the game paused for everyone (or resumed), as the
 			// original's.
 			if (k.key == render::key::Pause && host::Net::get().active())
@@ -2989,6 +3001,9 @@ int wmain(int argc, wchar_t** argv)
 		stage("CvGlobals::init", [&] {
 			GC.init();
 			ARTFILEMGR.Init(); // allocates the tag -> art info maps
+			// (the game text manager's own start, a DllExport: Beyond the Sword's does nothing,
+			// but mods allocate there what their help texts use later)
+			CvGameTextMgr::GetInstance().Initialize();
 			return true;
 		});
 

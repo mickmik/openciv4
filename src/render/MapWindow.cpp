@@ -1275,8 +1275,8 @@ namespace oc4::render
 			const bool viewKey = ctrl && !alt && (shift ? k == 'S' : std::string_view("GFIUVP").find(char(k)) != std::string_view::npos);
 			if (playing && !viewKey)
 			{
-				if (k != key::Shift && k != key::Control && k != key::Menu)
-					keys.push_back({ k, shift, ctrl, alt });
+				// (Shift, Ctrl and Alt alone too: the game's scripts see them, as the original's)
+				keys.push_back({ k, shift, ctrl, alt });
 				return;
 			}
 			switch (k)
@@ -2686,7 +2686,8 @@ namespace oc4::render
 			{
 			case SDL_EVENT_KEY_DOWN:
 				// (Alt+F4 closes, through SDL's close request)
-				if (const unsigned k = keyOfSdl(e.key.key))
+				// (Shift, Ctrl or Alt held: once, not again as the key repeats)
+				if (const unsigned k = keyOfSdl(e.key.key); k && !(e.key.repeat && (k == key::Shift || k == key::Control || k == key::Menu)))
 					onKey(k);
 				break;
 			case SDL_EVENT_TEXT_INPUT: // (typed into a popup's edit box, or a screen's)
