@@ -73,6 +73,8 @@ namespace oc4::render
 			const std::function<bool(const MapWindow::UiItem&)>& leaderhead = {});
 
 	private:
+		bool topLayer(const std::string& style);
+		std::map<std::string, bool> m_topLayer; // (by style: in the theme's top layer)
 		using Item = MapWindow::UiItem;
 		bool inside(const Item& item, int x, int y) const;
 		// What can be reached now: nothing clipped away or covered by a screen on top.

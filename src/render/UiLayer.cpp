@@ -351,6 +351,16 @@ namespace oc4::render
 		m_helpDown = expandDown;
 	}
 
+	bool UiLayer::topLayer(const std::string& style)
+	{
+		if (style.empty() || style == "0" || !m_theme.loaded())
+			return false;
+		const auto it = m_topLayer.find(style);
+		if (it != m_topLayer.end())
+			return it->second;
+		return m_topLayer[style] = m_theme.topLayer(style);
+	}
+
 	void UiLayer::draw(Overlay& o, const std::function<void(float, float, float, float, bool)>& minimap, double clock,
 		const std::function<bool(const Item&)>& leaderhead)
 	{
@@ -359,7 +369,14 @@ namespace oc4::render
 		for (const Item& it : m_items)
 			if (it.kind == Kind::Minimap)
 				map = &it;
-		for (size_t i = 0; i < m_items.size(); ++i)
+		// (the theme's top layer last, over every screen whatever came after it: the help tables)
+		std::vector<size_t> order;
+		order.reserve(m_items.size());
+		for (int pass = 0; pass < 2; ++pass)
+			for (size_t i = 0; i < m_items.size(); ++i)
+				if (topLayer(m_items[i].style) == (pass == 1))
+					order.push_back(i);
+		for (const size_t i : order)
 		{
 			Item& it = m_items[i];
 			const bool hot = int(i) == m_hover && it.enabled;

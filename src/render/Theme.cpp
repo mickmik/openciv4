@@ -964,6 +964,20 @@ namespace oc4::render
 		return (m->buttons[std::string(style)] = std::move(b)).get();
 	}
 
+	bool Theme::topLayer(std::string_view style)
+	{
+		const Style* s = m->styleFor(style);
+		if (!s)
+			return false;
+		const Value* v = m->resolve(s, m->lookup(s, "GFC_Control_Flag_TopLayer"));
+		if (!v || v->kind != Value::Kind::Call)
+			return false;
+		for (const Value& f : v->args)
+			if (f.text == "GFC_CF_TOPLAYER")
+				return true;
+		return false;
+	}
+
 	Theme::Skin Theme::skin(std::string_view style, std::string_view property)
 	{
 		if (!m->loaded)
