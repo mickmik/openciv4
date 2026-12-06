@@ -249,7 +249,21 @@ namespace oc4::host
 		void setCombatFocus(bool bNewValue) override;
 		// The active player's unit that attacked last (it had the focus: quick combat too), once.
 		std::optional<IDInfo> takeFocusAttacker() { return std::exchange(m_focusAttacker, std::nullopt); }
-		bool isScoresVisible() override { return false; }
+		// The scoreboard (Ctrl+Tab, its minimize button): shown and whole, until the player
+		// switches it; the main interface's script redraws it when it changes.
+		std::atomic<bool> scoresVisible = true, scoresMinimized = false;
+		bool isScoresVisible() override { return scoresVisible; }
+		void toggleScoresVisible() override
+		{
+			scoresVisible = !scoresVisible;
+			setDirty(Score_DIRTY_BIT, true);
+		}
+		bool isScoresMinimized() override { return scoresMinimized; }
+		void toggleScoresMinimized() override
+		{
+			scoresMinimized = !scoresMinimized;
+			setDirty(Score_DIRTY_BIT, true);
+		}
 		// The tech splash (the scripts' CvTechSplashScreen, with the tech's quote): only with the
 		// game's screens up (Screens::start); without them the game core plays the short sound instead.
 		bool techSplash = false;

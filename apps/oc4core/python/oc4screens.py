@@ -134,7 +134,7 @@ class _Widget(object):
 		self.maxChars = 0      # an edit box's: at most this many characters (0: any)
 		self.allowed = None    # ... and only these (None: any)
 		self.bars = None       # stacked bars: [[percent, (r, g, b, a)], ...]
-		self.lists = None      # multi lists: [[(texture, wt, d1, d2, option, disabledTexture), ...], ...]
+		self.lists = None      # multi lists: [[(texture, wt, d1, d2, option, disabledTexture, pulse), ...], ...]
 		self.columns = None    # tables: [[header, width, right], ...]
 		self.rows = None       # tables: [{column: (text, icon, wt, d1, d2, justify)}, ...]
 		self.headers = True
@@ -1061,7 +1061,7 @@ class CyGInterfaceScreen(object):
 			return
 		while len(w.lists) <= int(listId):
 			w.lists.append([])
-		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None])
+		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None, False])
 		_changed()
 
 	def clearMultiList(self, szName):
@@ -1079,7 +1079,16 @@ class CyGInterfaceScreen(object):
 			pass
 
 	def selectMultiList(self, szName, iListID): pass
-	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId): pass
+	# (a button the scripts recommend, CyUnit.isActionRecommended: it glows slowly)
+	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId):
+		w = self._s.get(szName)
+		try:
+			b = w.lists[int(listId)][int(iIndexId)]
+			if b[6] != bool(bEnable):
+				b[6] = bool(bEnable)
+				_changed()
+		except (AttributeError, IndexError, TypeError):
+			pass
 
 	# ---------------------------------------------------------------- tables
 
@@ -1676,7 +1685,7 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 			if height and (by + bh <= y or by >= y + height):
 				continue
 			out.append((base + ((listId << 16) | index,), 'imagebutton', bx, by, bx + bw, by + bh, box, w.style, u'', b[5] if b[5] and b[5] != '-' else b[0],
-				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq))
+				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq, b[6]))
 		return
 	if kind == 'table':
 		# (the theme's cell height, GFC_Control_Size_ListItem; taller for a table whose cells have pictures)
@@ -1804,7 +1813,7 @@ def display():
 
 	Each item: ((file id, widget name, part), kind, x0, y0, x1, y1, clip, style, text, texture,
 	texture2, font, flags, state, enabled, hit test, colour, widget type, data1, data2, option,
-	z, order[, bar start, bar percent]).
+	z, order[, bar start, bar percent] or, for a multi list's button, [, pulse]).
 	"""
 	for f in beforeDisplay:
 		try:
@@ -2413,7 +2422,7 @@ class CyInterface(object):
 
 	def getEndTurnState(self): return _cpe.EndTurnButtonStates(oc4host.ui_end_turn_state())
 	def shouldDisplayEndTurn(self): return oc4host.ui_end_turn_message()
-	def shouldDisplayEndTurnButton(self): return True
+	def shouldDisplayEndTurnButton(self): return bool(oc4host.ui_end_turn_button())
 	def shouldDisplayWaitingOthers(self): return not oc4host.ui_turn_active()
 	def shouldDisplayWaitingYou(self): return False
 	def shouldDisplayReturn(self): return False
@@ -2430,15 +2439,15 @@ class CyInterface(object):
 	def checkFlashUpdate(self): return False
 	def checkFlashReset(self, ePlayer): pass
 
-	def isScoresVisible(self): return True
-	def isScoresMinimized(self): return False
-	def toggleScoresMinimized(self): pass
-	def toggleScoresVisible(self): pass
+	def isScoresVisible(self): return bool(oc4host.ui_scores()[0])
+	def isScoresMinimized(self): return bool(oc4host.ui_scores()[1])
+	def toggleScoresMinimized(self): oc4host.ui_toggle_scores(True)
+	def toggleScoresVisible(self): oc4host.ui_toggle_scores(False)
 	def isOOSVisible(self): return False
 	def isNetStatsVisible(self): return False
-	def isYieldVisibleMode(self): return False
-	def toggleYieldVisibleMode(self): pass
-	def toggleBareMapMode(self): pass
+	def isYieldVisibleMode(self): return bool(oc4host.ui_show_yields())
+	def toggleYieldVisibleMode(self): oc4host.ui_toggle_yields()
+	def toggleBareMapMode(self): oc4host.ui_toggle_bare_map()
 	def isFocused(self): return False
 	def isFocusedWidget(self): return False
 	def isInAdvancedStart(self): return False
