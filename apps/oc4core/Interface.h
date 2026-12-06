@@ -133,6 +133,8 @@ namespace oc4::host
 				Control control = Control::RadioButtons;
 				CvWidgetDataStruct widget{ -1, -1, false, WIDGET_GENERAL };
 				bool checked = false; // checkbox; the radio item chosen
+				int width = 0, height = 0; // a picture's size as given (popupAddDDS)
+				bool stretch = false;      // a button across the window (POPUP_LAYOUT_STRETCH)
 			};
 			CvPopupInfo* info = nullptr; // owned (deleted through its virtual destructor, in the DLL)
 			int python = -1;             // a script's popup: its number there

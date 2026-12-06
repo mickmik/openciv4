@@ -45,6 +45,7 @@ namespace oc4::render
 		bool editing() const { return active() && m_focus >= 0; }
 
 	private:
+		void drawStoneButton(Overlay& o, float x0, float y0, float x1, float y1, const std::wstring& text, bool hot);
 		struct Rect
 		{
 			float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
