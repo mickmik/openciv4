@@ -219,6 +219,26 @@ namespace oc4::render
 		m_answered = true;
 	}
 
+	// The theme's standard button (BUTTON_STYLE_STANDARD: stone, dark text) with its text centred.
+	void PopupPanel::drawStoneButton(Overlay& o, float x0, float y0, float x1, float y1, const std::wstring& text, bool hot)
+	{
+		const Theme::Skin* skin = m_button ? &m_button->skin[hot && !m_button->skin[1].empty() ? 1 : 0] : nullptr;
+		if (skin && !skin->empty())
+			Theme::draw(o, *skin, x0, y0, x1, y1);
+		else
+		{
+			o.rect(x0, y0, x1, y1, hot ? kButtonHover : kButton, 0.95f, 5);
+			o.frame(x0, y0, x1, y1, kEdge, 0.8f, 5, 1);
+		}
+		const size_t st = hot ? 1 : 0;
+		const bool coloured = m_button && m_button->coloured;
+		if (coloured)
+			o.setShadow(m_button->shadow[st], m_button->shadowAlpha[st]);
+		o.richText(text, (x0 + x1) / 2, y0 + (y1 - y0 - m_textSize * 1.3f) / 2, m_textSize, false, coloured ? m_button->text[st] : kText,
+			coloured ? m_button->textAlpha[st] : 1, Overlay::Align::Center);
+		o.resetShadow();
+	}
+
 	void PopupPanel::draw(Overlay& o, const std::function<std::string(int)>& help)
 	{
 		if (!m_view)
@@ -239,7 +259,14 @@ namespace oc4::render
 		const auto& items = m_view->items;
 		const float sw = o.screenWidth(), sh = o.screenHeight();
 		// As the game's: its width, at the right under the top bar (in the middle when narrow).
-		const float w = std::min(kWidth, sw - 40), inner = w - 2 * kPadX;
+		// (a window of its own width: wider when a button's text would not fit on its stone, as the
+		// fallback font is wider than the game's)
+		float wanted = m_view->width > 0 ? m_view->width : kWidth;
+		if (m_view->width > 0)
+			for (const auto& item : items)
+				if (item.kind == Kind::Button && item.stretch)
+					wanted = std::max(wanted, o.richWidth(widen(item.text), m_textSize, false) + 2 * kPadX + 20);
+		const float w = std::min(wanted, sw - 40), inner = w - 2 * kPadX;
 		const bool right = sw >= 2.5f * w && !m_view->centered;
 		const float x0 = right ? sw - 20 - w : (sw - w) / 2;
 		const std::wstring header = widen(m_view->header);
@@ -253,11 +280,13 @@ namespace oc4::render
 			switch (items[i].kind)
 			{
 			case Kind::Text: heights[i] = o.richHeight(texts[i], inner, m_textSize, false) + 10; break;
-			case Kind::Button: heights[i] = std::max(kIcon, o.richHeight(texts[i], inner - (icon ? kIcon + 5 : 0), m_textSize, false)) + 8; break;
+			case Kind::Button:
+				heights[i] = items[i].stretch ? kOk + 6 : std::max(kIcon, o.richHeight(texts[i], inner - (icon ? kIcon + 5 : 0), m_textSize, false)) + 8;
+				break;
 			case Kind::Radio:
 			case Kind::Check: heights[i] = std::max(26.0f, o.richHeight(texts[i], inner - 30, m_textSize, false) + 8); break;
 			case Kind::Separator: heights[i] = 12; break;
-			case Kind::Image: heights[i] = 72; break;
+			case Kind::Image: heights[i] = (items[i].height > 0 ? float(items[i].height) : 64.0f) + 8; break;
 			case Kind::Edit: heights[i] = 34; break;
 			}
 			content += heights[i];
@@ -320,6 +349,13 @@ namespace oc4::render
 			case Kind::Text: o.richBlock(texts[i], r.x0, r.y0 + 4, r.x1 - r.x0, m_textSize, false, kText); break;
 			case Kind::Button:
 			{
+				// Across the window without a picture: the theme's stone button, its text centred
+				// (the game menu's, as the original's).
+				if (item.stretch)
+				{
+					drawStoneButton(o, r.x0, r.y0 + 3, r.x1, r.y1 - 3, texts[i], hot);
+					break;
+				}
 				// A choice: its picture and its text, gold under the mouse (its own colours stay).
 				float tx = r.x0;
 				if (const ButtonArt::Icon* ic = m_art.icon(item.icon))
@@ -365,9 +401,12 @@ namespace oc4::render
 			case Kind::Image:
 				if (const ButtonArt::Icon* ic = m_art.icon(item.icon))
 				{
-					// (64 high, as wide as its proportions have it: the game menu's title is 4:1)
-					const float cx = (r.x0 + r.x1) / 2, hw = std::min(32.0f * float(ic->width) / float(std::max(ic->height, 1u)), (r.x1 - r.x0) / 2);
-					o.image(ic->key, ic->bgra, ic->width, ic->height, 1, cx - hw, r.y0 + 4, cx + hw, r.y0 + 68);
+					// (at the size given, as the original draws it: the game menu's title 192 by 48;
+					// else 64 high, as wide as its proportions have it)
+					const float ph = item.height > 0 ? float(item.height) : 64.0f;
+					const float pw = item.width > 0 ? float(item.width) : ph * float(ic->width) / float(std::max(ic->height, 1u));
+					const float cx = (r.x0 + r.x1) / 2, hw = std::min(pw / 2, (r.x1 - r.x0) / 2);
+					o.image(ic->key, ic->bgra, ic->width, ic->height, 1, cx - hw, r.y0 + 4, cx + hw, r.y0 + 4 + ph);
 				}
 				break;
 			}
@@ -391,21 +430,7 @@ namespace oc4::render
 			// The OK: the theme's stone button across the window, dark text on it.
 			const float bx = x0 + kPadX, bx1 = x0 + w - kPadX, by = y0 + h - kPadBottom - kOk;
 			m_ok = { bx, by, bx1, by + kOk };
-			const Theme::Skin* skin = m_button ? &m_button->skin[m_hoverOk && !m_button->skin[1].empty() ? 1 : 0] : nullptr;
-			if (skin && !skin->empty())
-				Theme::draw(o, *skin, bx, by, bx1, by + kOk);
-			else
-			{
-				o.rect(bx, by, bx1, by + kOk, m_hoverOk ? kButtonHover : kButton, 0.95f, 5);
-				o.frame(bx, by, bx1, by + kOk, kEdge, 0.8f, 5, 1);
-			}
-			const size_t st = m_hoverOk ? 1 : 0;
-			const bool coloured = m_button && m_button->coloured;
-			if (coloured)
-				o.setShadow(m_button->shadow[st], m_button->shadowAlpha[st]);
-			o.richText(L"OK", (bx + bx1) / 2, by + (kOk - m_textSize * 1.3f) / 2, m_textSize, false, coloured ? m_button->text[st] : kText,
-				coloured ? m_button->textAlpha[st] : 1, Overlay::Align::Center);
-			o.resetShadow();
+			drawStoneButton(o, bx, by, bx1, by + kOk, L"OK", m_hoverOk);
 		}
 
 		// The help for what is under the mouse, in the theme's tooltip beside the window.

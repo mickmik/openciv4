@@ -1678,6 +1678,9 @@ namespace oc4::host
 		v.header = gameMarkup(popup.header.c_str());
 		v.okButton = popup.okButton;
 		v.centered = popup.style == "Window_NoTitleBar_Style";
+		// (the game menu's window, as narrow as the original's)
+		if (v.centered)
+			v.width = 260;
 		itemOf.clear();
 		const ButtonPopupTypes type = popup.info ? popup.info->getButtonPopupType() : BUTTONPOPUP_TEXT;
 		// (the original's Esc closes none of the questions a turn waits for: what to build, what to
@@ -1692,6 +1695,9 @@ namespace oc4::host
 			out.icon = it.icon;
 			out.group = it.kind == Item::Kind::Radio ? int(it.control) * 1000 + it.group : it.group; // (a pulldown's group is not the radio buttons')
 			out.checked = it.checked;
+			out.width = it.width;
+			out.height = it.height;
+			out.stretch = it.stretch && it.icon.empty();
 			itemOf.push_back(int(i));
 		}
 		return v;

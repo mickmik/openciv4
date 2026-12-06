@@ -164,8 +164,11 @@ namespace oc4::render
 				std::string icon; // a DDS, or ",<file>,<atlas>,<column>,<row>" (64 pixel cells)
 				int group = 0;    // radio buttons and checkboxes
 				bool checked = false;
+				int width = 0, height = 0; // a picture drawn at that size (0: its own proportions, 64 high)
+				bool stretch = false;      // a button without a picture: the theme's stone button across the window
 			};
 			uint64_t serial = 0; // another popup when it changes
+			float width = 0;     // the window's width (0: the game's popups')
 			std::string header;
 			std::vector<Item> items;
 			bool okButton = false;
