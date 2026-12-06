@@ -234,6 +234,7 @@ namespace oc4::host
 		for (int b = 0; b < GC.getNumBonusInfos(); ++b)
 			if (const char* button = GC.getBonusInfo(static_cast<BonusTypes>(b)).getButton())
 				s.bonusButtons[size_t(b)] = button;
+		loadYieldSymbols(s);
 
 		s.routes.clear();
 		for (int r = 0; r < GC.getNumRouteModelInfos(); ++r)
@@ -398,6 +399,46 @@ namespace oc4::host
 			if (type && formation)
 				m_formationOfUnit[narrow(type->text)] = narrow(formation->text);
 		}
+	}
+
+	// The yields' symbols, from the game's CIV4YieldInfos.xml (a mod's own if it has one): the
+	// game core's CvYieldInfo::getSymbolPath hands out a string it has just destroyed. Each is a
+	// single billboard of the picture beside it, of the same name.
+	void MapCapture::loadYieldSymbols(render::MapSnapshot& s)
+	{
+		for (auto& art : s.yieldSymbolArt)
+			art.clear();
+		const auto loc = m_assets.locate("xml/terrain/civ4yieldinfos.xml");
+		if (!loc)
+			return;
+		std::string error;
+		const auto doc = parseXml(m_assets.read(*loc), error);
+		if (!doc)
+			return;
+		std::vector<const XmlNode*> infos;
+		std::vector<const XmlNode*> stack{ doc.get() };
+		while (!stack.empty())
+		{
+			const XmlNode* n = stack.back();
+			stack.pop_back();
+			for (auto c = n->children.rbegin(); c != n->children.rend(); ++c)
+				stack.push_back(c->get());
+			if (n->type == XmlNode::Type::Element && n->name == "YieldInfo")
+				infos.push_back(n);
+		}
+		for (size_t y = 0; y < infos.size() && y < s.yieldSymbolArt.size(); ++y)
+			if (const XmlNode* paths = infos[y]->firstChildElement("SymbolPaths"))
+				for (const auto& c : paths->children)
+				{
+					if (c->type != XmlNode::Type::Element || c->name != "SymbolPath")
+						continue;
+					std::string dds(c->text.begin(), c->text.end());
+					const bool nif = dds.size() > 4 && dds[dds.size() - 4] == '.' && (dds[dds.size() - 3] | 0x20) == 'n' && (dds[dds.size() - 2] | 0x20) == 'i' &&
+						(dds[dds.size() - 1] | 0x20) == 'f';
+					if (nif)
+						dds.replace(dds.size() - 4, 4, ".dds");
+					s.yieldSymbolArt[y].push_back(nif ? dds : std::string());
+				}
 	}
 
 	void MapCapture::loadArtList(std::vector<render::MapSnapshot::Attachable>& out, const char* file, const char* element)
