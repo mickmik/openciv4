@@ -4188,8 +4188,9 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.offset = { ox * c - oy * s, ox * s + oy * c, 0 };
 					inst.yaw = yaw;
 					inst.turn = turn;
-					// The game draws a lone figure larger (SINGLE_UNIT_GFX_EXTRA_SCALE).
-					inst.scale = art.scale * (n == 1 ? 1.25f : 1.0f);
+					// (larger only with the Single Unit Graphics option: a unit whose formation has one
+					// figure, a tank, a catapult, is drawn as its art says)
+					inst.scale = art.scale * map.singleFigureScale;
 					inst.center = center;
 					inst.radius = lm->bounds.radius() * inst.scale * 2.5f + (formation ? 0.6f * S() : spacing * float(columns));
 					inst.team = teamColor(u.shownOwner);

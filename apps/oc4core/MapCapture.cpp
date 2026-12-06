@@ -1313,6 +1313,10 @@ namespace oc4::host
 		}
 		s.plots.assign(size_t(s.width) * size_t(s.height), {});
 		s.units.clear();
+		if (const float extra = GC.getDefineFLOAT("SINGLE_UNIT_GFX_EXTRA_SCALE"); gDLL->getGraphicOption(GRAPHICOPTION_SINGLE_UNIT_GRAPHICS) && extra > 0)
+			s.singleFigureScale = extra;
+		else
+			s.singleFigureScale = 1;
 		s.cities.clear();
 		// The battles on: their units stand for their plots while they fight.
 		const auto battles = Entities::battles();

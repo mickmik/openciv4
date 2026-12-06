@@ -383,6 +383,9 @@ namespace oc4::render
 		std::vector<PlotView> plots; // x + y * width
 		std::vector<PlayerView> players;
 		std::vector<UnitView> units;
+		// How much larger a unit's figures are drawn: SINGLE_UNIT_GFX_EXTRA_SCALE with the Single
+		// Unit Graphics option (one figure a unit), else as their art says.
+		float singleFigureScale = 1;
 		std::vector<BattleView> battles;
 		std::vector<CityView> cities;
 		int turn = 0;
