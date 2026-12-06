@@ -52,6 +52,8 @@ namespace oc4::host
 		void GetLandscapeDimensions(float& fWidth, float& fHeight) override;
 		void GetLandscapeGameDimensions(float& fWidth, float& fHeight) override;
 		float GetHeightmapZ(const NiPoint3&, bool) override { return 0; }
+		// (from map init or switch: the window builds the map's graphics from the game itself)
+		int InitGraphics() override { return 0; }
 		// The game's autosave (each turn's start, and the game's first): whoever plays saves it.
 		void AutoSave(bool bInitial) override
 		{
@@ -176,6 +178,8 @@ namespace oc4::host
 	class Utility : public EngineMemory
 	{
 	public:
+		// (a non-human player destroyed: its slot closes; nothing the engine keeps of it)
+		void closeSlot(PlayerTypes) override {}
 		Utility(const AssetResolver& assets, PythonHost& python, Xml& xml, std::filesystem::path logDir);
 
 		TextManager& text() { return m_text; }
