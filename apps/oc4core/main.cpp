@@ -1459,7 +1459,7 @@ namespace
 			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
 				script.insert(0, "#0");
 			if (const auto now = Clock::now(); player.isTurnActive() && !script.empty() && now - typed > std::chrono::milliseconds(400) &&
-				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || !ui.shownPopup())) // (the rest waits for the popup's answer)
+				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || script.front() == '<' || !ui.shownPopup())) // (the rest waits for the popup's answer; a pixel's click may answer it)
 			{
 				typed = now;
 				render::MapWindow::PlotClick click;
