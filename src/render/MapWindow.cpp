@@ -2081,6 +2081,60 @@ namespace oc4::render
 			return float(side);
 		}
 
+		// A plot's yields as the original shows them: the game's symbols (CvYieldInfo's SymbolPaths:
+		// billboards 50 units across, piles of 1 to 4 and the "five"), as many fives as there are,
+		// then the pile of the rest; each yield at its own place on the plot, food low on the left,
+		// production low on the right, commerce above the middle. False without their pictures.
+		template <class ToScreen>
+		bool drawYieldSymbols(const PlotView& p, int x, int y, const ToScreen& toScreen)
+		{
+			const auto& map = view->map();
+			const float S = plot();
+			// (all their pictures first: without one, none of them)
+			std::array<std::vector<const ButtonArt::Icon*>, 3> shown;
+			for (int k = 0; k < 3; ++k)
+			{
+				const int n = p.yields[k];
+				const auto& pictures = map.yieldSymbolArt[size_t(k)];
+				if (n <= 0)
+					continue;
+				if (pictures.size() < 5)
+					return false;
+				for (int i = 0; i < n / 5; ++i)
+					shown[size_t(k)].push_back(art.icon(pictures[4]));
+				if (n % 5)
+					shown[size_t(k)].push_back(art.icon(pictures[size_t(n % 5 - 1)]));
+				for (const auto* ic : shown[size_t(k)])
+					if (!ic)
+						return false;
+			}
+			// (commerce first: it is the farthest, the others lie over it)
+			static constexpr int kOrder[3] = { 2, 0, 1 };
+			static constexpr float kAt[3][2] = { { -0.22f, -0.2f }, { 0.22f, -0.2f }, { 0, 0.14f } };
+			for (int k : kOrder)
+			{
+				const auto& icons = shown[size_t(k)];
+				if (icons.empty())
+					continue;
+				const float wx = (float(x) + 0.5f + kAt[k][0]) * S, wy = (float(y) + 0.5f + kAt[k][1]) * S;
+				float sx, sy, ex, ey;
+				// (a billboard standing on the ground there, as large as 50 units show at that depth)
+				if (!toScreen(wx, wy, 0, sx, sy) || !toScreen(wx + 50, wy, 0, ex, ey))
+					continue;
+				const float size = std::hypot(ex - sx, ey - sy);
+				if (size < 4)
+					continue;
+				// (more than one: side by side, overlapping by half)
+				const float step = size * 0.5f, left = sx - step * float(icons.size() - 1) / 2;
+				for (size_t i = 0; i < icons.size(); ++i)
+				{
+					const float cx = left + step * float(i);
+					overlay->image(icons[i]->key, icons[i]->bgra, icons[i]->width, icons[i]->height, 1, cx - size / 2, sy - size, cx + size / 2, sy);
+				}
+			}
+			return true;
+		}
+
 		// The game's layers over the plots near the camera: the yields (as many symbols as the
 		// plot gives, a row each), the resources' bubbles, the units' icons over their stacks.
 		void drawLayers()
@@ -2123,10 +2177,10 @@ namespace oc4::render
 					if (layers.resources && !cityView && p.bonus >= 0 && size_t(p.bonus) < map.bonusButtons.size())
 						if (const ButtonArt::Icon* ic = art.icon(map.bonusButtons[size_t(p.bonus)]))
 							bubbles.push_back({ sx, sy, ic, bubbleSide(size_t(x) + size_t(y) * size_t(map.width), sx) });
-					if (low && layers.yields)
+					if (low && layers.yields && !drawYieldSymbols(p, x, y, toScreen))
 					{
-						// (a row a yield, as many of its symbol as it gives: five and more as a number; on
-						// the plot, as the original lays them, so as large as the plot shows on the screen)
+						// (without the game's symbols: a row a yield, its font symbol as many times as it
+						// gives, five and more as a number; as large as the plot shows on the screen)
 						float ex = sx, ey = sy;
 						toScreen((float(x) + 1.5f) * plot(), (float(y) + 0.5f) * plot(), 0, ex, ey);
 						const float size = std::max(9.0f, 0.1f * std::hypot(ex - sx, ey - sy));
