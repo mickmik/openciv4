@@ -6026,7 +6026,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			{
 				if (stored < 0)
 					continue;
-				const float b0 = X(-21), b1 = X(60);
+				// (from the middle of the population's mark, where CityBar_Base starts: the fills
+				// fill the whole bar that shows)
+				const float b0 = X(-52.935f), b1 = X(60);
 				const float s = std::clamp(stored, 0.0f, 1.0f), e = std::clamp(stored + rate, 0.0f, 1.0f);
 				overlay.rect(b0, Y(top - 3), b0 + (b1 - b0) * s, Y(top - 13), color, 0.75f);
 				overlay.rect(b0 + (b1 - b0) * s, Y(top - 3), b0 + (b1 - b0) * e, Y(top - 13), color, 0.35f);
