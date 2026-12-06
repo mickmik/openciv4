@@ -1698,6 +1698,7 @@ namespace oc4::host
 			out.width = it.width;
 			out.height = it.height;
 			out.stretch = it.stretch && it.icon.empty();
+			out.pulldown = it.kind == Item::Kind::Radio && it.control == Item::Control::PullDown;
 			itemOf.push_back(int(i));
 		}
 		return v;
