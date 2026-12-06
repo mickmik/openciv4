@@ -186,6 +186,9 @@ namespace oc4::render
 		// warlord: beside the formation, it strikes with it and falls with its last), and, an
 		// attacker the game core gave a siege tower (walls, a city attack bonus), the tower before it.
 		int leader = -1, siegeTower = -1;
+		// On its way into a plot where another unit stands for the stack: drawn as it walks there
+		// only, without a flag or a ring of its own (then hidden in the stack, as in the original).
+		bool passing = false;
 		int count = 1;           // units on the plot
 		float health = 1;
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
@@ -383,6 +386,9 @@ namespace oc4::render
 		std::vector<PlotView> plots; // x + y * width
 		std::vector<PlayerView> players;
 		std::vector<UnitView> units;
+		// How much larger a unit's figures are drawn: SINGLE_UNIT_GFX_EXTRA_SCALE with the Single
+		// Unit Graphics option (one figure a unit), else as their art says.
+		float singleFigureScale = 1;
 		std::vector<BattleView> battles;
 		std::vector<CityView> cities;
 		int turn = 0;

@@ -955,6 +955,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			int plot = -1;         // the plot it belongs to (fog of war)
 			uint64_t unit = 0;     // a unit's figure: owner and id
 			const anim::Sequence* sequence = nullptr; // animated: what it plays (none: its idle)
+			bool passing = false; // walking into a stack: drawn while it walks (UnitView::passing)
 			bool resting = false, ranged = false; // fortified (and so on); its art's fortify is the ranged one
 			// In a battle (into map.battles): its side, its place in the formation (the last
 			// ones die first), and (the attacker) the step it takes towards the defender.
@@ -1229,7 +1230,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : map.units)
 			{
 				// (none under a stack while it fights, as in the original)
-				if (!u.selected || u.battle >= 0)
+				if (!u.selected || u.battle >= 0 || u.passing)
 					continue;
 				// (its dots: how the head unit can move)
 				if (const int d = std::clamp(u.moves + 1, 0, 3); d != ring.shown && ring.dots[d])
@@ -4188,8 +4189,9 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.offset = { ox * c - oy * s, ox * s + oy * c, 0 };
 					inst.yaw = yaw;
 					inst.turn = turn;
-					// The game draws a lone figure larger (SINGLE_UNIT_GFX_EXTRA_SCALE).
-					inst.scale = art.scale * (n == 1 ? 1.25f : 1.0f);
+					// (larger only with the Single Unit Graphics option: a unit whose formation has one
+					// figure, a tank, a catapult, is drawn as its art says)
+					inst.scale = art.scale * map.singleFigureScale;
 					inst.center = center;
 					inst.radius = lm->bounds.radius() * inst.scale * 2.5f + (formation ? 0.6f * S() : spacing * float(columns));
 					inst.team = teamColor(u.shownOwner);
@@ -4198,6 +4200,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.plot = u.x + u.y * map.width;
 					inst.unit = key;
 					inst.resting = u.resting;
+					inst.passing = u.passing;
 					inst.ranged = art.ranged;
 					inst.turnRate = art.turnRate, inst.bankRate = art.bankRate;
 					inst.trail = art.trail;
@@ -4410,6 +4413,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::vector<scene::Material> material(1, barModel.items[0].material);
 			for (const UnitView& u : map.units)
 			{
+				if (u.passing)
+					continue;
 				const int plot = u.x + u.y * map.width;
 				const float health = std::clamp(u.health, 0.0f, 1.0f), width = u.healthBar * unit;
 				// (none on a unit fighting, while its battle is shown: its damage is already the
@@ -4450,7 +4455,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : map.units)
 			{
 				const int plot = u.x + u.y * map.width;
-				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size())
+				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size() || u.passing)
 					continue;
 				// (a unit fighting has no flag, nor its health light, while its battle is shown: the
 				// original's, attacker and defender, Combat Zoom on or off; seen in Wine)
@@ -5374,7 +5379,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : map.units)
 			{
 				const int plot = u.x + u.y * map.width;
-				if (!u.promotionReady || (fog && !map.plots[size_t(plot)].visible))
+				if (!u.promotionReady || u.passing || (fog && !map.plots[size_t(plot)].visible))
 					continue;
 				const uint64_t unit = uint64_t(uint32_t(u.owner)) << 32 | uint32_t(u.id);
 				Vec3 at{ (float(u.x) + 0.5f) * S(), (float(u.y) + 0.5f) * S(), 0 };
@@ -5437,6 +5442,9 @@ float4 PSWater(WaterOut i) : SV_Target
 					}
 					motion = activeMotion(inst.unit, delay);
 				}
+				// (one walking into a stack: hidden in it once there)
+				if (inst.passing && !motion)
+					continue;
 				Vec3 anchor = inst.anchor;
 				float yaw = inst.yaw;
 				// Fighting: the attacker steps up to the defender; the dead are gone.
@@ -5897,7 +5905,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : m->map.units)
 			{
 				const int plot = u.x + u.y * m->map.width;
-				if (options.fog && !m->map.plots[size_t(plot)].visible)
+				if (u.passing || (options.fog && !m->map.plots[size_t(plot)].visible))
 					continue;
 				// (a stack fighting shows no flag, nor a ring, while the battle is on: the original's)
 				if (u.battle >= 0)

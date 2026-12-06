@@ -1314,6 +1314,12 @@ namespace oc4::host
 		}
 		s.plots.assign(size_t(s.width) * size_t(s.height), {});
 		s.units.clear();
+		const auto now = std::chrono::steady_clock::now();
+		std::erase_if(m_walking, [&](const auto& w) { return w.second < now; });
+		if (const float extra = GC.getDefineFLOAT("SINGLE_UNIT_GFX_EXTRA_SCALE"); gDLL->getGraphicOption(GRAPHICOPTION_SINGLE_UNIT_GRAPHICS) && extra > 0)
+			s.singleFigureScale = extra;
+		else
+			s.singleFigureScale = 1;
 		s.cities.clear();
 		// The battles on: their units stand for their plots while they fight.
 		const auto battles = Entities::battles();
@@ -1391,8 +1397,15 @@ namespace oc4::host
 				int seenCount = 0;
 				for (int u = 0; u < count; ++u)
 					seenCount += seen(plot->getUnitByIndex(u)) ? 1 : 0;
-				// The unit standing for the stack: one of the plot's own domain, if any.
+				// The unit standing for the stack: the selected one, as the original's centre unit
+				// (CvPlot::updateCenterUnit), else one of the plot's own domain, if any.
 				CvUnit* shown = nullptr;
+				for (int u = 0; selection && u < count && !shown; ++u)
+				{
+					CvUnit* unit = plot->getUnitByIndex(u);
+					if (seen(unit) && selection->isSelected(unit) && (unit->getDomainType() == DOMAIN_SEA) == plot->isWater())
+						shown = unit;
+				}
 				for (int u = 0; u < count && !shown; ++u)
 				{
 					CvUnit* unit = plot->getUnitByIndex(u);
@@ -1419,16 +1432,41 @@ namespace oc4::host
 						for (const Entities::Action& a : actions)
 							if (a.unit.eOwner == unit->getOwner() && a.unit.iID == unit->getID())
 								shown = unit;
-				if (shown && shown->getOwner() >= 0)
+				// (and the plot's other units on their way in: each walks there, its own figures, and
+				// is hidden in the stack once it has arrived, as in the original)
+				CvUnit* const centre = shown;
+				std::vector<std::pair<CvUnit*, std::optional<Entities::Movement>>> drawn;
+				if (centre && centre->getOwner() >= 0)
+					drawn.push_back({ centre, Entities::movement(centre->getIDInfo(), plot->getX(), plot->getY()) });
+				if (fight == fighting.end())
+					for (int k = 0; k < count; ++k)
+						if (CvUnit* unit = plot->getUnitByIndex(k); seen(unit) && unit != centre && unit->getOwner() >= 0 && unit->getID() >= 0)
+						{
+							auto movement = Entities::movement(unit->getIDInfo(), plot->getX(), plot->getY());
+							const auto walking = m_walking.find(walkKey(unit->getIDInfo()));
+							// (a group walks as one: the figures of the one that stands for it)
+							const bool grouped = std::ranges::any_of(drawn, [&](const auto& d) { return d.first->getGroup() == unit->getGroup(); });
+							if (((movement && movement->plots.size() > 1) || walking != m_walking.end()) && !grouped)
+								drawn.push_back({ unit, std::move(movement) });
+						}
+				for (auto& [walker, movement] : drawn)
 				{
+					CvUnit* const shown = walker;
+					const bool passing = shown != centre;
 					render::UnitView& u = s.units.emplace_back();
 					u.id = shown->getID();
-					if (const auto movement = Entities::movement(shown->getIDInfo(), plot->getX(), plot->getY()))
+					u.passing = passing;
+					if (movement)
 					{
 						for (const auto [x, y] : movement->plots)
 							u.moveSteps.push_back({ x, y });
 						u.moveSeconds = movement->seconds;
 					}
+					// (walking: drawn as long as its walk can last, its figures one after another)
+					if (u.moveSteps.size() > 1)
+						m_walking[walkKey(shown->getIDInfo())] = now +
+							std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<float>(
+								(u.moveSeconds > 0 ? u.moveSeconds : 0.6f * float(u.moveSteps.size())) + 2.0f));
 					if (fight != fighting.end() && shown->getOwner() == fight->second.first.eOwner && shown->getID() == fight->second.first.iID)
 						u.battle = fight->second.second.first, u.attacking = fight->second.second.second;
 					for (int k = 0; selection && k < count && !u.selected; ++k)
@@ -1517,6 +1555,13 @@ namespace oc4::host
 						if (const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo("ART_DEF_UNIT_SIEGE_TOWER"))
 							u.siegeTower = modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
 								info->getShadowScale());
+					// (one on its way into a stack has no flag, no ring of its own: the stack's)
+					if (passing)
+					{
+						u.count = 1;
+						u.medallions.clear();
+						u.selected = false;
+					}
 				}
 			}
 

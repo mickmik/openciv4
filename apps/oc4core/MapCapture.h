@@ -10,6 +10,7 @@
 #include "Interface.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -153,6 +154,10 @@ namespace oc4::host
 		};
 		std::unordered_map<uint64_t, KnownCity> m_cities;
 		size_t m_captures = 0;
+		// The units walking, until their walk is over at the latest: one walking into a plot where
+		// another stands for the stack is drawn until then too.
+		std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> m_walking;
+		static uint64_t walkKey(const IDInfo& unit) { return uint64_t(uint32_t(unit.eOwner)) << 32 | uint32_t(unit.iID); }
 		std::unordered_map<const void*, int> m_modelByArt;
 		std::unordered_map<std::string, int> m_modelByPath;
 	};
