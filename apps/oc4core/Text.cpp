@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <format>
+#include <optional>
 #include <vector>
 
 namespace oc4::host
@@ -35,10 +36,15 @@ namespace oc4::host
 			{
 				if (s[i] != L'%' || i + 2 > s.size())
 					continue;
-				const wchar_t kind = s[i + 1];
+				// The bracketed form "%[s1_CivName]" (the original's too: its German texts, C2C's combat
+				// messages) is the same placeholder; a "%" before a tag ("50%[COLOR_REVERT]") is not one.
+				const bool bracket = s[i + 1] == L'[';
+				if (bracket && i + 2 >= s.size())
+					continue;
+				const wchar_t kind = s[i + (bracket ? 2 : 1)];
 				if (kind != L's' && kind != L'd' && kind != L'D' && kind != L'f' && kind != L'F')
 					continue;
-				size_t j = i + 2;
+				size_t j = i + (bracket ? 3 : 2);
 				int index = 0;
 				while (j < s.size() && std::iswdigit(s[j]))
 					index = index * 10 + (s[j++] - L'0');
@@ -71,6 +77,12 @@ namespace oc4::host
 						underscore |= s[k++] == L'_';
 					if (underscore)
 						j = k;
+				}
+				if (bracket)
+				{
+					if (j >= s.size() || s[j] != L']')
+						continue;
+					++j;
 				}
 				out.push_back({ i, j, kind, index, form });
 				i = j - 1;
@@ -264,6 +276,30 @@ namespace oc4::host
 				}
 			}
 			text += entry[i];
+		}
+
+		// An argument inside a tag ("[LINK=%s1_UnitType]", C2C's links) goes in as it is first,
+		// so that the tag is whole when it is expanded.
+		{
+			std::wstring whole;
+			size_t from = 0;
+			for (const auto& p : scan(text))
+			{
+				const size_t open = text.rfind(L'[', p.begin);
+				const size_t shut = p.begin ? text.rfind(L']', p.begin - 1) : std::wstring::npos;
+				const size_t next = text.find_first_of(L"[]", p.end);
+				if (open == std::wstring::npos || (shut != std::wstring::npos && shut > open) || next == std::wstring::npos || text[next] != L']')
+					continue;
+				const Value& v = value(p.index);
+				whole.append(text, from, p.begin - from);
+				if (v.kind == Value::Kind::Text)
+					whole += v.s;
+				else if (v.kind != Value::Kind::None)
+					whole += std::to_wstring(v.kind == Value::Kind::Int ? v.i : static_cast<long long>(v.f));
+				from = p.end;
+			}
+			if (from)
+				text = whole + text.substr(from);
 		}
 
 		std::wstring out;

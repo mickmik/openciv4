@@ -365,6 +365,12 @@ target_link_libraries(upnp_text_test PRIVATE oc4_options)
 add_test(NAME upnp_text COMMAND upnp_text_test)
 set_target_properties(upnp_text_test PROPERTIES FOLDER "tests")
 
+add_executable(text_markup_test tests/text_markup_test.cpp apps/oc4core/Text.cpp)
+target_include_directories(text_markup_test PRIVATE apps/oc4core)
+target_link_libraries(text_markup_test PRIVATE oc4_options)
+add_test(NAME text_markup COMMAND text_markup_test)
+set_target_properties(text_markup_test PROPERTIES FOLDER "tests")
+
 add_executable(new_game_settings_test tests/new_game_settings_test.cpp)
 target_include_directories(new_game_settings_test PRIVATE apps/oc4core)
 target_link_libraries(new_game_settings_test PRIVATE oc4_options)
