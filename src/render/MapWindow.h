@@ -83,6 +83,9 @@ namespace oc4::render
 		// An edit box of the screens has the keys: what is typed (Backspace '\b', Enter '\r',
 		// Esc '\x1b') waits for takeUiTyped, and the game's hotkeys are left alone.
 		void setUiTextFocus(bool focus);
+		// A screen of the interface alone is up (an advisor: setRenderInterfaceOnly): the game's
+		// messages and their icons on the map are not drawn, nor clicked through it
+		void setWorldHidden(bool hidden);
 		std::wstring takeUiTyped();
 		// Text typed as the keyboard types it (a scripted menu's 'text').
 		void typeText(const std::string& utf8);

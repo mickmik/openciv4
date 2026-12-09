@@ -1399,6 +1399,9 @@ if _walls:
 			if (const std::wstring typed = window.takeUiTyped(); !typed.empty())
 				screens.attr("typeIntoEdit")(typed);
 			window.setUiTextFocus(screens.attr("editFocused")().cast<bool>());
+			// (a screen that asks for the interface alone, as the advisors do: the original draws
+			// no world under it, so neither the messages' icons in it nor the messages)
+			window.setWorldHidden(screens.attr("worldHidden")().cast<bool>());
 		}
 		catch (py::error_already_set& e)
 		{
