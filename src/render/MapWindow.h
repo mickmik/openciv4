@@ -388,6 +388,9 @@ namespace oc4::render
 		// the mouse, where the selected units would go when it is let go (a right click there).
 		// In the go-to mode (G, setGoingTo) the same without the button: the left click sends them.
 		std::optional<std::pair<int, int>> pathTarget() const;
+		// How many times the right button has been pressed to show the way: a new press wants it
+		// found again, even for the plot and units of the last one (its release took the way away).
+		unsigned pathPresses() const;
 		// The go-to mode on while playing, set each frame (false out of the turn): the way to the plot
 		// under the mouse shown without the button, and the plot help gives the odds of an attack there.
 		void setGoingTo(bool goingTo);
@@ -443,6 +446,10 @@ namespace oc4::render
 		// A left click at that pixel as the mouse makes it (scripted tests): on a popup, the
 		// screens, the action bar or the map, whichever takes it there.
 		void mouseClick(int x, int y);
+		// (a scripted game: one button pressed or let go there, the mouse moved there first)
+		void mouseButton(bool left, bool down, int x, int y);
+		// (a scripted game: whether the window shows a way now, and how many plots it has)
+		size_t pathShownPlots() const;
 		// The mouse's cursor over the window: a cursor file (.cur, .ani: the game's res/Cursors);
 		// none, the system's arrow.
 		void setCursorFile(const std::filesystem::path& file);
