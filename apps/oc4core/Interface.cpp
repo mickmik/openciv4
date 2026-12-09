@@ -766,13 +766,18 @@ namespace oc4::host
 		if (std::getenv("OC4_PLAY_LOG"))
 			std::printf("  battle %llu: %zu rounds (%d ranged), %d slices, first strikes %d/%d\n", static_cast<unsigned long long>(g_battleSerial),
 				g_battles.back().rounds.size(), def.getNumRangedRounds(), g_battles.back().slices, g_battles.back().firstStrikes[0], g_battles.back().firstStrikes[1]);
+		// (each round: ranged or not, the figures killed in it and those left, attacker / defender)
+		if (std::getenv("OC4_PLAY_LOG"))
+			for (const Battle::Round& r : g_battles.back().rounds)
+				std::printf("    round%s: killed %d/%d, alive %d/%d\n", r.ranged ? " (ranged)" : "", r.killed[0], r.killed[1], r.alive[0], r.alive[1]);
 	}
 
 	std::vector<Entities::Battle> Entities::battles()
 	{
 		const auto now = std::chrono::steady_clock::now();
 		std::lock_guard lock(g_battleMutex);
-		std::erase_if(g_battles, [&](const Battle& b) { return now > battleEnd(b); });
+		// (battleWait, on the game's thread, ends them; here only one left over for long)
+		std::erase_if(g_battles, [&](const Battle& b) { return now > battleEnd(b) + std::chrono::seconds(10); });
 		return g_battles;
 	}
 
@@ -780,7 +785,15 @@ namespace oc4::host
 	{
 		const auto now = std::chrono::steady_clock::now();
 		std::lock_guard lock(g_battleMutex);
-		std::erase_if(g_battles, [&](const Battle& b) { return now > battleEnd(b); });
+		// A battle is over when its time is up and the game has ended it (its attacker fights no
+		// more): the game counts its own updates, which slow frames make later than the clock,
+		// and its figures stay as the battle left them until then (the dead not seen again).
+		std::erase_if(g_battles, [&](const Battle& b) {
+			if (now <= battleEnd(b))
+				return false;
+			const CvUnit* attacker = ::getUnit(b.attacker);
+			return !attacker || !attacker->isFighting() || now > battleEnd(b) + std::chrono::seconds(10);
+		});
 		if (g_battles.empty())
 			return false;
 		if (now - g_lastSlice < std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds)))
