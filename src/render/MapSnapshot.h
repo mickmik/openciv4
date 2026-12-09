@@ -143,6 +143,9 @@ namespace oc4::render
 		int16_t terrain = -1, feature = -1, owner = -1;
 		int16_t improvement = -1, bonus = -1, route = -1; // (the resource as the active team knows it)
 		uint8_t yields[3]{}; // food, production, commerce (YieldTypes) of a plot the active team has seen
+		// the city that may work it (CvPlot::getWorkingCity), from it: the city's screen shows the
+		// yields of these plots (worksX == 127: none)
+		int8_t worksX = 127, worksY = 0;
 		uint8_t featureVariety = 0;
 		bool water = false, hills = false, peak = false;
 		bool revealed = true, visible = true; // to the active team
@@ -171,6 +174,11 @@ namespace oc4::render
 		// attacker the game core gave a siege tower (walls, a city attack bonus), the tower before it.
 		int leader = -1, siegeTower = -1;
 		int count = 1;           // units on the plot
+		// The plot's other units, not drawn (owner, id): where they stand, so that one leaving the
+		// stack walks out of it, as the original's (a worker out of its city, past the garrison drawn).
+		std::vector<std::pair<int, int>> stacked;
+		// Walking into a stack another unit stands for: drawn only while it walks there.
+		bool passing = false;
 		float health = 1;
 		float healthBar = 0; // its health bar's length in the original's units (its strength now)
 		std::string button; // the shown unit's button art (the unit layer's icons)

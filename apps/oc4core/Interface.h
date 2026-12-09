@@ -132,6 +132,9 @@ namespace oc4::host
 				Control control = Control::RadioButtons;
 				CvWidgetDataStruct widget{ -1, -1, false, WIDGET_GENERAL };
 				bool checked = false; // checkbox; the radio item chosen
+				bool stretch = false; // a button as wide as the window (POPUP_LAYOUT_STRETCH)
+				bool centreText = false; // its text centred (DLL_FONT_CENTER_JUSTIFY), else at the left
+				int width = 0, height = 0; // a picture's size (popupAddDDS)
 			};
 			CvPopupInfo* info = nullptr; // owned (deleted through its virtual destructor, in the DLL)
 			int python = -1;             // a script's popup: its number there
@@ -347,23 +350,47 @@ namespace oc4::host
 		// The messages on the screen now (the active player's, as the original shows them at the
 		// top for their length in seconds), oldest first, each with how much of it is left to
 		// fade (1 shown, towards 0 going). Any thread.
+		// Where a message has a plot (iFlashX, iFlashY), the original flashes its icon there in its
+		// flash colour, with arrows to it at the screen's edge when it is off screen.
+		struct Flash
+		{
+			std::string icon;  // button art ("" none)
+			int color = -1;    // ColorTypes (-1 none)
+			int x = -1, y = -1; // (the game core's map plot: a mod's viewport may move while it is up)
+			bool offScreenArrows = false, onScreenArrows = false;
+			bool operator==(const Flash&) const = default;
+		};
+		// pinned: an important one (war declared, a city lost, a revolution...: the warning colour,
+		// or a major event in red), kept until the player closes it; id: to close it by.
 		struct ShownMessage
 		{
 			std::wstring text;
 			float alpha = 1;
+			Flash flash;
+			bool pinned = false;
+			uint64_t id = 0;
+			float flashAlpha = 1; // (its icon on the map stays longer than the line: 0 gone)
 		};
+		// (alpha 0: the line gone, its icon still on the map)
 		std::vector<ShownMessage> shownMessages() const;
+		// A pinned message closed (its × on the panel).
+		void dismissMessage(uint64_t id);
 		std::vector<uint32_t> minimapTerrainColors;
 
 	private:
-		void show(const std::wstring& text, int seconds);
+		void show(const std::wstring& text, int seconds, Flash flash, InterfaceMessageTypes type);
 		bool m_exiting = false;
 		struct Shown
 		{
 			std::wstring text;
 			std::chrono::steady_clock::time_point until;
 			int count = 1; // (the same message again while it is up: one line, "(x3)")
+			Flash flash;
+			bool pinned = false;
+			uint64_t id = 0;
+			std::chrono::steady_clock::time_point flashUntil;
 		};
+		uint64_t m_nextShownId = 1;
 		mutable std::mutex m_shownMutex;
 		std::deque<Shown> m_shown;
 		mutable std::vector<unsigned char> m_minimapBase;

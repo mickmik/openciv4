@@ -46,9 +46,14 @@ _profile = {
 	'player': {},
 	'clock': False, 'hours24': False,
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 2, 'uiScale': 0,
-	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 2, 'foam': 2, 'waves': 2,
+	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 0, 'foam': 0, 'waves': 1,
 	'speakers': '', 'musicPath': '', 'voice': False,
 	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True,
+	'cityStatsDetail': True, # (C2C+)
+	'buildingRealValues': True, # (C2C+)
+	'budgetHistory': True, # (C2C+)
+	'budgetAlertDrop': 20, # (C2C+; 0 = no alert)
+	'subduedAnimalsFortify': False, # (C2C+)
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
 
@@ -59,9 +64,16 @@ _LANGUAGES = ('en', 'fr', 'de', 'it', 'es')
 # quality: the profile's keys in the host's order (set_effect), their levels as they start, and
 # what the tab shows for each (English, French): its label and its levels' names.
 _EFFECTS = ('shadows', 'shadowDetail', 'corners', 'waterColour', 'foam', 'waves')
-_EFFECT_DEFAULTS = (2, 1, 2, 2, 2, 2)
+# (the water's own colour is openciv4's: off, the original's; its waves light, a sea that still moves,
+# as Thomas asked: none at all looked dead; its foam off: the original's own waves come in on the
+# shores instead, its coast wave models)
+_EFFECT_DEFAULTS = (2, 1, 2, 0, 0, 1)
 # (what the one render quality gave: high, medium, low)
-_EFFECTS_BY_QUALITY = ((2, 1, 2, 2, 2, 2), (2, 0, 0, 2, 2, 2), (0, 0, 0, 0, 0, 0))
+_EFFECTS_BY_QUALITY = ((2, 1, 2, 0, 0, 1), (2, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0))
+_WATER_EFFECTS = ('waterColour', 'foam', 'waves')
+# (the profile's version of the effects: 2 the water's own look off, 3 its foam and waves light,
+# 4 its foam off: the original's waves instead)
+_EFFECTS_VERSION = 4
 _EFFECT_TEXTS = (
 	((u'Shadows', u'None', u'Light', u'Normal', u'Strong'), (u'Ombres port\xe9es', u'Aucune', u'L\xe9g\xe8res', u'Normales', u'Fortes')),
 	((u'Shadow detail', u'Normal', u'High'), (u'Finesse des ombres', u'Normale', u'Haute')),
@@ -101,11 +113,17 @@ def _load():
 					_profile['nosound'][parts[1]] = value == '1'
 				elif parts[0] in ('graphic', 'player'):
 					_profile[parts[0]][int(parts[1])] = value == '1'
-				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
+				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify'):
 					_profile[parts[0]] = value == '1'
+				elif parts[0] == 'budgetAlertDrop':
+					_profile[parts[0]] = max(0, int(value))
 				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 					_profile[parts[0]] = int(value)
 					seen.add(parts[0])
+				elif parts[0] == 'effectsVersion':
+					seen.add('effectsVersion=' + value)
+					seen.add('effectsVersion')
+					_profile['_effectsVersion'] = int(value)
 				elif parts[0] in ('name', 'speakers', 'musicPath'):
 					_profile[parts[0]] = value
 			except (ValueError, IndexError):
@@ -116,6 +134,16 @@ def _load():
 	if 'renderQuality' in seen and not seen.intersection(_EFFECTS):
 		for key, level in zip(_EFFECTS, _EFFECTS_BY_QUALITY[max(0, min(2, _profile['renderQuality']))]):
 			_profile[key] = level
+	# (a profile saved while the water's own look started on: that look off once, as the original's;
+	# chosen again in the options after this, it stays)
+	elif seen.intersection(_EFFECTS) and _profile.get('_effectsVersion', 0) < _EFFECTS_VERSION:
+		# (once: the water's own colour off, its foam and waves light, unless already chosen above that)
+		_profile['waterColour'] = 0 if _profile.get('_effectsVersion', 0) < 2 else _profile['waterColour']
+		for key in ('foam', 'waves'):
+			_profile[key] = max(_profile[key], 1) if _profile.get('_effectsVersion', 0) >= 2 else 1
+		# (once: the foam off, the original's own waves on the shores instead)
+		if _profile.get('_effectsVersion', 0) < 4:
+			_profile['foam'] = 0
 
 
 def _save():
@@ -125,10 +153,12 @@ def _save():
 	lines = []
 	for key in ('name', 'speakers', 'musicPath'):
 		lines.append('%s=%s' % (key, _profile[key]))
-	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
+	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
+	lines.append('budgetAlertDrop=%d' % _profile['budgetAlertDrop'])
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 		lines.append('%s=%d' % (key, _profile[key]))
+	lines.append('effectsVersion=%d' % _EFFECTS_VERSION)
 	for v in _VOLUMES:
 		lines.append('volume.%s=%d' % (v, _profile['volume'][v]))
 		lines.append('nosound.%s=%d' % (v, 1 if _profile['nosound'][v] else 0))
@@ -308,6 +338,91 @@ def _keepAttackerOn():
 		return _profile['keepAttacker']
 
 
+# C2C+ (options for Caveman2Cosmos only, beyond the original; shown when C2C is the mod): the city
+# screen's stats in colour, with their change's arrow and the automatic buildings each set off under it
+# (C2C's CvMainInterface.py asks cityStatsDetail()).
+CITY_STATS_CHECKBOX = 'Oc4CityStatsCheckBox'
+
+
+def handleCityStatsClicked(args):
+	_profile['cityStatsDetail'] = bool(args[0])
+	_save()
+	return 1
+
+
+def cityStatsDetail():
+	return bool(_profile['cityStatsDetail'])
+
+
+# C2C+: a building's tooltip in one of the player's cities shows its bonuses on their own line, with what
+# they really add in the city in brackets, instead of C2C's separate "Actual" line (C2C's game core asks
+# buildingRealValues(), CvGameTextMgr::setBuildingHelp).
+BUILDING_REAL_CHECKBOX = 'Oc4BuildingRealCheckBox'
+
+
+def handleBuildingRealClicked(args):
+	_profile['buildingRealValues'] = bool(args[0])
+	_save()
+	return 1
+
+
+def buildingRealValues():
+	return bool(_profile['buildingRealValues'])
+
+
+# C2C+: the Financial Advisor's History and Allocation tabs, the budget's history kept in the save, and a line
+# in the messages when the gold per turn drops by budgetAlertDrop or more at the start of a turn (C2C's
+# CvFinanceAdvisor.py and FinanceHistory.py ask budgetHistory() and budgetAlertDrop()).
+BUDGET_HISTORY_CHECKBOX = 'Oc4BudgetHistoryCheckBox'
+BUDGET_ALERT_DROPDOWN = 'Oc4BudgetAlertDropdown'
+_BUDGET_ALERT_STEPS = (0, 10, 20, 50, 100)
+
+
+def handleBudgetHistoryClicked(args):
+	_profile['budgetHistory'] = bool(args[0])
+	_save()
+	return 1
+
+
+def handleBudgetAlertInput(args):
+	i = int(args[0])
+	_profile['budgetAlertDrop'] = _BUDGET_ALERT_STEPS[max(0, min(len(_BUDGET_ALERT_STEPS) - 1, i))]
+	_save()
+	return 1
+
+
+def budgetHistory():
+	return bool(_profile['budgetHistory'])
+
+
+def budgetAlertDrop():
+	return int(_profile['budgetAlertDrop']) if _profile['budgetHistory'] else 0
+
+
+# C2C+: a newly subdued animal fortifies (or sleeps) at once, unless it has a job no other awake animal of the
+# player already waits for (a building, a heritage, a herd), so it does not ask for orders each turn
+# (C2C's game core asks subduedAnimalsFortify(), CvOutcome::execute).
+SUBDUED_FORTIFY_CHECKBOX = 'Oc4SubduedFortifyCheckBox'
+
+
+def handleSubduedFortifyClicked(args):
+	_profile['subduedAnimalsFortify'] = bool(args[0])
+	_save()
+	return 1
+
+
+def subduedAnimalsFortify():
+	return bool(_profile['subduedAnimalsFortify'])
+
+
+def _isC2C():
+	try:
+		gc = _cpe.CyGlobalContext()
+		return gc.getInfoTypeForString('PROPERTY_EDUCATION') >= 0 and gc.getInfoTypeForString('BUILDING_EDUCATION_INTUITIVE') >= 0
+	except Exception:
+		return False
+
+
 # The effects' pull downs on the graphics tab: kept in the profile and taken at once.
 _EFFECT_DROPDOWN = 'Oc4Effect%dDropdownBox'
 
@@ -485,7 +600,7 @@ class _UserProfile(object):
 
 	# the map's toggles by the minimap, as they start
 	def getGrid(self): return False
-	def getMap(self): return False
+	def getMap(self): return bool(oc4host.ui_bare_map()) # (the bare map on: C2C's button shows it)
 	def getYields(self): return False
 	def getScores(self): return True
 
@@ -587,10 +702,20 @@ class CyGTabCtrl(object):
 		self._tabs.append((n, _text(szLabel)))
 		_schedule()
 
-	def attachVBox(self, parent, name): self._node('vbox', parent, name)
+	def attachVBox(self, parent, name):
+		self._node('vbox', parent, name)
+		if str(parent) == 'OtherPanelHBox' and str(name) == 'ClockVBox':
+			self._ownOptions('OtherPanel') # (under the Other tab's columns, a block of its own)
 	def attachHBox(self, parent, name):
-		# (openciv4's own option, on the Game tab above the language)
-		if str(parent) == 'GamePanelCenter' and str(name) == 'LangHBox':
+		self._node('hbox', parent, name)
+
+	def _ownOptions(self, parent):
+		"""openciv4's own options, not the original's: on the Other tab under its columns (the Game
+		tab stays as the original's)."""
+		box = self._node('vbox', parent, 'Oc4OwnVBox')
+		self._node('label', box.name, 'Oc4OwnLabel').text = u'OPENCIV4'
+		parent = box.name
+		if True:
 			self.attachCheckBox(parent, WASD_PAN_CHECKBOX, u'Pan the map with W A S D (Ctrl+Shift+W turns it off)', 'oc4options', 'handleWasdPanClicked',
 				WASD_PAN_CHECKBOX, _wasdPanOn())
 			self.setToolTip(WASD_PAN_CHECKBOX, u'Holding W, A, S or D on its own moves the map, as the arrows do. Their own hotkeys '
@@ -614,7 +739,44 @@ class CyGTabCtrl(object):
 				WIDE_TECH_CHECKBOX, _profile['wideTech'])
 			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
 				u'and is a little higher, so that it needs no scroll bar at its side. Off, it is the original\'s 1024 x 768.')
-		self._node('hbox', parent, name)
+		if _isC2C():
+			box = self._node('vbox', 'OtherPanel', 'Oc4C2CPlusVBox')
+			self._node('label', box.name, 'Oc4C2CPlusLabel').text = u'C2C+'
+			self.attachCheckBox(box.name, CITY_STATS_CHECKBOX, u'City stats in colour, with their effects under them', 'oc4options', 'handleCityStatsClicked',
+				CITY_STATS_CHECKBOX, _profile['cityStatsDetail'])
+			self.setToolTip(CITY_STATS_CHECKBOX, u'In the city screen\'s stats (crime, pollution, disease, education...), each value is '
+				u'green, yellow or red by how much of its effects it set off, and its change per turn shows an arrow, green when it '
+				u'goes the good way. Under each stat, the automatic buildings it set off in the city, with the value they start at '
+				u'and their effects; they leave the building list. Off, the stats are as in C2C.')
+			self.attachCheckBox(box.name, BUILDING_REAL_CHECKBOX, u'Building tooltips: real values in brackets', 'oc4options', 'handleBuildingRealClicked',
+				BUILDING_REAL_CHECKBOX, _profile['buildingRealValues'])
+			self.setToolTip(BUILDING_REAL_CHECKBOX, u'In one of your cities, a building\'s tooltip shows its bonuses on their own line, '
+				u'with the total the city would receive (resources nearby, worked tiles...), followed in brackets by what they really '
+				u'add to this city, after its modifiers and your sliders. If it replaces buildings working there, what the city '
+				u'loses from them is in brackets after the Replaces line: the two add up to the real change. Bonuses whose '
+				u'condition the city does not meet are greyed. Its trade route bonuses show theirs too. Off, the tooltip is as in '
+				u'C2C, with a separate Actual line.')
+			self.attachCheckBox(box.name, BUDGET_HISTORY_CHECKBOX, u'Budget history', 'oc4options', 'handleBudgetHistoryClicked',
+				BUDGET_HISTORY_CHECKBOX, _profile['budgetHistory'])
+			self.setToolTip(BUDGET_HISTORY_CHECKBOX, u'The Financial Advisor (F2) gets two more tabs: History, your gold per turn '
+				u'turn by turn with what changed and why, city by city; and Allocation, to try the sliders and see the exact '
+				u'result before applying it. The budget is recorded at the start of each of your turns and kept in the save. '
+				u'Off, the Financial Advisor is as in C2C.')
+			steps = list(_BUDGET_ALERT_STEPS)
+			value = _profile['budgetAlertDrop']
+			current = steps.index(value) if value in steps else 2
+			self.attachDropDown(box.name, BUDGET_ALERT_DROPDOWN, u'',
+				[u'Budget alert: off'] + [u'Budget alert: a drop of %d gold per turn' % n for n in steps[1:]],
+				'oc4options', 'handleBudgetAlertInput', BUDGET_ALERT_DROPDOWN, current)
+			self.setToolTip(BUDGET_ALERT_DROPDOWN, u'At the start of your turn, a line in the messages when your gold per turn '
+				u'went down by this much or more since your last turn, with its main cause (needs Budget history).')
+			self.attachCheckBox(box.name, SUBDUED_FORTIFY_CHECKBOX, u'Subdued animals start fortified', 'oc4options', 'handleSubduedFortifyClicked',
+				SUBDUED_FORTIFY_CHECKBOX, _profile['subduedAnimalsFortify'])
+			self.setToolTip(SUBDUED_FORTIFY_CHECKBOX, u'An animal you subdue (or a captive you take) is fortified at once '
+				u'(asleep if it cannot fortify), so it does not ask for orders every turn. It stays awake only for a job '
+				u'none of your other animals can do, awake or fortified: a building missing in one of your cities (a tale, '
+				u'a zoo, an enclosure...; military standards and mascots do not count), a heritage, or a herd it can found '
+				u'now. Wake it up as any unit. Off, as in C2C, every subdued animal waits for orders.')
 	def attachPanel(self, parent, name): self._node('panel', parent, name)
 	def attachScrollPanel(self, parent, name): self._node('vbox', parent, name)
 	def attachSpacer(self, parent): self._node('spacer', parent, '')
@@ -742,7 +904,7 @@ def _screen():
 
 # ---------------------------------------------------------------- laying it out
 
-_ROW = {'label': 20, 'checkbox': 22, 'radio': 22, 'dropdown': 26, 'button': 28, 'edit': 26, 'hslider': 18, 'hsep': 10,
+_ROW = {'label': 22, 'checkbox': 28, 'radio': 28, 'dropdown': 26, 'button': 28, 'edit': 26, 'hslider': 18, 'hsep': 10,
 	'spacer': 8, 'image': 4, 'vsep': 0}
 _GAP = 3
 _PAD = 8
@@ -784,10 +946,18 @@ def _height(n, w):
 	return h + 2 * pad
 
 
+def _grows(n):
+	"""Whether a box takes height left over: it says so, or a box it holds does (the game tab's
+	outer box holds its growing panel)."""
+	if 'LAYOUT_SIZE_VEXPANDING' in n.flags:
+		return True
+	return n.kind in ('vbox', 'form') and any(_grows(c) for c in n.children)
+
+
 def _natural(n):
 	"""A label's own width (CF_LABEL_DEFAULTSIZE, as BUG asks for its pull downs' titles)."""
 	try:
-		return oc4screens._textWidth(u'<font=2>' + n.text + u'</font>', _cpe.FontTypes.GAME_FONT) + 8
+		return oc4screens._textWidth(u'<font=3>' + n.text + u'</font>', _cpe.FontTypes.GAME_FONT) + 8
 	except Exception:
 		return 8 * len(n.text) + 8
 
@@ -798,7 +968,8 @@ def _shares(n, w):
 	fixed = dict((c.id, 12) for c in n.children if c.kind in ('vsep', 'spacer'))
 	if len(n.children) > 1:
 		for c in n.children:
-			if c.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in c.flags:
+			if c.kind == 'label' and ('CF_LABEL_DEFAULTSIZE' in c.flags or any(d.kind == 'dropdown' and 'LAYOUT_LEFT' in d.flags for d in n.children)):
+				# (a label beside a pull down set at the left, as the language's: as wide as its words)
 				fixed[c.id] = min(_natural(c), w / 2)
 			# (a column of such labels, beside what they name: as wide as the widest)
 			elif c.kind == 'vbox' and c.children and all(r.kind == 'label' and 'CF_LABEL_DEFAULTSIZE' in r.flags for r in c.children):
@@ -815,6 +986,16 @@ def _place(screen, n, x, y, w, h):
 	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	font = _cpe.FontTypes.GAME_FONT
 	if k == 'hbox':
+		if n.children and all(c.kind == 'button' for c in n.children):
+			# (a row of buttons, as the original's Restore Defaults and Exit: each as wide as its
+			# words, together in the middle when the box says so, else from the left)
+			widths = [_buttonWidth(c.text) for c in n.children]
+			total = sum(widths) + 8 * (len(widths) - 1)
+			cx = x + max(0, (w - total) / 2) if 'LAYOUT_HCENTER' in n.flags else x
+			for c, cw in zip(n.children, widths):
+				_place(screen, c, cx, y, cw, _height(c, cw))
+				cx += cw + 8
+			return
 		rows = _rows(n, w)
 		cx = x
 		for c, cw in zip(n.children, _shares(n, w)):
@@ -833,31 +1014,46 @@ def _place(screen, n, x, y, w, h):
 		pad = _PAD if k == 'panel' else 0
 		if k == 'panel':
 			screen.addPanel(name, u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_IN)
+		heights = [_height(c, w - 2 * pad) for c in n.children]
+		# (the height left over goes to what grows, LAYOUT_SIZE_VEXPANDING, as the original's: the
+		# game tab's panel fills the window, its language and buttons at the foot)
+		grows = [i for i, c in enumerate(n.children) if _grows(c)]
+		extra = h - 2 * pad - sum(heights) - _GAP * max(0, len(heights) - 1)
+		if grows and extra > 0:
+			for i in grows:
+				heights[i] += extra / len(grows)
 		cy = y + pad
-		for c in n.children:
-			ch = _height(c, w - 2 * pad)
+		for c, ch in zip(n.children, heights):
 			_place(screen, c, x + pad, cy, w - 2 * pad, ch)
 			cy += ch + _GAP
 		return
 	if k == 'label':
-		screen.setLabel(name, 'Background', u'<font=2>' + n.text + u'</font>', 1 << 0, x, y + 2, 0, font, general, -1, -1)
+		screen.setLabel(name, 'Background', u'<font=3>' + n.text + u'</font>', 1 << 0, x, y + 1, 0, font, general, -1, -1)
 	elif k in ('checkbox', 'radio'):
-		screen.addCheckBoxGFC(name, '', '', x, y, 20, 20, general, -1, -1, '')
+		# (the theme's check box, a box with a cross when on, its text in the normal font beside it)
+		screen.addCheckBoxGFC(name, '', '', x + 2, y + 6, 16, 16, general, -1, -1, '')
 		w_ = screen._s.get(name)
 		if w_ is not None:
 			w_.state = bool(n.value)
-		screen.setText(name + 'L', 'Background', u'<font=2>' + n.text + u'</font>', 1 << 0, x + 26, y + 2, 0, font, general, -1, -1)
+			w_.style = 'GFC_Control_StandardCheckBox_Style'
+		screen.setText(name + 'L', 'Background', u'<font=3>' + n.text + u'</font>', 1 << 0, x + 26, y + 3, 0, font, general, -1, -1)
 		if n.tip:
 			w_ = screen._s.get(name)
 			if w_ is not None:
 				w_.help = n.tip
 	elif k == 'button':
-		screen.setButtonGFC(name, n.text, '', x, y, min(w, 220), 26, general, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
+		screen.setButtonGFC(name, n.text, '', x, y, min(w, _buttonWidth(n.text)), 26, general, -1, -1, _cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
 	elif k == 'edit':
 		screen.addEditBoxGFC(name, x, y, min(w, 260), 24, general, -1, -1, font)
 		screen.setEditBoxString(name, n.text)
 	elif k == 'dropdown':
 		dw = min(w, 260)
+		if 'LAYOUT_LEFT' in n.flags:
+			# (as wide as its longest entry, at the left of its place: the language's)
+			try:
+				dw = min(dw, max(int(oc4screens._textWidth(u'<font=3>' + i + u'</font>', _cpe.FontTypes.GAME_FONT)) for i in n.items) + 44)
+			except Exception:
+				pass
 		if 'LAYOUT_RIGHT' in n.flags:
 			x += w - dw
 		screen.addDropDownBoxGFC(name, x, y, dw, general, -1, -1, font)
@@ -908,12 +1104,19 @@ def relayout():
 	# (the size the script asked for, setSize, kept on the display)
 	w, h = min(ctrl._size[0], RW), min(ctrl._size[1], RH)
 	x0, y0 = (RW - w) / 2, max(0, (RH - h) / 2)
-	screen.addPanel('OptBack', u'', u'', True, False, x0, y0, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
-	screen.setLabel('OptTitle', 'Background', u'<font=3b>' + ctrl._title + u'</font>', 1 << 2, x0 + w / 2, y0 + 10, 0,
+	# (the theme's standard window, as the original's: its title bar with the title at its left in
+	# the theme's dark brown, its inside and frame under it)
+	for name, wy, wh, style in (('OptBack', _TITLE_H, h - _TITLE_H, _WINDOW_INNER), ('OptFrame', _TITLE_H, h - _TITLE_H, _WINDOW_FRAME),
+			('OptTitleBar', 0, _TITLE_H, _WINDOW_TITLE)):
+		screen.addPanel(name, u'', u'', True, False, x0, y0 + wy, w, wh, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+		_styled(screen, name, style)
+	screen.setLabel('OptTitle', 'Background', u'<font=3>' + _DARK + ctrl._title + u'</color></font>', 1 << 0, x0 + 12, y0 + 3, 0,
 		_cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
-	# the tabs: each as wide as its label, in as many rows as they need (BUG's 14 do not fit one),
-	# each row stretched across the window
-	y = _tabRows(screen, ctrl, x0 + 10, y0 + 38, w - 20)
+	# the tabs: each as wide as its label, from the left, in as many rows as they need (BUG's 14
+	# do not fit one), the theme's line under them
+	y = _tabRows(screen, ctrl, x0 + 12, y0 + _TITLE_H + 10, w - 24)
+	screen.addPanel('OptTabLine', u'', u'', True, False, x0 + 12, y - 4, w - 24, 4, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+	_styled(screen, 'OptTabLine', _TAB_BASELINE)
 	form = ctrl._tabs[min(ctrl._tab, len(ctrl._tabs) - 1)][0]
 	_place(screen, form, x0 + 14, y + 6, w - 28, h - (y + 6 - y0) - 14)
 
@@ -921,23 +1124,38 @@ def relayout():
 _TAB_HEIGHT = 28
 
 
+def _buttonWidth(text):
+	try:
+		return int(oc4screens._textWidth(u'<font=3>' + text + u'</font>', _cpe.FontTypes.GAME_FONT)) + 36
+	except Exception:
+		return 10 * len(text) + 36
+
+
 def _tabWidth(label):
 	try:
-		return oc4screens._textWidth(label, _cpe.FontTypes.GAME_FONT) + 24
+		return int(oc4screens._textWidth(u'<font=3>' + label + u'</font>', _cpe.FontTypes.GAME_FONT)) + 26
 	except Exception:
-		return 9 * len(label) + 24
+		return 10 * len(label) + 26
+
+
+_TITLE_H = 26
+_WINDOW_INNER = '@GFC_Control_DefaultWindow_Style|GFC_CtrlTheme_Bitmap_Control_Window_Skin_Inner_Default'
+_WINDOW_TITLE = '@|SF_CtrlTheme_Civ4_Control_Window_Skin_Standard_TitleBar_Full_Default'
+_WINDOW_FRAME = '@SF_CtrlTheme_Civ4_Control_Window_Standard_InFrameBorder_Normal_Style|GFC_CtrlTheme_Bitmap_Control_Border_Skin_Full_Default'
+_TAB_SKIN = '@GFC_CtrlTheme_Bitmap_Control_Tab_SkinStyle_Top_Begin_BaseLevel_Single|GFC_CtrlTheme_Bitmap_Control_Tab_Skin_Full_'
+_TAB_BASELINE = '@GFC_CtrlTheme_Bitmap_Control_Tab_SkinStyle_Top_Begin_BaseLevel_Single|GFC_CtrlTheme_Bitmap_Control_Tab_Skin_Baseline_Default'
+_DARK = u'<color=40,28,16>' # (the theme's dark brown, the title's and the tabs' words)
+
+
+def _styled(screen, name, style):
+	w = screen._s.get(name)
+	if w is not None:
+		w.style = style
 
 
 def _tabRows(screen, ctrl, x, y, width):
-	"""Lays the tab buttons out in rows; returns where the row under the last one would start."""
-	n = len(ctrl._tabs)
-	tw = width / max(1, n)
-	if all(_tabWidth(label) <= tw - 4 for form, label in ctrl._tabs):
-		# (all fit alike in one row: one row of equal tabs, the game's own options screen)
-		for i, (form, label) in enumerate(ctrl._tabs):
-			screen.setButtonGFC('OptTab%d' % i, label, '', x + i * tw, y, tw - 4, _TAB_HEIGHT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1,
-				_cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
-		return y + _TAB_HEIGHT + 4
+	"""Lays the tabs out in rows, each as wide as its word, the theme's tab (the one shown lighter);
+	returns where the row under the last one would start."""
 	rows, row, used = [], [], 0
 	for i, (form, label) in enumerate(ctrl._tabs):
 		tw = _tabWidth(label)
@@ -945,20 +1163,22 @@ def _tabRows(screen, ctrl, x, y, width):
 			rows.append(row)
 			row, used = [], 0
 		row.append((i, label, tw))
-		used += tw + 4
+		used += tw + 1
 	if row:
 		rows.append(row)
+	general = _cpe.WidgetTypes.WIDGET_GENERAL
 	for r in rows:
-		natural = sum(tw for i, label, tw in r) + 4 * (len(r) - 1)
-		extra = (width - natural) / max(1, len(r)) if len(rows) == 1 or r is not rows[-1] else 0
 		cx = x
 		for i, label, tw in r:
-			bw = tw + extra
-			screen.setButtonGFC('OptTab%d' % i, label, '', cx, y, bw, _TAB_HEIGHT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1,
-				_cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
-			cx += bw + 4
-		y += _TAB_HEIGHT + 4
-	return y
+			back = 'OptTabBack%d' % i
+			screen.addPanel(back, u'', u'', True, False, cx, y, tw, _TAB_HEIGHT, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+			_styled(screen, back, _TAB_SKIN + ('Select' if i == ctrl._tab else 'Default'))
+			# (the click: on the tab's word, as wide as the tab)
+			screen.setText('OptTab%d' % i, 'Background', u'<font=3>' + _DARK + label + u'</color></font>', 1 << 2, cx + tw / 2, y + 4, 0,
+				_cpe.FontTypes.GAME_FONT, general, -1, -1)
+			cx += tw + 1
+		y += _TAB_HEIGHT
+	return y + 4
 
 
 def handleInput(args):

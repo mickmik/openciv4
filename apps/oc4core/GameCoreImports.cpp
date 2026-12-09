@@ -14,6 +14,10 @@
 #include <system_error>
 #include <unistd.h>
 #include <vector>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach-o/dyld.h>
+#endif
 
 // The game core is linked directly here: the host calls it by its symbols, and it answers the few
 // Windows questions it asks through the compatibility layer in gamecore/compat/posix.
@@ -45,8 +49,53 @@ namespace oc4::host
 		namespace fs = std::filesystem;
 		const fs::path own = modGameCoreFile(modAssets);
 		std::error_code ec;
+#ifdef __APPLE__
+		// Started again for the mod's core: dyld read the library path at launch, so it goes back to
+		// what it was, for the programs this one starts (another mod from the menu). Once only: a
+		// second start that still has another core says so in loadGameCore rather than looping.
+		if (std::getenv("OC4_MOD_GAME_CORE"))
+		{
+			const char* before = std::getenv("OC4_MOD_DYLD_LIBRARY_PATH");
+			if (before && *before)
+				setenv("DYLD_LIBRARY_PATH", before, 1);
+			else
+				unsetenv("DYLD_LIBRARY_PATH");
+			unsetenv("OC4_MOD_DYLD_LIBRARY_PATH");
+			unsetenv("OC4_MOD_GAME_CORE");
+			return;
+		}
+#endif
 		if (!fs::is_regular_file(own, ec) || sameFile(own, runningGameCore()))
 			return;
+#ifdef __APPLE__
+		// The game core is linked as @rpath/<name>: the same program, started again in place with the
+		// mod's Assets folder first in DYLD_LIBRARY_PATH, links the mod's (dyld honours it for a program
+		// without the hardened runtime, as a local build is).
+		char exe[4096];
+		uint32_t size = sizeof(exe);
+		if (_NSGetExecutablePath(exe, &size) != 0)
+			return;
+		const fs::path program = fs::canonical(exe, ec);
+		if (ec)
+			return;
+		std::vector<std::string> args{ program.string() };
+		for (int i = 1; i < *_NSGetArgc(); ++i)
+			args.push_back((*_NSGetArgv())[i]);
+		std::vector<char*> argv;
+		for (std::string& a : args)
+			argv.push_back(a.data());
+		argv.push_back(nullptr);
+		const std::string folder = fs::absolute(modAssets, ec).string();
+		const char* before = std::getenv("DYLD_LIBRARY_PATH");
+		setenv("OC4_MOD_DYLD_LIBRARY_PATH", before ? before : "", 1);
+		setenv("DYLD_LIBRARY_PATH", (before && *before ? folder + ":" + before : folder).c_str(), 1);
+		setenv("OC4_MOD_GAME_CORE", own.string().c_str(), 1);
+		std::fflush(stdout);
+		std::printf("\nthe mod's own game core: starting again with %s\n", own.string().c_str());
+		std::fflush(stdout);
+		execv(argv[0], argv.data());
+		std::fprintf(stderr, "[oc4core] cannot start again with the mod's game core (%s)\n", std::strerror(errno));
+#endif
 #ifdef __linux__
 		// (once: a second start that still has another core says so below rather than looping)
 		if (std::getenv("OC4_MOD_GAME_CORE"))

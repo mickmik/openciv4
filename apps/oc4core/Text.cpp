@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <format>
+#include <optional>
 #include <vector>
 
 namespace oc4::host
@@ -35,10 +36,15 @@ namespace oc4::host
 			{
 				if (s[i] != L'%' || i + 2 > s.size())
 					continue;
-				const wchar_t kind = s[i + 1];
+				// The bracketed form "%[s1_CivName]" (the original's too: its German texts, C2C's combat
+				// messages) is the same placeholder; a "%" before a tag ("50%[COLOR_REVERT]") is not one.
+				const bool bracket = s[i + 1] == L'[';
+				if (bracket && i + 2 >= s.size())
+					continue;
+				const wchar_t kind = s[i + (bracket ? 2 : 1)];
 				if (kind != L's' && kind != L'd' && kind != L'D' && kind != L'f' && kind != L'F')
 					continue;
-				size_t j = i + 2;
+				size_t j = i + (bracket ? 3 : 2);
 				int index = 0;
 				while (j < s.size() && std::iswdigit(s[j]))
 					index = index * 10 + (s[j++] - L'0');
@@ -71,6 +77,12 @@ namespace oc4::host
 						underscore |= s[k++] == L'_';
 					if (underscore)
 						j = k;
+				}
+				if (bracket)
+				{
+					if (j >= s.size() || s[j] != L']')
+						continue;
+					++j;
 				}
 				out.push_back({ i, j, kind, index, form });
 				i = j - 1;
@@ -266,6 +278,30 @@ namespace oc4::host
 			text += entry[i];
 		}
 
+		// An argument inside a tag ("[LINK=%s1_UnitType]", C2C's links) goes in as it is first,
+		// so that the tag is whole when it is expanded.
+		{
+			std::wstring whole;
+			size_t from = 0;
+			for (const auto& p : scan(text))
+			{
+				const size_t open = text.rfind(L'[', p.begin);
+				const size_t shut = p.begin ? text.rfind(L']', p.begin - 1) : std::wstring::npos;
+				const size_t next = text.find_first_of(L"[]", p.end);
+				if (open == std::wstring::npos || (shut != std::wstring::npos && shut > open) || next == std::wstring::npos || text[next] != L']')
+					continue;
+				const Value& v = value(p.index);
+				whole.append(text, from, p.begin - from);
+				if (v.kind == Value::Kind::Text)
+					whole += v.s;
+				else if (v.kind != Value::Kind::None)
+					whole += std::to_wstring(v.kind == Value::Kind::Int ? v.i : static_cast<long long>(v.f));
+				from = p.end;
+			}
+			if (from)
+				text = whole + text.substr(from);
+		}
+
 		std::wstring out;
 		size_t pos = 0;
 		for (const auto& p : scan(text))
@@ -381,5 +417,66 @@ namespace oc4::host
 			}
 		}
 		return values;
+	}
+
+	size_t TextManager::addMissingFromFile(const std::string& content, const std::string& language)
+	{
+		const auto inner = [](std::string_view in, std::string_view name) -> std::optional<std::string_view> {
+			const std::string open = "<" + std::string(name) + ">", close = "</" + std::string(name) + ">";
+			const size_t a = in.find(open);
+			if (a == std::string_view::npos)
+				return std::nullopt;
+			const size_t b = in.find(close, a + open.size());
+			if (b == std::string_view::npos)
+				return std::nullopt;
+			return in.substr(a + open.size(), b - a - open.size());
+		};
+		// (ISO-8859-1: a byte is its code point; the five XML entities)
+		const auto decode = [](std::string_view in) {
+			std::wstring out;
+			for (size_t i = 0; i < in.size(); ++i)
+			{
+				if (in[i] == '&')
+					for (const auto& [entity, c] : { std::pair{ "&amp;", L'&' }, { "&lt;", L'<' }, { "&gt;", L'>' }, { "&quot;", L'"' }, { "&apos;", L'\'' } })
+						if (in.substr(i).starts_with(entity))
+						{
+							out += c;
+							i += std::char_traits<char>::length(entity) - 1;
+							goto next;
+						}
+				out += wchar_t(static_cast<unsigned char>(in[i]));
+			next:;
+			}
+			return out;
+		};
+		size_t added = 0;
+		const std::string_view all(content);
+		for (size_t at = all.find("<TEXT>"); at != std::string_view::npos; at = all.find("<TEXT>", at + 6))
+		{
+			const size_t end = all.find("</TEXT>", at);
+			if (end == std::string_view::npos)
+				break;
+			const std::string_view entry = all.substr(at, end - at);
+			const auto tag = inner(entry, "Tag");
+			if (!tag || tag->empty() || m_entries.contains(decode(*tag)))
+				continue;
+			auto text = inner(entry, language);
+			if (!text)
+				text = inner(entry, "English");
+			if (!text)
+				continue;
+			std::wstring gender = L"N", plural = L"false", body = decode(*text);
+			if (const auto t = inner(*text, "Text"))
+			{
+				body = decode(*t);
+				if (const auto g = inner(*text, "Gender"))
+					gender = decode(*g);
+				if (const auto p = inner(*text, "Plural"))
+					plural = decode(*p);
+			}
+			m_entries[decode(*tag)] = { body, gender, plural };
+			++added;
+		}
+		return added;
 	}
 }

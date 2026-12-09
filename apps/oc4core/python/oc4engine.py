@@ -125,11 +125,14 @@ _cpe.CyFractal.FracVals = FracVals
 
 # Input enums: the host raises no input events yet, the values only need to differ.
 class NotifyCode(object):
-	# in the order the original engine registers them (values assumed to count up from 0)
+	# The values as Caveman2Cosmos's Python lists them (Utilities/HandleInputUtil.py's NOTIFY_CODES,
+	# 0-21: 16 key down, 17 key up, 19 movie done) and reads them as numbers (CvMainInterface,
+	# CvWonderMovieScreen, Pedia). It names 12 "mouse move / flyout item selected" and skips 13.
 	NOTIFY_CLICKED, NOTIFY_DBL_CLICKED, NOTIFY_FOCUS, NOTIFY_UNFOCUS, NOTIFY_CURSOR_MOVE_ON, NOTIFY_CURSOR_MOVE_OFF, \
 	NOTIFY_CHARACTER, NOTIFY_SCROLL_UP, NOTIFY_SCROLL_DOWN, NOTIFY_NEW_HORIZONTAL_STOP, NOTIFY_NEW_VERTICAL_STOP, \
 	NOTIFY_LISTBOX_ITEM_SELECTED, NOTIFY_FLYOUT_ITEM_SELECTED, NOTIFY_MOUSEMOVE, NOTIFY_MOUSEWHEELUP, NOTIFY_MOUSEWHEELDOWN, \
-	NOTIFY_LINKEXECUTE, NOTIFY_MOVIE_DONE, NOTIFY_SLIDER_NEWSTOP, NOTIFY_TABLE_HEADER_SELECTED = range(20)
+	NOTIFY_KEY_DOWN, NOTIFY_KEY_UP, NOTIFY_LINKEXECUTE, NOTIFY_MOVIE_DONE, NOTIFY_SLIDER_NEWSTOP, \
+	NOTIFY_TABLE_HEADER_SELECTED = range(22)
 
 
 class MouseFlags(object):

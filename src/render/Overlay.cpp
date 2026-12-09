@@ -60,7 +60,7 @@ namespace oc4::render
 
 		// The characters of marked up text and the runs of their styles.
 		std::wstring parseMarkup(std::wstring_view s, float size, bool bold, const std::array<float, 5>& sizes, std::vector<TextSpan>& spans,
-			std::vector<TextInline>& inlines, std::vector<std::string>& art)
+			std::vector<TextInline>& inlines, std::vector<std::string>& art, ButtonArt* buttons)
 		{
 			struct Look
 			{
@@ -139,6 +139,14 @@ namespace oc4::render
 								w = h = std::max(float(std::wcstol(lowered.c_str() + at + 5, nullptr, 10)) * l.size / 12, 4.0f);
 							else if (name.starts_with("font:"))
 								w = h * 21 / 20; // (the font's cells)
+							else if (const ButtonArt::Icon* ic = buttons ? buttons->icon(name) : nullptr; ic && ic->height > 0 && float(ic->height) <= h)
+							{
+								// (a picture no taller than the text at its own size, as the game draws
+								// it: the combat odds' bars, a row of 1 to 10 pixel wide pieces that
+								// make one bar)
+								const float scale = l.size / 14;
+								w = float(ic->width) * scale, h = float(ic->height) * scale;
+							}
 							spans.push_back({ out.size(), 1, TextStyle{ l.size, l.bold, l.italic, l.underline, 0 } });
 							inlines.push_back({ out.size(), w, h });
 							art.push_back(std::move(name));
@@ -392,6 +400,12 @@ namespace oc4::render
 			fillConvex({ { x[0], y[0] }, { x[1], y[1] }, { x[2], y[2] }, { x[3], y[3] } }, premultiplied(color, alpha));
 	}
 
+	void Overlay::polygon(const std::vector<std::array<float, 2>>& points, Color color, float alpha)
+	{
+		if (m_drawing && points.size() >= 3)
+			fillConvex(points, premultiplied(color, alpha));
+	}
+
 	void Overlay::image(uint64_t key, const std::vector<uint8_t>& bgra, uint32_t w, uint32_t h, uint64_t version, float x0, float y0, float x1, float y1,
 		float alpha)
 	{
@@ -543,7 +557,7 @@ namespace oc4::render
 			std::vector<TextSpan> spans;
 			if (markup)
 			{
-				const std::wstring plain = parseMarkup(text, size, bold, m_sizes, spans, l.inlines, l.art);
+				const std::wstring plain = parseMarkup(text, size, bold, m_sizes, spans, l.inlines, l.art, m_art);
 				l.laid = layOut(m_fonts, m_family, plain, spans, l.inlines, maxWidth);
 			}
 			else

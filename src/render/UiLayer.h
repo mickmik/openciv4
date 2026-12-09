@@ -57,6 +57,8 @@ namespace oc4::render
 		int useKeyChoice();
 		// The middle of what the keyboard has chosen.
 		std::pair<int, int> keyChoicePlace() const;
+		// The middle of an item ({-1, -1}: none such).
+		std::pair<int, int> middleOf(int item) const;
 		// A press and its release on the same item make a click.
 		void press(int x, int y, bool right);
 		std::optional<MapWindow::UiClick> release(int x, int y, bool shift, bool ctrl, bool alt);
@@ -64,7 +66,7 @@ namespace oc4::render
 		void setHelp(const std::string& text, float x, float y, float width, bool expandRight, bool expandDown);
 		// The size of a widget's font (FontTypes) as the screens draw it.
 		float textSize(int font) const { return fontSize(font); }
-		// The plot's help where the screens show theirs, over the map without a box (the game's look).
+		// The plot's help where the screens show theirs, on the theme's tooltip.
 		void drawPlotHelp(Overlay& overlay, const std::wstring& text);
 		// minimap(x0, y0, x1, y1, screen) draws the map's minimap there (screen: a screen's own, the
 		// military advisor's); leaderhead(item) a leader's head
@@ -94,6 +96,10 @@ namespace oc4::render
 		// The theme's pull down (GFC_Control_StandardComboBox_Style): its box and its button, plain
 		// and under the mouse; its open list's box, frame and chosen item.
 		std::array<Theme::Skin, 2> m_comboBox, m_comboButton;
+		// A multi list's button (the unit actions, the city's builds), as the original's: the theme's
+		// fill under its picture and its border over it, each with its glow under the mouse; disabled.
+		std::array<Theme::Skin, 2> m_itemFill, m_itemBorder;
+		Theme::Skin m_itemDisable;
 		Theme::Skin m_dropInner, m_dropBorder, m_dropSelect;
 		// The theme's scroll bars (GFC_Control_StandardScroll_Style): the shaft, up and down and
 		// across, and the grip, plain and under the mouse.

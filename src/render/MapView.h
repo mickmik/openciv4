@@ -91,6 +91,15 @@ namespace oc4::render
 			float alpha = 1;
 		};
 		void setGroundCircles(std::vector<GroundCircle> circles);
+		// The plots where a go-to path's turns end, drawn with the game's waypoint ring from now
+		// on, its arrow pointing the way the path came in (dx, dy: the last step, in plots);
+		// false: its art is missing, and nothing is drawn.
+		struct Waypoint
+		{
+			int x = 0, y = 0;
+			int dx = 0, dy = 1;
+		};
+		bool setWaypoints(std::vector<Waypoint> waypoints);
 
 		// Art that could not be loaded, once per asset.
 		const std::vector<std::string>& problems() const;

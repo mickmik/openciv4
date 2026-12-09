@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "audio/Audio.h"
 
@@ -21,6 +21,7 @@
 #include "render/MapSnapshot.h"
 
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -31,6 +32,17 @@
 
 namespace oc4::render
 {
+	// A leader's art that is a picture (.dds, .tga), not a model: C2C's static leaders.
+	inline bool isPicture(const std::string& art)
+	{
+		if (art.size() < 4)
+			return false;
+		std::string ext = art.substr(art.size() - 4);
+		for (char& c : ext)
+			c = char(std::tolower(static_cast<unsigned char>(c)));
+		return ext == ".dds" || ext == ".tga";
+	}
+
 	class MapWindow
 	{
 	public:
@@ -77,6 +89,7 @@ namespace oc4::render
 		// The keyboard's choice ends (a talk's answers changed: Return is the talk's again).
 		void clearKeyChoice();
 		void pressKey(unsigned key); // (as if typed)
+		void tapModifier(unsigned key); // Shift, Ctrl or Alt pressed and let go (as if typed, playing)
 		// W A S D pan the map as the arrows do (the letters alone, no menu up; WasdPan.h).
 		// Ctrl+Shift+W turns it off (only while on: BtS has the key too): takeWasdPanToggle has what it was changed to since last asked.
 		void setWasdPan(bool on);
@@ -128,6 +141,7 @@ namespace oc4::render
 		{
 			unsigned key = 0; // virtual-key code
 			bool shift = false, ctrl = false, alt = false;
+			bool up = false; // Shift, Ctrl or Alt let go (they come pressed and let go: the scripts hear both)
 		};
 		std::vector<KeyPress> takeKeys();
 
@@ -148,6 +162,32 @@ namespace oc4::render
 		// The game's messages to the player, at the top in the middle as the original shows them:
 		// lines with the screens' markup (UTF-8), oldest first, each with its opacity.
 		void setMessages(std::vector<std::pair<std::string, float>> messages);
+		// The same, each line in its own colour: the message's flash colour, as the original draws
+		// a message's text (markup in the text keeps its own colours).
+		struct MessageLine
+		{
+			std::string text;
+			float alpha = 1;
+			Color color{ 1, 1, 1 };
+			int x = -1, y = -1;  // its plot (-1: none): a click on the line centres the map there
+			bool pinned = false; // kept until closed: a × at its end
+			uint64_t id = 0;
+		};
+		void setMessages(std::vector<MessageLine> messages);
+		// The pinned messages the player closed since the last call.
+		std::vector<uint64_t> takeDismissedMessages();
+		// Their places on the map, as the original flashes them: the message's icon blinking over
+		// the plot in its flash colour, and (offScreenArrows) an arrow at the screen's edge
+		// pointing to it while it is off screen. alpha as the message's.
+		struct MessageFlash
+		{
+			std::string icon; // button art ("" none: a blinking ring alone)
+			Color color{ 1, 1, 1 };
+			int x = -1, y = -1;
+			bool offScreenArrows = false, onScreenArrows = false;
+			float alpha = 1;
+		};
+		void setMessageFlashes(std::vector<MessageFlash> flashes);
 
 		// A popup to answer (the game's own: what to build, what to research, ...), over the
 		// map; while it is up, clicks and keys go to it.
@@ -164,12 +204,16 @@ namespace oc4::render
 				std::string icon; // a DDS, or ",<file>,<atlas>,<column>,<row>" (64 pixel cells)
 				int group = 0;    // radio buttons and checkboxes
 				bool checked = false;
+				bool pulldown = false; // a radio item that is a drop-down's entry (its group's chosen one shows in a box)
+				bool stone = false;    // a button drawn as the theme's standard button across the window (one without a picture, as the original's)
+				bool centreText = false; // a stone button's text centred (the game menu's), else at the left (a question's Yes and No)
+				int width = 0, height = 0; // a picture's size asked for (0: our own)
 			};
 			uint64_t serial = 0; // another popup when it changes
 			std::string header;
 			std::vector<Item> items;
 			bool okButton = false;
-			bool centered = false; // in the middle of the window (the game menu's style), not at the right
+			bool centered = false; // the game menu's style: narrower, at the very top (others under the top bar)
 			bool escape = true; // Esc closes it (not the questions a turn waits for)
 		};
 		void setPopup(const PopupView* popup); // nullptr: none
@@ -377,6 +421,10 @@ namespace oc4::render
 		int textHeight(const std::string& markup, int width, int font) const;
 		// The interactive item under the mouse, -1 none.
 		int uiHovered() const;
+		// The mouse is on the map itself: not on a screen's panel, text or widget, a popup or the
+		// action bar, and no button held since a press there (the WorldBuilder's brush, which
+		// paints while the button is held, must not go through its own panels).
+		bool mouseOnMap() const;
 		// As if the mouse rested on that item (a scripted game's look at its help).
 		void hoverUi(int item);
 		// Where the camera is (for the play log): its target in plots, its distance in plots, its pitch.

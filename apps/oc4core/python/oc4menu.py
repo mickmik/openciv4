@@ -37,6 +37,13 @@ def _gc():
 	return _cpe.CyGlobalContext()
 
 
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
+
+
 def _t(key, fallback):
 	text = _cpe.CyTranslator().getText(key, ())
 	return text if text and text != key else fallback
@@ -125,6 +132,10 @@ def escape():
 
 def _draw():
 	screen = _screen()
+	if _state['page'] == 'custom':
+		_state['customOptionsScroll'] = oc4screens.scrollOffset(MENU, 'CGOptionsScroll')
+	else:
+		_state['customOptionsScroll'] = 0
 	oc4screens.reset(MENU)
 	W, H = screen.getXResolution(), screen.getYResolution()
 	screen.setDimensions(0, 0, W, H)
@@ -528,7 +539,7 @@ def _customDefaults():
 		'mapOptions': {},
 		'victories': [gc.getVictoryInfo(i).getType() for i in range(gc.getNumVictoryInfos())],
 		'options': [gc.getGameOptionInfo(i).getType() for i in range(gc.getNumGameOptionInfos()) if gc.getGameOptionInfo(i).getDefault()],
-		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(gc.getMAX_CIV_PLAYERS())],
+		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(_maxCivPlayers(gc))],
 		'touched': False,
 		'startPoints': 600,
 	}
@@ -695,7 +706,7 @@ def _customPage(screen, W, H):
 	# (the rows give way to the options below: their check boxes need perColumn rows)
 	options = _gameOptions()
 	box = 20
-	perColumn = (len(options) + 1) / 2
+	perColumn = min((len(options) + 1) / 2, 16) # (more scroll: see the options below)
 	below = 80 + perColumn * (box + 1) + 16
 	# (more rows than fit at the smallest height: as many as fit, paged with the arrows)
 	fit = max(2, (y + h - 72 - 12 - ptop - below) / 26)
@@ -811,13 +822,27 @@ def _customPage(screen, W, H):
 	avail = bbottom - otop - 8
 	columns = (len(options) * (box + 6) > avail) and 2 or 1
 	perColumn = (len(options) + columns - 1) / columns
+	# (all of them in a panel that scrolls, with the wheel or its bar, when they are more than it
+	# holds, as a mod with many options has (Caveman2Cosmos: 103))
 	oh = max(box + 1, min(box + 16, avail / max(1, perColumn)))
+	if perColumn * oh > avail:
+		oh = box + 4
+	_state['customOptionsShown'] = options
+	sx, sw = bx[1] + 8, bwidths[1] - 16
+	screen.addScrollPanel('CGOptionsScroll', u'', sx, otop - 8, sw, avail + 8, _cpe.PanelStyles.PANEL_STYLE_EMPTY)
 	for k, o in enumerate(options):
 		info = gc.getGameOptionInfo(o)
-		cx = ox + (k / perColumn) * ((bwidths[1] - 24) / columns)
-		cy = otop + (k % perColumn) * oh
-		_checkBox(screen, 'CGOption%d' % o, info.getType() in c['options'], cx, cy, box)
-		_label(screen, 'CGOptionLabel%d' % o, info.getDescription(), cx + box + 8, cy + 1, help=info.getHelp())
+		cx = (k / perColumn) * ((sw - 24) / columns)
+		cy = (k % perColumn) * oh
+		name = 'CGOption%d' % o
+		screen.addCheckBoxGFCAt('CGOptionsScroll', name, '', '', cx, cy, box, box, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1,
+			_cpe.ButtonStyles.BUTTON_STYLE_STANDARD)
+		screen.setStyle(name, 'GFC_Control_StandardCheckBox_Style')
+		screen.setState(name, info.getType() in c['options'])
+		screen.setHelpLabelAt('CGOptionLabel%d' % o, 'CGOptionsScroll', u'<font=2>%s</font>' % info.getDescription(), 1 << 0,
+			cx + box + 8, cy + 1, 0, _cpe.FontTypes.GAME_FONT, info.getHelp())
+	# (where it was scrolled to, when the page is laid out again: a box ticked, the window resized)
+	oc4screens.setScrollOffset(MENU, 'CGOptionsScroll', _state.get('customOptionsScroll', 0))
 
 	# Victories: those a single player game can have (the target score's needs one set).
 	vh = max(box + 1, min(box + 16, (bbottom - ctop - 8) / max(1, len(_victories()))))
@@ -878,7 +903,7 @@ def _keepCustom():
 		c['startPoints'] = min(999999, max(0, int(points or u'0')))
 	except (ValueError, TypeError, AttributeError):
 		pass
-	shown = set(_gameOptions())
+	shown = set(_state.get('customOptionsShown', _gameOptions())) # (those on the page)
 	c['options'] = [gc.getGameOptionInfo(o).getType() for o in range(gc.getNumGameOptionInfos())
 		if (screen.getCheckBoxState('CGOption%d' % o) if o in shown else gc.getGameOptionInfo(o).getType() in c['options'])]
 

@@ -466,14 +466,16 @@ namespace oc4::host
 		// "xml\\text\\*.xml" -> every matching asset key across all layers (a file in a higher layer
 		// replaces the same name below it), lowest layer first: the DLL adds the texts in this order
 		// and the last text of a key stays, so BtS's override the base game's and a mod's both.
-		// ('*' does not cross folders, but under modules\: a mod's modules are folders of folders,
-		// AND2's civilization packs keep their texts three deep; "modules\\*_CIV4GameText*.xml")
+		// '*' crosses folders, as the original's search goes down subfolders: a mod's modules are
+		// folders of folders (AND2's civilization packs keep their texts three deep;
+		// "modules\\*_CIV4GameText*.xml"), and C2C keeps 18 of its texts in folders under
+		// xml\GameText\ (Modules\Alt_Timelines\Megafauna\...) that "xml\\GameText\\*.xml" must find.
 		const std::string pattern = makeAssetKey(szPattern ? szPattern : "");
 		const size_t star = pattern.find_first_of("*?");
 		const std::string prefix = pattern.substr(0, star);
 		const size_t dot = pattern.rfind('.');
 		const std::string ext = dot == std::string::npos || pattern.find_first_of("*?", dot) != std::string::npos ? std::string() : pattern.substr(dot);
-		const bool deep = prefix.starts_with("modules/");
+		const bool deep = true;
 		std::set<std::string> seen;
 		for (const auto& loc : m_assets.listByLayer(ext))
 		{

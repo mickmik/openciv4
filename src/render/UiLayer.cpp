@@ -71,6 +71,9 @@ namespace oc4::render
 			m_dropBorder = m_theme.skin("SF_CtrlTheme_Civ4_Control_ComboBox_Standard_PopupBoxTableBorder_Style",
 				"GFC_CtrlTheme_Bitmap_Control_Border_Skin_Full_Default");
 			m_dropSelect = m_theme.skin(combo, "GFC_CtrlTheme_Bitmap_Control_ComboBox_Skin_PopupItem_Select");
+			m_itemFill = { m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFill_Skin"), m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemFillGlow_Skin") };
+			m_itemBorder = { m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorder_Skin"), m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemBorderGlow_Skin") };
+			m_itemDisable = m_theme.skin("", "SF_CtrlTheme_Civ4_Control_MultiList_ItemDisable_Skin");
 			constexpr std::string_view scroll = "GFC_Control_StandardScroll_Style";
 			m_shaft = { m_theme.skin(scroll, "GFC_CtrlTheme_Bitmap_Control_Scroll_Skin_VShaft_Default"),
 				m_theme.skin(scroll, "GFC_CtrlTheme_Bitmap_Control_Scroll_Skin_HShaft_Default") };
@@ -178,6 +181,14 @@ namespace oc4::render
 		return { int((it.x0 + it.x1) / 2), int((it.y0 + it.y1) / 2) };
 	}
 
+	std::pair<int, int> UiLayer::middleOf(int item) const
+	{
+		if (item < 0 || size_t(item) >= m_items.size())
+			return { -1, -1 };
+		const Item& it = m_items[size_t(item)];
+		return { int((it.x0 + it.x1) / 2), int((it.y0 + it.y1) / 2) };
+	}
+
 	bool UiLayer::inside(const Item& item, int x, int y) const
 	{
 		const float fx = float(x), fy = float(y);
@@ -265,10 +276,20 @@ namespace oc4::render
 
 	void UiLayer::drawPlotHelp(Overlay& o, const std::wstring& text)
 	{
-		const float w = m_helpWidth, h = o.richHeight(text, w - 10, m_sizes[2], false);
-		const float x = (m_helpRight ? m_helpX : m_helpX - w) + 5;
+		// (on the theme's tooltip, as the help: over the map a bare text, the combat odds most of
+		// all, could hardly be read)
+		const float w = m_helpWidth, h = o.richHeight(text, w - 20, m_sizes[2], false) + 10;
+		const float x = m_helpRight ? m_helpX : m_helpX - w;
 		const float y = std::clamp(m_helpDown ? m_helpY : m_helpY - h - 4, 0.0f, std::max(o.screenHeight() - h, 0.0f));
-		o.richBlock(text, x, y, w - 10, m_sizes[2], false, kText);
+		// (see-through: the map under it stays in sight)
+		if (!m_tooltip.empty())
+			Theme::draw(o, m_tooltip, x, y, x + w, y + h, 0.6f);
+		else
+		{
+			o.rect(x, y, x + w, y + h, kPanel, 0.55f, 5);
+			o.frame(x, y, x + w, y + h, kEdge, 0.4f, 5, 1);
+		}
+		o.richBlock(text, x + 10, y + 5, w - 20, m_sizes[2], false, kText);
 	}
 
 	const Theme::Panel* UiLayer::themedPanel(const Item& it) const
@@ -421,8 +442,44 @@ namespace oc4::render
 				icon(it.texture, x0, y0, x1, y1, alpha);
 				break;
 			case Kind::ImageButton:
+				// (flag 16: a multi list's button, framed by the theme as the original's: a dark fill,
+				// the picture inside, a thin light border with rounded corners over it, a gap between)
+				if ((it.flags & 16) && !m_itemBorder[0].empty() && w > 8)
+				{
+					const float gap = std::round(w * 0.045f), in = gap + std::round(w * 0.035f);
+					const float fx0 = x0 + gap, fy0 = y0 + gap, fx1 = x1 - gap, fy1 = y1 - gap;
+					// (the inside a little darker than the panel, as in the original; the theme's fill
+					// picture is the light one its glow adds, not a base)
+					o.rect(fx0 + 2, fy0 + 2, fx1 - 2, fy1 - 2, { 0.06f, 0.08f, 0.17f }, 0.55f * alpha, std::round(w * 0.08f));
+					const bool shown = icon(it.texture, x0 + in, y0 + in, x1 - in, y1 - in, alpha);
+					// (a disabled one dimmed; not the theme's ItemDisable picture, which drawn here as a
+					// plain blend covered the button in pale white)
+					if (!it.enabled)
+						o.rect(fx0 + 2, fy0 + 2, fx1 - 2, fy1 - 2, { 0.04f, 0.05f, 0.1f }, 0.35f * alpha, std::round(w * 0.08f));
+					Theme::draw(o, m_itemBorder[0], fx0, fy0, fx1, fy1, alpha);
+					// (flag 8, enableMultiListPulse: its glow comes and goes; under the mouse, lit)
+					const float glow = (it.flags & 8) ? 0.5f + 0.5f * float(std::sin(clock * 4)) : 0.0f;
+					const float lit = hot ? 1.0f : glow;
+					// (a soft light over it and a brighter border, not the theme's glow pictures: their
+					// Add combine drawn as a plain blend covered the picture in white)
+					if (lit > 0)
+					{
+						const float r = std::round(w * 0.08f);
+						o.rect(fx0 + 2, fy0 + 2, fx1 - 2, fy1 - 2, { 1, 0.95f, 0.8f }, 0.12f * lit * alpha, r);
+						o.frame(fx0 + 1, fy0 + 1, fx1 - 1, fy1 - 1, kHot, 0.75f * lit * alpha, r, 2);
+					}
+					if (shown || !it.texture.empty())
+						break;
+				}
 				if (icon(it.texture, x0, y0, x1, y1, alpha))
 				{
+					// (flag 8, enableMultiListPulse: it glows on and off, a recommended action)
+					if (it.flags & 8)
+					{
+						const float glow = 0.5f + 0.5f * float(std::sin(clock * 4));
+						o.rect(x0, y0, x1, y1, { 1, 0.95f, 0.7f }, 0.3f * glow * alpha, 3);
+						o.frame(x0, y0, x1, y1, kHot, (0.4f + 0.6f * glow) * alpha, 3, 2);
+					}
 					if (hot)
 						o.frame(x0, y0, x1, y1, kHot, 1, 3, 2);
 				}
@@ -597,6 +654,13 @@ namespace oc4::render
 				break;
 			case Kind::Leaderhead:
 			case Kind::Model:
+				if (it.kind == Kind::Leaderhead && isPicture(it.texture) && icon(it.texture, x0, y0, x1, y1, alpha))
+				{
+					// A leader whose art is a picture, not a model (C2C's static leaders,
+					// art/Static/Leaders/<name>.dds, made the size of the diplomacy window): the
+					// picture filling its window, as the original shows it.
+					break;
+				}
 				if (!leaderhead || !leaderhead(it))
 				{
 					// (its button, as large as fits, in the middle)

@@ -171,14 +171,6 @@ namespace oc4::host
 			types("getNumFeatureInfos", "getFeatureInfo", places.feature);
 			types("getNumImprovementInfos", "getImprovementInfo", places.improvement);
 			const int eras = gc.attr("getNumEraInfos")().cast<int>();
-			for (int e = 0; e < eras; ++e)
-			{
-				py::object era = gc.attr("getEraInfo")(e);
-				std::vector<int> sizes;
-				for (int s = 0; s < NUM_CITYSIZE_TYPES; ++s)
-					sizes.push_back(era.attr("getCitySoundscapeSciptId")(s).cast<int>());
-				places.city.push_back(std::move(sizes));
-			}
 			const int leaders = gc.attr("getNumLeaderHeadInfos")().cast<int>();
 			for (int l = 0; l < leaders; ++l)
 			{
@@ -213,6 +205,14 @@ namespace oc4::host
 		// whether the flag and the selected unit's model show (the DLL's: not in a talk, ...)
 		host.def("ui_display_flag", [] { return GC.getGame().shouldDisplayFlag(); });
 		host.def("ui_display_unit_model", [] { return GC.getGame().shouldDisplayUnitModel(); });
+		// a unit's model (NIF, KFM) as its owner's era draws it, for screens whose mod's Python has
+		// no getNIF on its art (C2C's)
+		host.def("art_unit_model", [](int owner, int id) {
+			const CvUnit* u = unitOf(owner, id);
+			const CvArtInfoUnit* art = u ? u->getArtInfo(0, CvPlayerAI::getPlayerNonInl(u->getOwner()).getCurrentEra()) : nullptr;
+			return art ? py::make_tuple(std::string(art->getNIF() ? art->getNIF() : ""), std::string(art->getKFM() ? art->getKFM() : ""))
+					   : py::make_tuple("", "");
+		});
 		host.def("ui_city_selection", [&ui] { return ui.isCitySelection(); });
 		host.def("ui_head_city", [&ui] {
 			const CvCity* c = ui.getHeadSelectedCity();
@@ -386,6 +386,14 @@ namespace oc4::host
 			const auto [x, y] = gameCorePlot({ p->getX(), p->getY() });
 			return py::make_tuple(x, y);
 		});
+		// The plot a go-to mode points at (CyInterface.getGotoPlot: Caveman2Cosmos's herd outcomes read it).
+		host.def("ui_goto_plot", [&ui] {
+			const CvPlot* p = ui.getGotoPlot();
+			if (!p)
+				return py::make_tuple(-1, -1);
+			const auto [x, y] = gameCorePlot({ p->getX(), p->getY() });
+			return py::make_tuple(x, y);
+		});
 		host.def("ui_select_unit", [&ui](int owner, int id, bool clear, bool toggle) {
 			if (CvUnit* u = unitOf(owner, id))
 				ui.selectUnit(u, clear, toggle, false);
@@ -437,7 +445,14 @@ namespace oc4::host
 			const PlayerTypes me = GC.getGame().getActivePlayer();
 			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && ui.isEndTurnMessage();
 		});
-		host.def("ui_end_turn_state", [&ui] { return int(ui.isEndTurnMessage() ? END_TURN_GO : END_TURN_OVER_HIGHLIGHT); });
+		// As the original: GO while the active player still has their turn to play, OVER once it is done (the
+		// end of turn message up). BUG's BeginActivePlayerTurn waits for GO, its endTurnReady for the rest.
+		// (The mods draw them: the base game's GO green, OVER red; C2C's GO red, OVER green.)
+		host.def("ui_end_turn_state", [&ui] {
+			const PlayerTypes me = GC.getGame().getActivePlayer();
+			const bool playing = me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).isTurnActive() && !ui.isEndTurnMessage();
+			return int(playing ? END_TURN_GO : END_TURN_OVER_HIGHLIGHT);
+		});
 		host.def("ui_should_show_research", [&ui] {
 			const PlayerTypes me = GC.getGame().getActivePlayer();
 			return me != NO_PLAYER && CvPlayerAI::getPlayerNonInl(me).getCurrentResearch() == NO_TECH && !ui.isCityScreenUp();
@@ -453,6 +468,15 @@ namespace oc4::host
 			return py::make_tuple(x, y);
 		});
 		host.def("ui_mouse_buttons", [&ui] { return py::make_tuple(ui.mouseLeft, ui.mouseRight); });
+		// (the mouse's buttons held now, wherever it is: Caveman2Cosmos's Win32.isLMB, its tech
+		// screen's drag on the bottom strip; ui_mouse_buttons are the WorldBuilder's, over the map only)
+		host.def("mouse_held", [] { return py::make_tuple(render::mouseHeld(true), render::mouseHeld(false)); });
+		// (the main interface's map modes: the yields shown on every plot, the bare map without units
+		// and improvements; the same as the game's own controls)
+		host.def("ui_toggle_yields", [&ui] { ui.toggleYieldVisibleMode(); });
+		host.def("ui_yields", [&ui] { return ui.isShowYields(); });
+		host.def("ui_toggle_bare_map", [&ui] { ui.toggleBareMapMode(); });
+		host.def("ui_bare_map", [&ui] { return ui.isBareMapMode(); });
 		host.def("ui_mouse_over_map", [&ui] { return ui.mouseOverMap; });
 		host.def("ui_key", [](int which) {
 			const render::Modifiers m = render::heldModifiers();
@@ -995,6 +1019,7 @@ if _walls:
 			{
 				printPythonError(e);
 			}
+			showHelp(window, height);
 			return;
 		}
 		Interface& ui = m_utility.gameInterface();
@@ -1154,10 +1179,16 @@ if _walls:
 				window.setUi({});
 			}
 		}
-		// The help for the widget under the mouse, in the screens' help area.
+		showHelp(window, height);
+	}
+
+	void Screens::showHelp(render::MapWindow& window, int height)
+	{
+		// The help for the widget under the mouse, in the screens' help area (the menu's too).
 		if (const int hovered = window.uiHovered(); hovered != m_hovered)
 		{
 			m_hovered = hovered;
+			mouseOn(hovered >= 0 && size_t(hovered) < m_items.size() ? &m_items[size_t(hovered)] : nullptr);
 			const std::string text = hovered >= 0 && size_t(hovered) < m_items.size() ? help(m_items[size_t(hovered)]) : std::string();
 			float x = 7, y = float(height) - 172, w = 350;
 			bool right = true, down = false;
@@ -1176,6 +1207,16 @@ if _walls:
 			catch (py::error_already_set& e)
 			{
 				printPythonError(e);
+			}
+			// (the menu has no help area: by the mouse, on the side with room)
+			if (m_menu)
+			{
+				const auto [mx, my] = window.mousePosition();
+				w = 420;
+				right = mx + 16 + w <= float(window.width());
+				x = right ? float(mx) + 16 : float(mx) - 8;
+				down = my + 200 <= height;
+				y = down ? float(my) + 24 : float(my) - 8;
 			}
 			window.setUiHelp(text, x, y, w, right, down);
 		}
@@ -1329,8 +1370,10 @@ if _walls:
 				item.kind == Kind::Edit;
 			// (a text, setText, is clicked as a button is: the scripts' "EXIT"s are texts)
 			item.mainInterface = !m_menu && info.screen == m_mainId;
+			// (a label with help text of its own, setHelpLabel, is hovered for it: the custom game's options)
+			const bool ownHelp = item.kind == Kind::Label && t.size() > 23 && t[23].cast<bool>();
 			item.interactive = hitTest != HITTEST_NOHIT && (buttonLike || item.kind == Kind::Text || item.kind == Kind::Movie || (info.widget >= 0 && info.widget != WIDGET_GENERAL) ||
-				(item.kind == Kind::Header && info.part <= -100)); // (a sorting table's header)
+				(item.kind == Kind::Header && info.part <= -100) || ownHelp); // (a sorting table's header)
 			item.blocks = (info.screen != m_mainId && (item.kind == Kind::Panel || item.kind == Kind::Image || item.kind == Kind::Graphic || item.kind == Kind::Leaderhead ||
 				item.kind == Kind::Model || item.kind == Kind::Movie)) ||
 				item.style == "__droplist";
@@ -1346,8 +1389,9 @@ if _walls:
 		if (!m_active)
 			return;
 		m_mouse = window.mousePosition();
-		// A movie at its end: its screen hears NOTIFY_MOVIE_DONE.
-		constexpr int kMovieDone = 17;
+		// A movie at its end: its screen hears NOTIFY_MOVIE_DONE (19, as Caveman2Cosmos's
+		// HandleInputUtil.NOTIFY_CODES and its wonder movie and Pedia screens read it).
+		constexpr int kMovieDone = 19;
 		// Keys typed into an edit box, and whether one takes them.
 		try
 		{
@@ -1362,7 +1406,22 @@ if _walls:
 		}
 		for (const std::string& file : window.takeMoviesDone())
 			if (const auto it = std::ranges::find(m_items, file, &Item::movie); it != m_items.end())
-				scriptInput(*it, kMovieDone, 0, 0, false, false, false, false);
+			{
+				// (not to a screen closed since the items were laid out: its script has forgotten
+				// it, as Caveman2Cosmos's wonder movie screen deletes its state in onClose)
+				bool shown = false;
+				try
+				{
+					for (const py::handle id : py::module_::import("oc4screens").attr("shownScreens")())
+						shown = shown || id.cast<int>() == it->screen;
+				}
+				catch (py::error_already_set& e)
+				{
+					printPythonError(e);
+				}
+				if (shown)
+					scriptInput(*it, kMovieDone, 0, 0, false, false, false, false);
+			}
 		for (const auto& click : window.takeUiClicks())
 			if (click.item < 0)
 			{
@@ -1513,6 +1572,38 @@ if _walls:
 		scriptInput(it, notify, data, column, right, shift, ctrl, alt);
 	}
 
+	void Screens::mouseOn(const Item* item)
+	{
+		// The game's screens hear the mouse come onto a widget and leave it, as the original's
+		// (NOTIFY_CURSOR_MOVE_ON, NOTIFY_CURSOR_MOVE_OFF): Caveman2Cosmos shows its tooltips then.
+		// Not the host's own screens, nor the engine's parts of a widget (a scroll bar, a pull
+		// down's list, a table's header). The same widget after the screens are laid out again
+		// is still the one the mouse is on. Only the scripts' own widgets (WIDGET_GENERAL): the
+		// others' help comes from the DLL, and the scripts take any input on them as a click
+		// (Caveman2Cosmos's WorldBuilder: its WIDGET_PYTHON buttons opened their screens hovered).
+		constexpr int kMoveOn = 4, kMoveOff = 5;
+		const auto heard = [this](const Item& it) {
+			return !m_menu && it.screen != kOptionsScreen && it.screen != kTurnLogScreen && it.screen != kDiplomacyScreen && !it.name.starts_with("OC4WB") &&
+				   it.kind != "scrollbar" && it.kind != "option" && it.kind != "header" && (it.widget < 0 || it.widget == WIDGET_GENERAL);
+		};
+		// (copies: the script may lay the screens out again)
+		const std::optional<Item> next = item && heard(*item) ? std::optional<Item>(*item) : std::nullopt;
+		if (next && m_mouseOn && m_mouseOn->screen == next->screen && m_mouseOn->name == next->name && m_mouseOn->part == next->part)
+			return;
+		const render::Modifiers held = render::heldModifiers();
+		if (m_mouseOn)
+		{
+			const Item left = *m_mouseOn;
+			m_mouseOn.reset();
+			scriptInput(left, kMoveOff, 0, 0, false, held.shift, held.ctrl, held.alt);
+		}
+		if (next)
+		{
+			m_mouseOn = next;
+			scriptInput(*next, kMoveOn, 0, 0, false, held.shift, held.ctrl, held.alt);
+		}
+	}
+
 	void Screens::scriptInput(const Item& it, int notify, int data, int column, bool right, bool shift, bool ctrl, bool alt)
 	{
 		try
@@ -1569,7 +1660,7 @@ if _walls:
 		return false;
 	}
 
-	bool Screens::keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY)
+	bool Screens::keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY, int only)
 	{
 		bool taken = false;
 		m_utility.setModifierKeys(shift, ctrl, alt);
@@ -1578,9 +1669,11 @@ if _walls:
 			py::module_ events = py::module_::import("CvEventInterface");
 			for (const int type : { 6 /*EventKeyDown*/, 7 /*EventKeyUp*/ })
 			{
+				if (only != 0 && type != only)
+					continue;
 				// (the handlers read the last six: debug, unused, Alt, Ctrl, Shift, cheats)
 				const py::object r = events.attr("onEvent")(py::make_tuple("kbdEvent", type, key, mouseX, mouseY, plotX, plotY, false, false, alt, ctrl, shift, false));
-				if (type == 6)
+				if (type == (only != 0 ? only : 6))
 					taken = !r.is_none() && PyObject_IsTrue(r.ptr()) == 1;
 			}
 		}

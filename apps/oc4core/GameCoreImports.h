@@ -23,12 +23,12 @@ namespace oc4::host
 	void setGameCoreModulePaths(const std::filesystem::path& exe, const std::filesystem::path& gameCore);
 
 	// A mod's own game core built for this platform, in its Assets folder: CvGameCoreDLL-x64.dll on
-	// Windows, libCvGameCoreDLL-x64.so on Linux (whether or not it is there).
+	// Windows, libCvGameCoreDLL-x64.so on Linux, libCvGameCoreDLL-arm64.dylib on macOS (whether or not it is there).
 	std::filesystem::path modGameCoreFile(const std::filesystem::path& modAssets);
 
 	// Off Windows the game core is linked into the program and found by its name: a mod's own
 	// (modGameCoreFile) is used by starting the program again, in place, with the mod's Assets folder
-	// first where libraries are looked for (Linux). Returns when the mod has none, when it is the one
+	// first where libraries are looked for (Linux, macOS). Returns when the mod has none, when it is the one
 	// running, or when starting again failed (the vanilla one runs, saying so). Nothing on Windows,
 	// where loadGameCore loads the mod's.
 	void useModGameCore(const std::filesystem::path& modAssets);

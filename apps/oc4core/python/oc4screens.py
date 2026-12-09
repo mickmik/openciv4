@@ -17,6 +17,7 @@
 ## screens; a click on a row of a table or a list box selects it (Ctrl adds or takes one,
 ## Shift a range) and the script hears NOTIFY_LISTBOX_ITEM_SELECTED.
 
+import os
 import time
 import oc4host
 import CvPythonExtensions as _cpe
@@ -106,7 +107,7 @@ class _Widget(object):
 	__slots__ = ('name', 'kind', 'parent', 'mode', 'x', 'y', 'z', 'w', 'h', 'style', 'pstyle', 'text', 'help', 'tex', 'tex2',
 		'wt', 'd1', 'd2', 'opt', 'flags', 'font', 'shown', 'enabled', 'state', 'hittest', 'seq', 'vertical', 'scroll', 'children',
 		'bars', 'lists', 'columns', 'rows', 'headers', 'iconw', 'iconh', 'items', 'selected', 'color', 'size', 'defw', 'defh', 'points',
-		'offset', 'extent', 'picked', 'hoffset', 'hextent', 'cells', 'sort', 'inset', 'maxChars', 'allowed')
+		'offset', 'extent', 'picked', 'hoffset', 'hextent', 'cells', 'sort', 'inset', 'maxChars', 'allowed', 'front')
 
 	def __init__(self, name, kind):
 		self.name = name
@@ -115,6 +116,7 @@ class _Widget(object):
 		self.mode = 'abs'      # abs / rel (to the parent) / flow (in the parent's layout)
 		self.x = self.y = self.w = self.h = 0
 		self.z = 0.0
+		self.front = False    # moveToFront: kept over the others when made again (C2C's tooltip)
 		self.style = ''
 		self.pstyle = 0
 		self.text = u''
@@ -193,9 +195,12 @@ class _Screen(object):
 			place = (old.seq, old.parent, siblings.index(name) if name in siblings else None)
 			self.remove(name)
 		w = _Widget(name, kind)
-		if place is None:
+		if place is None or old.front:
+			# (one the script put in front stays there when made again: C2C makes its tooltip
+			# again for each new text, which would go under the panels made since)
 			self.seq += 1
 			w.seq = self.seq
+			w.front = place is not None
 		else:
 			w.seq = place[0]
 		parent = _str(parent) if parent else None
@@ -449,6 +454,7 @@ class CyGInterfaceScreen(object):
 			_changed()
 			_screenMusic(self._s, False)
 			oc4host.screen_closed(self._s.id)
+			_screenTurnedOff(self._s)
 
 	def isActive(self):
 		return self._s.shown or self._s.main
@@ -611,6 +617,7 @@ class CyGInterfaceScreen(object):
 		if w is not None:
 			self._s.seq += 1
 			w.seq = self._s.seq if front else -self._s.seq
+			w.front = front
 			_changed()
 
 	def moveToFront(self, szName): self._restack(szName, True)
@@ -712,7 +719,9 @@ class CyGInterfaceScreen(object):
 		self.changeDDSGFC(szName, szTexture)
 
 	def attachImageButton(self, szAttachTo, szName, szTexture, eSize, eWidgetType=-1, iData1=-1, iData2=-1, bOption=False):
-		size = {0: 46, 1: 32, 2: 24, 3: 16}.get(_int(eSize, 1), 32)
+		# (BUTTON_SIZE_CUSTOM, 4: a button's own 64 px, as the Civilopedia's and the tech splash's
+		# rows of icons show them in the original; was 32, too small to read)
+		size = {0: 46, 1: 32, 2: 24, 3: 16, 4: 64}.get(_int(eSize, 1), 32)
 		w = self._image('imagebutton', szName, szAttachTo, szTexture, 0, 0, size, size, eWidgetType, iData1, iData2, 'flow')
 		w.opt = bool(bOption)
 
@@ -788,9 +797,24 @@ class CyGInterfaceScreen(object):
 		except Exception:
 			pass
 		try:
-			return info.getArtInfo(0, era, style)
+			art = info.getArtInfo(0, era, style)
 		except Exception:
 			return None
+		# (where the art has no getNIF in Python, as in C2C, the engine gives the model of the unit,
+		# or of the selected one of that type)
+		if art is not None and not hasattr(art, 'getNIF'):
+			try:
+				if pUnit is None:
+					head = _cpe.CyInterface().getHeadSelectedUnit()
+					if head is not None and head.getUnitType() == iUnit:
+						pUnit = head
+				if pUnit is None:
+					return None
+				nif, kfm = oc4host.art_unit_model(pUnit.getOwner(), pUnit.getID())
+				return _Art(nif, kfm) if nif else None
+			except Exception:
+				return None
+		return art
 
 	def addUnitGraphicGFC(self, szName, iUnit, iX, iY, iWidth, iHeight, eWidgetType=-1, iData1=-1, iData2=-1, fXRot=0, fZRot=0, fScale=1, bAnimate=True):
 		if _int(iUnit) < 0:
@@ -934,6 +958,10 @@ class CyGInterfaceScreen(object):
 	def setHelpLabel(self, szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, szHelpText):
 		self._label('label', szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, -1, -1, -1, 'abs').help = _text(szHelpText)
 
+	def setHelpLabelAt(self, szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, szHelpText):
+		"""(the engine's own: setHelpLabel placed in its parent, scrolling with a scroll panel)"""
+		self._label('label', szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, -1, -1, -1, 'rel').help = _text(szHelpText)
+
 	def modifyLabel(self, szName, szText, uiFlags):
 		w = self._s.get(szName)
 		if w is not None:
@@ -1061,7 +1089,7 @@ class CyGInterfaceScreen(object):
 			return
 		while len(w.lists) <= int(listId):
 			w.lists.append([])
-		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None])
+		w.lists[int(listId)].append([_str(szTexture), _int(eWidgetType), _int(iData1), _int(iData2), bool(bOption), None, False])
 		_changed()
 
 	def clearMultiList(self, szName):
@@ -1079,7 +1107,16 @@ class CyGInterfaceScreen(object):
 			pass
 
 	def selectMultiList(self, szName, iListID): pass
-	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId): pass
+	def enableMultiListPulse(self, szName, bEnable, listId, iIndexId):
+		# (the button glows on and off: C2C's recommended unit actions, its active filters)
+		w = self._s.get(szName)
+		try:
+			b = w.lists[int(listId)][int(iIndexId)]
+			if b[6] != bool(bEnable):
+				b[6] = bool(bEnable)
+				_changed()
+		except (AttributeError, IndexError, TypeError):
+			pass
 
 	# ---------------------------------------------------------------- tables
 
@@ -1452,6 +1489,52 @@ _mouse = [0, 0]
 
 def setMouse(x, y):
 	_mouse[0], _mouse[1] = int(x), int(y)
+	if not _win32[0]:
+		_win32[0] = True
+		_engineWin32()
+
+
+_win32 = [False]
+
+
+def _engineWin32():
+	"""Caveman2Cosmos's Win32 (its game core's hooks on the game's window: the mouse's place and
+	buttons, for its tooltips and its tech screen's drag) has no window to hook off Windows: the
+	mouse there is the engine's."""
+	cls = getattr(_cpe, 'Win32', None)
+	if cls is None or os.name == 'nt':
+		return
+	def buttons():
+		try:
+			return oc4host.mouse_held()
+		except Exception:
+			return (False, False)
+	try:
+		cls.getCursorPos = staticmethod(lambda: _Point(_mouse[0], _mouse[1]))
+		cls.isLMB = staticmethod(lambda: bool(buttons()[0]))
+		cls.isRMB = staticmethod(lambda: bool(buttons()[1]))
+		# (the wheel: each listener gets the notches turned since it last asked; the tech
+		# screen scrolls by them)
+		def register():
+			_wheelNext[0] += 1
+			_wheelListeners[_wheelNext[0]] = 0.0
+			return _wheelNext[0]
+		def unregister(handle):
+			_wheelListeners.pop(handle, None)
+		def diff(handle):
+			d = _wheelListeners.get(handle, 0.0)
+			if handle in _wheelListeners:
+				_wheelListeners[handle] = 0.0
+			return d
+		cls.registerMouseWheelListener = staticmethod(register)
+		cls.unregisterMouseWheelListener = staticmethod(unregister)
+		cls.getMouseWheelDiff = staticmethod(diff)
+	except Exception:
+		pass
+
+
+_wheelListeners = {}   # Win32's mouse wheel listeners: handle -> notches not yet asked for
+_wheelNext = [0]
 
 
 _sized = [False]       # whether the window has said its size (setResolution)
@@ -1529,6 +1612,15 @@ def _origin(s):
 	return (max(0, min(x, _resolution[0] - w)), max(0, min(y, _resolution[1] - h)))
 
 
+# Table styles whose rows are not 24 high (the theme's .Size_CellHeight / .CellHeight).
+# Styles whose theme sets GFC_CF_TOPLAYER on the control and that the scripts use for help: GFC
+# draws such a control over every other, whatever was made after it and whatever screen is
+# up (C2C's tooltip, PythonToolTip.py). Their widgets come last in the display list.
+_TOP_LAYER = frozenset(('Table_Help_Style', 'Table_Help_Alt_Style'))
+
+_CELL_HEIGHTS = {'Table_EmptyScroll_Style': 18, 'Table_Help_Style': 22, 'Table_Help_Alt_Style': 22}
+
+
 def _clipTo(clip, rect):
 	"""The part of a rectangle inside a clip (None: no clip)."""
 	if clip is not None:
@@ -1552,6 +1644,16 @@ def _textHeight(text, width, font=1):
 
 
 _BAR = 16   # a scroll bar's width
+
+
+class _Art(object):
+	"""A model's files, as an art info gives them (getNIF, getKFM)."""
+	def __init__(self, nif, kfm):
+		self._nif, self._kfm = nif, kfm
+	def getNIF(self):
+		return self._nif
+	def getKFM(self):
+		return self._kfm
 
 
 def _scrolls(w, x0, y0, x1, y1, fileId, step, out, sideways=False):
@@ -1676,15 +1778,24 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 			if height and (by + bh <= y or by >= y + height):
 				continue
 			out.append((base + ((listId << 16) | index,), 'imagebutton', bx, by, bx + bw, by + bh, box, w.style, u'', b[5] if b[5] and b[5] != '-' else b[0],
-				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq))
+				'', 1, 16 | (8 if b[6] else 0), False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq)) # (16: a multi list's, framed by the theme)
 		return
 	if kind == 'table':
 		# (the theme's cell height, GFC_Control_Size_ListItem; taller for a table whose cells have pictures)
 		pictures = [1 for row in w.rows for cell in row.values() if cell and cell[1]]
-		rowHeight = max(24, w.iconh) if pictures else 24
+		# (the theme's own for the styles that set one: Civ4Theme_Custom's .Size_CellHeight / .CellHeight;
+		# C2C's unit panel, Table_EmptyScroll_Style, has 18 and holds all its lines with it)
+		cellHeight = _CELL_HEIGHTS.get(w.style, 24)
+		rowHeight = max(cellHeight, w.iconh) if pictures else cellHeight
 		# (its rows scroll under its headers, in its box)
 		box = _clipTo(clip, (x, y, x + width, y + height)) if height else clip
 		top = y
+		# (a help table, C2C's tooltip: on its theme's skin, the original's blue tooltip box; the
+		# other tables draw none)
+		if w.style in ('Table_Help_Style', 'Table_Help_Alt_Style'):
+			bottom = y + (height or rowHeight * (len(w.rows) + (1 if w.headers else 0)))
+			out.append((base + (-2,), 'panel', x, y, x + width, bottom, clip, '@%s|GFC_CtrlTheme_Bitmap_Control_Table_Skin_Inner_Default' % w.style,
+				u'', '', '', 0, 0, False, True, 0, None, -1, -1, -1, False, w.z, w.seq))
 		if w.headers:
 			cx = x
 			for ci, c in enumerate(w.columns):
@@ -1735,8 +1846,14 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 	if kind == 'multiline' and w.mode != 'flow' and width > 0 and height > 0:
 		# (in a box of its own: clipped there, and it scrolls when it is longer)
 		w.extent = _textHeight(w.text, width, w.font)
+		# (longer than its box: the scroll bar takes its right side, and the text wraps before it,
+		# not under it)
+		textWidth = width
+		if w.extent > height and width > _BAR * 2:
+			textWidth = width - _BAR - 2
+			w.extent = _textHeight(w.text, textWidth, w.font)
 		_scrolls(w, x, y, x + width, y + height, s.id, _LIST_ROW, out)
-		out.append((base + (-1,), kind, x, y - w.offset, x + width, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + width, y + height)),
+		out.append((base + (-1,), kind, x, y - w.offset, x + textWidth, y - w.offset + max(height, w.extent), _clipTo(clip, (x, y, x + textWidth, y + height)),
 			w.style if w.style else w.pstyle, w.text, w.tex, w.tex2, w.font, w.flags, w.state, w.enabled, w.hittest, w.color, w.wt, w.d1, w.d2, w.opt,
 			w.z, w.seq))
 		return
@@ -1767,20 +1884,44 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 	if kind == 'edit' and _editFocus[0] == (s.id, w.name):
 		text = text + u'|' # (the caret: typed into)
 	out.append((base + (-1,), kind, x, y, x + width, y + height, clip, w.style if w.style else w.pstyle, text, w.tex, w.tex2, w.font, flags,
-		w.state, w.enabled, w.hittest, color, w.wt, w.d1, w.d2, w.opt, w.z, w.seq))
+		w.state, w.enabled, w.hittest, color, w.wt, w.d1, w.d2, w.opt, w.z, w.seq, bool(w.help)))
 	if w.children:
 		inner, left, top = clip, x, y
 		scrolls = kind == 'panel' and w.scroll and width > 0 and height > 0
 		if scrolls:
 			inner, left, top = _clipTo(clip, (x, y, x + width, y + height)), x - w.hoffset, y - w.offset
+		elif kind == 'panel' and width > 0 and height > 0 and w.parent and getattr(s.widgets.get(w.parent), 'scroll', False):
+			# (a panel inside a scrolling one is a window on what it holds: C2C's tech tree pins
+			# each era's backdrop to the screen in a panel as wide as the era, which shows it only
+			# while the era is in view; without the cut every era's backdrop lay on the first's)
+			inner = _clipTo(clip, (x, y, x + width, y + height))
+		elif kind == 'imagebutton' and width > 0 and height > 0:
+			# (an image button cuts what is attached to it at its edges, as the original's: C2C's
+			# tech boxes put their progress bar 8 pixels past the box's foot, of which only the
+			# part inside shows, a thin line)
+			inner = _clipTo(clip, (x, y, x + width, y + height))
 		first = len(out)
 		childFlow = [left + 4, top + 4 + (18 if w.text else 0), w.vertical, max(0, width - 8), left + 4]
 		for c in w.children:
 			cw = s.widgets.get(c)
 			if cw is not None:
 				_display_widget(s, cw, left + w.inset, top + w.inset, inner, childFlow, out)
+		# (what a widget holds stays over it when it is moved to the front after them: C2C's
+		# tech tree brings each tech box forward once its big icon is in it, which hid the icon
+		# in researched boxes and showed it faintly through the open ones)
+		if w.seq > 0:
+			out[first:] = [i if i[22] >= w.seq else i[:22] + (w.seq,) + i[23:] for i in out[first:]]
 		if scrolls:
 			held = [i for i in out[first:] if i[1] != 'scrollbar']
+			# (one too low for its own scroll bar's two arrows shows the first row it holds whole,
+			# and scrolls by rows: C2C's city tab filters, a row of 30-pixel buttons from 1 in a
+			# scroll panel 17 high, just above the list it lays out under them)
+			row = min([i[5] for i in held]) - y if held else 0
+			if height < 2 * _BAR and height < row <= 4 * _BAR:
+				grown = _clipTo(clip, (x, y, x + width, y + row))
+				out[first:] = [i[:6] + (grown,) + i[7:] if i[1] != 'scrollbar' and i[6] == inner else i for i in out[first:]]
+				held = [i for i in out[first:] if i[1] != 'scrollbar']
+				height = row
 			# (the margin below and right of what it holds only once that overflows: a strip of
 			# buttons as big as its panel, the WorldBuilder's load/save one, has no scroll bars)
 			extent = max([i[5] for i in held] + [childFlow[1]]) - top
@@ -1824,7 +1965,9 @@ def display():
 			ox, oy = _origin(s)
 			covers.append((ox, oy, ox + s.dims[2] + _stretch(s)[0], oy + s.dims[3] + _stretch(s)[1]))
 	under = lambda i: any(i[2] < r[2] and i[4] > r[0] and i[3] < r[3] and i[5] > r[1] for r in covers)
-	# (the main interface first, then the screens in the order they were shown: the newest on top)
+	# (the main interface first, then the screens in the order they were shown: the newest on top;
+	# a widget of a top layer style, the help tables, over all of them: _TOP_LAYER)
+	topLayer = []
 	for s in sorted(_screens.values(), key=lambda s: (not s.main, s.shownAt, s.id)):
 		if not (s.main or s.shown):
 			continue
@@ -1836,8 +1979,16 @@ def display():
 			w = s.widgets.get(name)
 			if w is not None:
 				_display_widget(s, w, ox, oy, None, [ox, oy, True, 0, 0], items)
-		# farther first (GFC's z: smaller is nearer), then in the order they came
-		items.sort(key=lambda i: (-i[21], i[22]))
+		# farther first (GFC's z: smaller is nearer), then in the order they came; a screen's own
+		# widget moved to the front (C2C's tooltip, placed at z 0) over all the rest, nearer z or
+		# not. (Not one inside a panel: C2C's tech tree brings each tech box forward, and its
+		# name and icons must stay over it.)
+		front = set([n for n, w in s.widgets.items() if w.front and not w.parent])
+		items.sort(key=lambda i: (i[0][1] in front, -i[21], i[22]))
+		top = set([n for n, w in s.widgets.items() if w.style in _TOP_LAYER])
+		if top:
+			topLayer.extend([i for i in items if i[0][1] in top])
+			items = [i for i in items if i[0][1] not in top]
 		if s.main and covers:
 			items = [i for i in items if i[1] != 'flag' or not under(i)]
 		out.extend(items)
@@ -1851,6 +2002,7 @@ def display():
 			l, t, r, b = s.minimap
 			out.append(((s.id, '__minimap', -1), 'minimap', l + ox, t + oy, r + ox, b + oy, None, '__screenmap', u'', '', '', 0, 0, False, True, 0, None,
 				-1, -1, -1, False, 0, 0))
+	out.extend(topLayer)
 	_dropList(out)
 	return out
 
@@ -1908,7 +2060,12 @@ def _textWidth(text, font=-1):
 
 def wheel(x, y, delta, shift=False):
 	"""The mouse wheel over something that scrolls scrolls it, three rows a notch (sideways with
-	Shift, or when it only scrolls so); whether it did."""
+	Shift, or when it only scrolls so); whether it did. A screen listening to the wheel itself
+	(Caveman2Cosmos's tech screen, Win32.getMouseWheelDiff) gets it instead."""
+	if _wheelListeners and [o for o in _screens.values() if o.shown and not o.main]:
+		for h in _wheelListeners.keys():
+			_wheelListeners[h] += delta / 120.0
+		return True
 	for (x0, y0, x1, y1, fileId, name, step, down, across) in reversed(_areas):
 		if x0 <= x < x1 and y0 <= y < y1:
 			by = -int(delta * 3 * step / 120)
@@ -2145,6 +2302,20 @@ def escapeTop():
 	return False
 
 
+def scrollOffset(fileId, name):
+	"""How far a scroll panel is scrolled (the engine's own menu keeps it when laid out again)."""
+	s = _screens.get(int(fileId))
+	w = s.get(name) if s is not None else None
+	return w.offset if w is not None else 0
+
+
+def setScrollOffset(fileId, name, offset):
+	s = _screens.get(int(fileId))
+	w = s.get(name) if s is not None else None
+	if w is not None:
+		_set(w, 'offset', max(0, int(offset)))
+
+
 def reset(fileId):
 	"""Forgets a screen's widgets (before it is laid out again for another resolution)."""
 	s = _screens.get(int(fileId))
@@ -2161,6 +2332,7 @@ def hide(fileId):
 		_forget(s)
 		_changed()
 		_screenMusic(s, False)
+		_screenTurnedOff(s)
 
 
 def _isNone(o):
@@ -2181,6 +2353,27 @@ def _screenTurnedOn(s):
 		_turnedOnEarly[:] = [s.id]
 		return
 	_tellTurnedOn(s.id)
+
+
+def _screenTurnedOff(s):
+	"""A screen closed: the original tells the scripts which is active again, the screen still
+	up on top, else none (CvScreensInterface.toggleSetNoScreens: the main interface).
+	Caveman2Cosmos sends the keys to the screen it thinks is active: one left there after it
+	closed (the wonder movie at a turn's start, an advisor) failed on each key."""
+	if s.main or not _sized[0]:
+		return
+	up = [o for o in _screens.values() if o.shown and not o.main]
+	try:
+		import CvScreensInterface
+		if up:
+			_tellTurnedOn(max(up, key=lambda o: o.shownAt).id)
+		else:
+			fn = getattr(CvScreensInterface, 'toggleSetNoScreens', None)
+			if fn is not None:
+				fn()
+	except Exception:
+		import traceback
+		traceback.print_exc()
 
 
 def _tellTurnedOn(id):
@@ -2269,6 +2462,19 @@ class CyAudioGame(object):
 		return 0
 
 
+_scoreboard = [True, False] # visible, minimised (CyInterface)
+
+class _NoPlot(object):
+	"""A plot object for no plot, as the original's CyPlot(NULL): getX() and getY() are -1."""
+	def isNone(self): return True
+	def getX(self): return -1
+	def getY(self): return -1
+	def __getattr__(self, name):
+		if name.startswith('__'):
+			raise AttributeError(name)
+		return lambda *args, **kwargs: 0
+
+
 class CyInterface(object):
 	"""The interface's state the scripts read: the host's (selection, dirty bits, city screen)."""
 
@@ -2327,6 +2533,16 @@ class CyInterface(object):
 
 	def getLengthSelectionList(self): return oc4host.ui_selection_length()
 	def mirrorsSelectionGroup(self): return oc4host.ui_mirrors_selection_group()
+
+	def getGotoPlot(self):
+		# The original gives a plot object even when there is none (its getX() is then -1):
+		# Caveman2Cosmos's herd outcomes (CvOutcomeInterface.canBuild...Bonus) test getX() > -1.
+		x, y = oc4host.ui_goto_plot()
+		if x >= 0:
+			p = _cpe.CyMap().plot(x, y)
+			if not _isNone(p):
+				return p
+		return _NoPlot()
 
 	def getSelectionPlot(self):
 		x, y = oc4host.ui_selection_plot()
@@ -2400,7 +2616,7 @@ class CyInterface(object):
 
 	def getEndTurnState(self): return _cpe.EndTurnButtonStates(oc4host.ui_end_turn_state())
 	def shouldDisplayEndTurn(self): return oc4host.ui_end_turn_message()
-	def shouldDisplayEndTurnButton(self): return True
+	def shouldDisplayEndTurnButton(self): return oc4host.ui_turn_active() and not oc4host.ui_city_screen_up() # (the original's: gone once the turn is ended, waiting on the others; none on the city screen)
 	def shouldDisplayWaitingOthers(self): return not oc4host.ui_turn_active()
 	def shouldDisplayWaitingYou(self): return False
 	def shouldDisplayReturn(self): return False
@@ -2416,15 +2632,21 @@ class CyInterface(object):
 	def checkFlashUpdate(self): return False
 	def checkFlashReset(self, ePlayer): pass
 
-	def isScoresVisible(self): return True
-	def isScoresMinimized(self): return False
-	def toggleScoresMinimized(self): pass
-	def toggleScoresVisible(self): pass
+	# (the scoreboard shown, and shown minimised: the interface's toggles, Caveman2Cosmos's
+	# score button; the scores drawn again after each)
+	def isScoresVisible(self): return _scoreboard[0]
+	def isScoresMinimized(self): return _scoreboard[1]
+	def toggleScoresMinimized(self):
+		_scoreboard[1] = not _scoreboard[1]
+		self.setDirty(_cpe.InterfaceDirtyBits.Score_DIRTY_BIT, True)
+	def toggleScoresVisible(self):
+		_scoreboard[0] = not _scoreboard[0]
+		self.setDirty(_cpe.InterfaceDirtyBits.Score_DIRTY_BIT, True)
 	def isOOSVisible(self): return False
 	def isNetStatsVisible(self): return False
-	def isYieldVisibleMode(self): return False
-	def toggleYieldVisibleMode(self): pass
-	def toggleBareMapMode(self): pass
+	def isYieldVisibleMode(self): return bool(oc4host.ui_yields())
+	def toggleYieldVisibleMode(self): oc4host.ui_toggle_yields()
+	def toggleBareMapMode(self): oc4host.ui_toggle_bare_map()
 	def isFocused(self): return False
 	def isFocusedWidget(self): return False
 	def isInAdvancedStart(self): return False
@@ -2671,7 +2893,7 @@ _cpe.CyUserProfile.setClockJustTurnedOn = lambda self, b: None
 _cpe.CyUserProfile.getGraphicOption = lambda self, i: False
 # (the map's toggles by the minimap, as they start: no grid, no bare map, no yields, the scores shown)
 _cpe.CyUserProfile.getGrid = lambda self: False
-_cpe.CyUserProfile.getMap = lambda self: False
+_cpe.CyUserProfile.getMap = lambda self: bool(oc4host.ui_bare_map()) # (C2C's bare map button shows this)
 _cpe.CyUserProfile.getYields = lambda self: False
 _cpe.CyUserProfile.getScores = lambda self: True
 
@@ -2999,11 +3221,23 @@ class CyDiplomacy(object):
 _cpe.CyDiplomacy = CyDiplomacy
 
 
+# Pictures the original EXE's own screens draw, where a mod's art defines leave them out (C2C's
+# CIV4ArtDefines_Interface.xml has no DIPLOMACY_NEW_BACKGROUND): the base game's path.
+_ART_BASE = {'DIPLOMACY_NEW_BACKGROUND': 'Art/Interface/Screens/Diplomacy/DiplomacyScreenHACK02.dds'}
+_artPaths = {}
+
+
 def _art(name):
-	try:
-		return _str(_cpe.CyArtFileMgr().getInterfaceArtInfo(name).getPath())
-	except Exception:
-		return ''
+	"""An interface picture's path (looked up once: a mod's "not found" logged once, not at
+	every talk)."""
+	path = _artPaths.get(name)
+	if path is None:
+		try:
+			path = _str(_cpe.CyArtFileMgr().getInterfaceArtInfo(name).getPath())
+		except Exception:
+			path = ''
+		path = _artPaths[name] = path or _ART_BASE.get(name, '')
+	return path
 
 
 _diploOpen = set()  # the item lists the player opened in this talk ('their', 'our')

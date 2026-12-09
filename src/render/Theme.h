@@ -61,6 +61,14 @@ namespace oc4::render
 			Middle middle = Middle::Stretch;
 			bool sides = true;     // the edges are drawn
 			bool section[4]{ true, true, true, true }; // its left, top, right, bottom columns / rows drawn
+			// A whole picture's way across and down (no margins): stretched, tiled (CENTER_TILE,
+			// SECTION_HTILE), or at its size at the start, middle or end (SECTION_HFIXED,
+			// _CENTER, _RIGHT; VFIXED, _CENTER, _BOTTOM): the tech tree's stars, moon and grass.
+			enum class Place : uint8_t
+			{
+				Stretch, Tile, Start, Middle, End
+			};
+			Place across = Place::Stretch, down = Place::Stretch;
 			Color fill{};          // Middle::Fill
 			float fillAlpha = 0;
 			// Tinted by the panel's own inner colour (FactorColor GFC_Control_Panel_Color_Inner),

@@ -5,6 +5,7 @@
 #include "render/MapSnapshot.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <filesystem>
@@ -30,14 +31,25 @@ namespace oc4::render
 			if (const auto loc = m_assets.locate(key))
 				bytes = m_assets.read(*loc);
 			// (one of the theme's, "resource/temp/civ4_title_small.dds": in the Resource beside a
-			// layer's Assets, as the game menu's title)
+			// layer's Assets, as the game menu's title; the game's own before a mod's, as the original
+			// reads such a path from the game's folder: a C2C game's menu shows Beyond the Sword's title)
 			else if (key.starts_with("resource/"))
-				for (const auto& root : m_assets.layerRoots())
-					if (std::error_code ec; std::filesystem::is_regular_file(root.parent_path() / file, ec))
+				for (const bool modded : { false, true })
+				{
+					for (const auto& root : m_assets.layerRoots())
 					{
-						bytes = readWholeFile(root.parent_path() / file);
-						break;
+						const bool inMod = root.parent_path().parent_path().filename() == "Mods";
+						if (inMod != modded)
+							continue;
+						if (std::error_code ec; std::filesystem::is_regular_file(root.parent_path() / file, ec))
+						{
+							bytes = readWholeFile(root.parent_path() / file);
+							break;
+						}
 					}
+					if (!bytes.empty())
+						break;
+				}
 			if (!bytes.empty())
 			{
 				const gfx::Image image = gfx::loadTexture(bytes); // (DDS, or the font's TGA)
@@ -233,7 +245,12 @@ namespace oc4::render
 				icon.height = p->height;
 			}
 		if (!icon.width)
+		{
+			// (OC4_UI_MISSING: the interface's pictures that cannot be read, once each)
+			if (std::getenv("OC4_UI_MISSING"))
+				std::fprintf(stderr, "[ui] picture not found: %s\n", art.c_str());
 			return nullptr;
+		}
 		if (opaque)
 			for (size_t i = 3; i < icon.bgra.size(); i += 4)
 				icon.bgra[i] = 255;

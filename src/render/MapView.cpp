@@ -885,6 +885,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		{
 			LoadedModel* model = nullptr;
 			Affine place;
+			bool passing = false; // a unit walking into a stack another stands for: seen only while it walks
 			std::vector<Affine> world;    // static instances: the final transforms
 			std::vector<uint8_t> visible; // empty: the model's own
 			std::vector<scene::Material> materials; // empty: the model's own (a forest piece's trees cut)
@@ -900,6 +901,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			bool onGround = false; // heights over the terrain (roads)
 			bool route = false;    // a road or railroad piece: trees beside it go (cutTrees)
 			bool laid = false;     // a piece laid on the terrain (rivers, roads, a farm's crops): drawn before the culture borders
+			bool wave = false;     // a coast wave (buildWaves): its textures slide on at an even pace
 			int plot = -1;         // the plot it belongs to (fog of war)
 			uint64_t unit = 0;     // a unit's figure: owner and id
 			const anim::Sequence* sequence = nullptr; // animated: what it plays (none: its idle)
@@ -1018,6 +1020,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::unordered_map<std::string, WaterAlpha> waterAlpha; // by texture
 		std::map<std::string, std::shared_ptr<const nif::File>> kfCache;
 		std::vector<Instance> features, decor, cities, units;
+		std::vector<Instance> waves; // the coast's waves (buildWaves), over the sea's water
 		std::vector<std::pair<Vec3, float>> layoutCuts; // laid-out pieces' clearings: where, radius (world units)
 		// Each city's pieces by its plot, kept while what it shows stays the same (cleared with the terrain or the art).
 		struct CityLayout
@@ -1037,6 +1040,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		};
 		std::unordered_map<uint64_t, std::deque<Motion>> motions;
 		std::unordered_map<uint64_t, Vec3> unitPositions; // the plot where each unit was last shown
+		std::unordered_map<uint64_t, UnitView> passers; // units walking into a stack, until they are there
 		// Where each unit's figure was drawn last (round its middle), for clicks on them.
 		struct FigureHit
 		{
@@ -1167,6 +1171,82 @@ float4 PSWater(WaterOut i) : SV_Target
 				renderer.draw(*ring.gpu, world, ring.model.visibility(pose.hidden), materials, kDefaultTeamColor, true);
 			}
 			return true;
+		}
+
+		// Where a go-to path's turns end (MapView::setWaypoints): the game's waypoint ring
+		// (Art/Units/Selection Effect/selection_waypoint.nif), its ticked circle turning slowly
+		// round (the file's own Rotator, 8 seconds a turn), dark inside, as the original's.
+		struct WaypointRing
+		{
+			bool tried = false, ok = false;
+			std::shared_ptr<const nif::File> file;
+			scene::Model model;
+			std::unique_ptr<GpuModel> gpu;
+			std::optional<anim::Sequence> spin;
+		} waypoint;
+		std::vector<MapView::Waypoint> waypointPlots;
+
+		void loadWaypoint()
+		{
+			waypoint.tried = true;
+			const std::string name = "art/units/selection effect/selection_waypoint.nif";
+			try
+			{
+				const auto loc = assets.locate(name);
+				if (!loc)
+					throw std::runtime_error("not found");
+				waypoint.file = std::make_shared<const nif::File>(nif::parseFile(assets.read(*loc)));
+				waypoint.model = scene::buildModel(*waypoint.file);
+				// (as the selection ring: over the ground, under what stands on it)
+				for (auto& item : waypoint.model.items)
+				{
+					item.material.blendUnsorted = true;
+					item.material.zTest = true;
+					item.material.zWrite = true;
+					item.material.alphaTest = true;
+					item.material.alphaFunc = scene::Compare::Greater;
+					item.material.alphaRef = 8;
+				}
+				waypoint.gpu = renderer.upload(waypoint.model, assets, *loc);
+				if (anim::Sequence own = anim::Sequence::embedded(waypoint.file, waypoint.model); own.channelCount() > 0)
+					waypoint.spin = std::move(own);
+				waypoint.ok = waypoint.gpu != nullptr;
+			}
+			catch (const std::exception& e)
+			{
+				problem(name + ": " + e.what());
+			}
+		}
+
+		void drawWaypoints()
+		{
+			if (waypointPlots.empty())
+				return;
+			if (!waypoint.tried)
+				loadWaypoint();
+			if (!waypoint.ok)
+				return;
+			anim::Pose pose = anim::Pose::bind(waypoint.model);
+			if (waypoint.spin)
+				waypoint.spin->apply(time, pose);
+			const auto local = waypoint.model.worldTransforms(pose.locals);
+			const auto shown = waypoint.model.visibility(pose.hidden);
+			std::vector<scene::Material> materials;
+			for (const auto& item : waypoint.model.items)
+				materials.push_back(anim::animatedMaterial(item, pose));
+			for (const auto& w : waypointPlots)
+			{
+				Vec3 at{ (float(w.x) + 0.5f) * S(), (float(w.y) + 0.5f) * S(), 0 };
+				at.x += wrapOffset(at.x);
+				// (the size of the selection ring: its circle is 154 across too)
+				// (its arrow, on the circle's +y side, turned the way the path came in)
+				const float yaw = std::atan2(-float(w.dx), float(w.dy));
+				const Affine place = placement({ at.x, at.y, 1.5f }, yaw, S() / 154.0f * 0.95f);
+				std::vector<Affine> world(local.size());
+				for (size_t k = 0; k < local.size(); ++k)
+					world[k] = place * local[k];
+				renderer.draw(*waypoint.gpu, world, shown, materials, kDefaultTeamColor, true);
+			}
 		}
 
 		// The plots the game colours in the circle style (PLOT_STYLE_CIRCLE: a worker's or a
@@ -2888,6 +2968,93 @@ float4 PSWater(WaterOut i) : SV_Target
 			decor.push_back(std::move(inst));
 		}
 
+		// The coast's waves, as the original's (Art/Terrain/Waves/CoastWave<type>_<variant>.nif, drawn
+		// with Civ4Wave.fx): one at each plot corner that has land and water around it. The type is
+		// which of the four plots around the corner are land, as bits (north-west 1, north-east 2,
+		// south-east 4, south-west 8), turned clockwise to 1 (one plot), 3 (two side by side),
+		// 5 (two corner to corner) or 7 (three); the same as the original's coast heightmap tiles
+		// (heightmap/Coasts/CoastTile<type>_<variant>.tga, whose land is where those bits say). Each
+		// model slides its crest in to the shore and back out again on its own loop (8.3 s).
+		static constexpr float kWaveSpeed = 0.6f; // the coast waves' pace, the original's 1
+		static constexpr float kWaveInset = 4; // world units: the strip's shore side that much out on the water
+		// How far, along `toLand`, a wave model placed so has its shore side from the water's edge, on
+		// the average: from each of its strip's most opaque vertices (out at sea they fade to nothing)
+		// to where the ground there comes up to the water's level.
+		float waveToShore(const LoadedModel& lm, const Affine& place, Vec3 toLand)
+		{
+			float sum = 0;
+			int count = 0;
+			for (const auto& item : lm.model.items)
+				for (const auto& v : item.vertices)
+					if ((v.color >> 24) > 128)
+					{
+						const Vec3 p = place.point(item.node >= 0 && size_t(item.node) < lm.bindWorld.size() ? lm.bindWorld[size_t(item.node)].point(v.position) : v.position);
+						float d = 0;
+						while (d < 0.6f * S() && ground(p.x + toLand.x * d, p.y + toLand.y * d) < kWaterLevel - kShoreDepth * S())
+							d += 2;
+						while (d > -0.6f * S() && ground(p.x + toLand.x * (d - 2), p.y + toLand.y * (d - 2)) >= kWaterLevel - kShoreDepth * S())
+							d -= 2;
+						sum += d, ++count;
+					}
+			return count ? sum / float(count) : 0;
+		}
+		void buildWaves()
+		{
+			waves.clear();
+			static const int kVariants[8] = { 0, 8, 0, 8, 0, 6, 0, 7 };
+			const auto land = [&](int x, int y) -> int {
+				const PlotView* q = map.plot(x, y);
+				return q ? (q->water ? 0 : 1) : -1;
+			};
+			const int cornersX = map.wrapX ? map.width : map.width + 1, cornersY = map.wrapY ? map.height : map.height + 1;
+			for (int cy = 0; cy < cornersY; ++cy)
+				for (int cx = 0; cx < cornersX; ++cx)
+				{
+					// (the plots around corner (cx, cy): north-east is (cx, cy))
+					const int nw = land(cx - 1, cy), ne = land(cx, cy), se = land(cx, cy - 1), sw = land(cx - 1, cy - 1);
+					if (nw < 0 || ne < 0 || se < 0 || sw < 0)
+						continue;
+					const int mask = nw | ne << 1 | se << 2 | sw << 3;
+					if (mask == 0 || mask == 15)
+						continue;
+					// (turned clockwise k times, a plot's bit moves to the next one: north-west to north-east)
+					const auto turn = [](int m, int k) { for (int i = 0; i < k; ++i) m = ((m << 1) | (m >> 3)) & 15; return m; };
+					for (const int type : { 1, 3, 5, 7 })
+						for (int k = 0; k < 4; ++k)
+							if (turn(type, k) == mask)
+							{
+								const int variant = 1 + int(hash(cx, cy, 53) % uint32_t(kVariants[type]));
+								LoadedModel* lm = model(std::format("Art/Terrain/Waves/CoastWave{}_{:02}.nif", type, variant), {});
+								if (!lm)
+									return;
+								// Each variant's strip lies at its own distance from the corner, made for the
+								// original's coast tile of the same name, whose shore is there; here the shore is
+								// where the ground is. Moved towards the land around the corner (none between two
+								// plots corner to corner) by how far, on the average, the strip's shore side (its
+								// vertices' alpha: 0 out at sea) is from the water's edge.
+								const float yaw = -float(k) * std::numbers::pi_v<float> / 2;
+								Vec3 at{ float(cx) * S(), float(cy) * S(), kWaterLevel };
+								Vec3 toLand{ float(ne + se - nw - sw), float(nw + ne - se - sw), 0 };
+								if (std::abs(toLand.x) + std::abs(toLand.y) > 0)
+								{
+									toLand = normalize(toLand);
+									at = at + toLand * (waveToShore(*lm, placement(at, yaw, 1), toLand) - kWaveInset);
+								}
+								Instance inst = placeStatic(lm, placement(at, yaw, 1));
+								// (each its own time: the original's coast does not wash in all at once)
+								inst.phase = unitFloat(hash(cx, cy, 59)) * 8.333f / kWaveSpeed;
+								inst.wave = true;
+								// (seen where a water plot by it has been seen)
+								const int wx = !nw ? cx - 1 : !ne ? cx : !se ? cx : cx - 1, wy = !nw ? cy : !ne ? cy : cy - 1;
+								const int W = map.width, H = map.height;
+								inst.plot = ((wx % W + W) % W) + ((wy % H + H) % H) * W;
+								waves.push_back(std::move(inst));
+								goto placed;
+							}
+				placed:;
+				}
+		}
+
 		// Rivers run along plot edges: at every plot corner the piece for the edges from it
 		// that have river, a delta where one ends at the coast.
 		void addRivers()
@@ -3590,8 +3757,22 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::unordered_set<int> cityPlots;
 			for (const CityView& c : map.cities)
 				cityPlots.insert(c.x + c.y * map.width);
+			// (and those still walking into a stack an earlier snapshot told: they walk on)
+			std::vector<const UnitView*> shownUnits;
+			std::unordered_set<uint64_t> told;
 			for (const UnitView& u : map.units)
 			{
+				shownUnits.push_back(&u);
+				if (u.passing)
+					told.insert(uint64_t(uint32_t(u.owner)) << 32 | uint32_t(u.id));
+			}
+			std::erase_if(passers, [&](const auto& p) { return told.contains(p.first) || !motions.contains(p.first); });
+			for (const auto& [key, u] : passers)
+				shownUnits.push_back(&u);
+			std::vector<std::pair<uint64_t, Vec3>> stackedAt;
+			for (const UnitView* shownUnit : shownUnits)
+			{
+				const UnitView& u = *shownUnit;
 				// DirectionTypes: north 0, clockwise in eighths. Models face -Y. (Acting at another
 				// plot: facing it.)
 				float yaw = -float(u.direction) * std::numbers::pi_v<float> / 4 + std::numbers::pi_v<float>;
@@ -3658,6 +3839,20 @@ float4 PSWater(WaterOut i) : SV_Target
 				else if (!restingSince.contains(key))
 					restingSince[key] = unitPositions.contains(key) ? time : time - 1000;
 				unitPositions[key] = center;
+				// (the stack's other units stand there too: one that leaves it later walks from there)
+				for (const auto& [owner, id] : u.stacked)
+					stackedAt.push_back({ uint64_t(uint32_t(owner)) << 32 | uint32_t(id), center });
+				// (one walking into the stack: its figures while it walks, kept for the snapshots to come)
+				if (u.passing)
+				{
+					if (!motions.contains(key))
+						continue;
+					if (shownUnit >= map.units.data() && shownUnit < map.units.data() + map.units.size())
+					{
+						UnitView& kept = passers[key] = u;
+						kept.moveSteps.clear();
+					}
+				}
 				const size_t n = u.models.size();
 				const int columns = int(std::ceil(std::sqrt(double(n))));
 				const int rows = int((n + size_t(columns) - 1) / size_t(std::max(columns, 1)));
@@ -3699,6 +3894,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					inst.phase = unitFloat(hash(u.x, u.y, int(i))) * 10;
 					inst.plot = u.x + u.y * map.width;
 					inst.unit = key;
+					inst.passing = u.passing;
 					inst.resting = u.resting;
 					inst.ranged = art.ranged;
 					// (the general fights as the first figure: it falls with the last)
@@ -3761,6 +3957,9 @@ float4 PSWater(WaterOut i) : SV_Target
 					units.push_back(std::move(inst));
 				}
 			}
+			// (where each stack's other units stand, once those walking into it have set off)
+			for (const auto& [other, at] : stackedAt)
+				unitPositions[other] = at;
 		}
 
 		// ------------------------------------------------------------ drawing
@@ -3933,7 +4132,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : map.units)
 			{
 				const int plot = u.x + u.y * map.width;
-				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size())
+				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size() || u.passing)
 					continue;
 				// (a unit fighting has no flag, nor its health light, while its battle is shown: the
 				// original's, attacker and defender, Combat Zoom on or off; seen in Wine)
@@ -4430,6 +4629,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			const auto art = std::ranges::find_if(map.effects, [&](const auto& a) { return _stricmp(a.type.c_str(), type.c_str()) == 0; });
 			if (art == map.effects.end())
 				return;
+			std::printf("effect %s %s at %d,%d (scale %.2f)\n", type.c_str(), art->nif.c_str(), x, y, art->scale);
 			const float wx = (float(x) + fx) * S(), wy = (float(y) + fy) * S();
 			addBurst(model(art->nif, ""), placement({ wx, wy, ground(wx, wy) }, 0, art->scale > 0 ? art->scale : 1));
 		}
@@ -4672,6 +4872,10 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::string node, type;
 		};
 		std::vector<KeyEffect> keyEffects;
+		// (on the node the key names, as the original attaches them there: a node the model does
+		// not have sets off nothing. C2C's lizards play a lion's clips, whose keys name the lion's
+		// feet; set off at the model's root instead, with its scale (159: the lizard's NIF is tiny,
+		// its art scale large), each step's paw prints and dust were clouds over a dozen plots.)
 		void spawnKeyEffects(const LoadedModel& lm, std::span<const Affine> world)
 		{
 			if (!showEffects)
@@ -4684,17 +4888,19 @@ float4 PSWater(WaterOut i) : SV_Target
 				const auto art = std::ranges::find_if(map.effects, [&](const auto& a) { return _stricmp(a.type.c_str(), k.type.c_str()) == 0; });
 				if (art == map.effects.end())
 					continue;
-				Affine at = world.empty() ? Affine{} : world[0];
+				std::optional<Affine> at;
 				for (size_t n = 0; n < lm.model.nodes.size() && n < world.size(); ++n)
 					if (_stricmp(lm.model.nodes[n].name.c_str(), k.node.c_str()) == 0)
 					{
 						at = world[n];
 						break;
 					}
+				if (!at)
+					continue;
 				if (art->projectile)
-					addProjectile(*art, at.translation, at.scale); // (as large as the figure that sets it off)
+					addProjectile(*art, at->translation, at->scale); // (as large as the figure that sets it off)
 				else
-					addBurst(effectModel(art->nif), at * placement({}, 0, art->scale > 0 ? art->scale : 1));
+					addBurst(effectModel(art->nif), *at * placement({}, 0, art->scale > 0 ? art->scale : 1));
 			}
 		}
 
@@ -4903,6 +5109,8 @@ float4 PSWater(WaterOut i) : SV_Target
 					}
 					motion = activeMotion(inst.unit, delay);
 				}
+				if (inst.passing && !motion)
+					continue;
 				Vec3 anchor = inst.anchor;
 				float yaw = inst.yaw;
 				// Fighting: the attacker steps up to the defender; the dead are gone.
@@ -5071,6 +5279,19 @@ float4 PSWater(WaterOut i) : SV_Target
 					materials.clear();
 					for (const auto& item : lm.model.items)
 						materials.push_back(anim::animatedMaterial(item, pose));
+					// A coast wave, as Thomas asked: slower than the original's, and never at rest. Its
+					// keys ease the crest in over 5 s and hold it there, then slide the foam out: here
+					// both slide on evenly, a texture's width each loop, the crest in to the shore and
+					// the foam back out.
+					if (inst.wave)
+					{
+						const float f = std::fmod((time + inst.phase) * kWaveSpeed / 8.333f, 1.0f);
+						for (size_t i = 0; i < materials.size() && i < lm.model.items.size(); ++i)
+						{
+							materials[i].decalUv.translation.x = lm.model.items[i].material.decalUv.translation.x + f;
+							materials[i].baseUv.translation.x = lm.model.items[i].material.baseUv.translation.x - f;
+						}
+					}
 					std::vector<uint8_t> shown = visible;
 					if (lm.embeddedMoves)
 					{
@@ -5150,6 +5371,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->shape = std::move(shape);
 			m->buildTerrain();
 			m->buildWater();
+			m->buildWaves();
 		}
 		m->updatePlots();
 		// Improvements, resources and roads first: they clear trees from the features.
@@ -5252,10 +5474,12 @@ float4 PSWater(WaterOut i) : SV_Target
 		// out at sea, seen through the sea's) and what stands in the water.
 		m->renderer.drawGroundBlended();
 		m->drawWater(frustum, options);
+		m->drawInstances(m->waves, frustum);
 		m->drawBorders(frustum, options, 2);
 		if (options.cities)
 			m->drawInstances(m->cities, frustum);
 		m->drawGroundCircles(frustum);
+		m->drawWaypoints();
 		m->figureHits.clear();
 		m->flagDraws.clear();
 		if (options.units && !options.cityScreen)
@@ -5344,7 +5568,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : m->map.units)
 			{
 				const int plot = u.x + u.y * m->map.width;
-				if (options.fog && !m->map.plots[size_t(plot)].visible)
+				if ((options.fog && !m->map.plots[size_t(plot)].visible) || u.passing)
 					continue;
 				// (a stack fighting shows no flag, nor a ring, while the battle is on: the original's)
 				if (u.battle >= 0)
@@ -5467,13 +5691,17 @@ float4 PSWater(WaterOut i) : SV_Target
 
 			// The banner: its background, the growth (upper half) and production (lower half)
 			// bars, then its outline.
-			overlay.rect(X(-52.935f), Y(0), X(75.065f), Y(-32), { 0, 0, 0 }, 0.7f, 16 * k);
+			// (from behind the star or circle, as the original's: no map seen between its points)
+			overlay.rect(X(-78), Y(0), X(75.065f), Y(-32), { 0, 0, 0 }, 0.7f, 16 * k);
 			for (const auto& [stored, rate, color, top] :
 				{ std::tuple{ c.foodStored, c.foodRate, c.foodBar, 0.0f }, std::tuple{ c.productionStored, c.productionRate, c.productionBar, -16.0f } })
 			{
 				if (stored < 0)
 					continue;
-				const float b0 = X(-21), b1 = X(60);
+				// (from where the bar's own art, CityBar_Base, begins: the population mark's
+				// middle, so they fill the whole bar as seen; from the star's edge they began
+				// inside it)
+				const float b0 = X(-52.935f), b1 = X(60);
 				const float s = std::clamp(stored, 0.0f, 1.0f), e = std::clamp(stored + rate, 0.0f, 1.0f);
 				overlay.rect(b0, Y(top - 3), b0 + (b1 - b0) * s, Y(top - 13), color, 0.75f);
 				overlay.rect(b0 + (b1 - b0) * s, Y(top - 3), b0 + (b1 - b0) * e, Y(top - 13), color, 0.35f);
@@ -5544,5 +5772,12 @@ float4 PSWater(WaterOut i) : SV_Target
 
 	const std::vector<std::string>& MapView::problems() const { return m->problems; }
 	void MapView::setGroundCircles(std::vector<GroundCircle> circles) { m->groundCircles = std::move(circles); }
+	bool MapView::setWaypoints(std::vector<Waypoint> waypoints)
+	{
+		m->waypointPlots = std::move(waypoints);
+		if (!m->waypointPlots.empty() && !m->waypoint.tried)
+			m->loadWaypoint();
+		return m->waypoint.ok;
+	}
 	void MapView::setSoundHandler(std::function<void(const std::string&, float, float)> handler) { m->onSound = std::move(handler); }
 }
