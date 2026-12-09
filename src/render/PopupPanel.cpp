@@ -181,9 +181,9 @@ namespace oc4::render
 			m_focus = m_hover;
 	}
 
-	bool PopupPanel::wheel(int x, int y, int delta, bool anywhere)
+	bool PopupPanel::wheel(int x, int y, int delta)
 	{
-		if (!active() || (!anywhere && !contains(x, y)))
+		if (!active() || !contains(x, y))
 			return false;
 		m_scroll = std::clamp(m_scroll - float(delta) / 120 * 3 * 36, 0.0f, m_scrollMax);
 		hover(x, y);
