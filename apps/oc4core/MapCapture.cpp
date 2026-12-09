@@ -31,12 +31,28 @@
 #include <cmath>
 #include <list>
 #include <numbers>
+#include <set>
+#include <string>
 
 namespace oc4::host
 {
 	namespace
 	{
 		CvPlayerAI& player(int i) { return CvPlayerAI::getPlayerNonInl(static_cast<PlayerTypes>(i)); }
+
+		// A unit art definition the engine asks for by its BtS name (the warlords, the siege
+		// tower), or null when the mod has none: asked once, as the mod's art file manager logs
+		// each miss (Caveman2Cosmos has no ART_DEF_UNIT_WARLORD_*: thousands of log lines a game).
+		const CvArtInfoUnit* namedUnitArt(const char* tag)
+		{
+			static std::set<std::string> missing;
+			if (missing.contains(tag))
+				return nullptr;
+			const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo(tag);
+			if (!info)
+				missing.insert(tag);
+			return info;
+		}
 
 		// A worker at work: the animation its build's entity event plays (CvBuildInfo's
 		// EntityEvent, its first animation path), as the first of the path's categories; -1 none.
@@ -329,6 +345,16 @@ namespace oc4::host
 			m_snapshot.models.push_back(std::move(model));
 		m_modelByArt.emplace(art, it->second);
 		return it->second;
+	}
+
+	const char* MapCapture::unitNif(const CvArtInfoUnit* info) const
+	{
+		// (C2C's Aurochs: Cow.nif wants a bizon.dds it does not have, its Cow_FX.nif the ox's
+		// texture it has; what the player sees in Civ4 is the FX one)
+		const char* shader = info->getShaderNIF();
+		if (shader && *shader && m_assets.locate(shader))
+			return shader;
+		return info->getNIF();
 	}
 
 	// CIV4AttachableInfos.xml, the engine's own too (the DLL loads none of it).
@@ -1292,6 +1318,17 @@ namespace oc4::host
 			v.visible = active == NO_TEAM || plot->isVisible(active, false);
 			if (v.revealed)
 				shownYields(*plot, i, everything, active, v.yields);
+			if (const CvCity* works = v.revealed ? plot->getWorkingCity() : nullptr)
+			{
+				const int w = GC.getMap().getGridWidth(), h = GC.getMap().getGridHeight();
+				int dx = works->getX() - plot->getX(), dy = works->getY() - plot->getY();
+				if (w > 0 && std::abs(dx) > w / 2)
+					dx -= dx > 0 ? w : -w;
+				if (h > 0 && std::abs(dy) > h / 2)
+					dy -= dy > 0 ? h : -h;
+				if (std::abs(dx) < 100 && std::abs(dy) < 100)
+					v.worksX = int8_t(dx), v.worksY = int8_t(dy);
+			}
 
 			if (const int count = plot->getNumUnits(); count > 0)
 			{
@@ -1328,6 +1365,29 @@ namespace oc4::host
 						for (const Entities::Action& a : actions)
 							if (a.unit.eOwner == unit->getOwner() && a.unit.iID == unit->getID())
 								shown = unit;
+				// The formation's figures: each art definition as many times as the unit
+				// requires it, the rest round the definitions.
+				const auto addFigures = [&](render::UnitView& u, const CvUnit& unit) {
+					const EraTypes era = player(u.owner).getCurrentEra();
+					// (one figure a unit with the single unit graphics option)
+					const int figures = gDLL->getGraphicOption(GRAPHICOPTION_SINGLE_UNIT_GRAPHICS) ? 1 : std::clamp(unit.getGroupSize(), 1, 12),
+							  definitions = unit.getGroupDefinitions();
+					std::vector<int> art;
+					for (int d = 0; d < definitions; ++d)
+						for (int r = 0; r < unit.getUnitGroupRequired(d) && int(art.size()) < figures; ++r)
+							art.push_back(d);
+					for (int k = int(art.size()); definitions > 0 && k < figures; ++k)
+						art.push_back(k % definitions);
+					for (const int d : art)
+						if (const CvArtInfoUnit* info = unit.getArtInfo(d, era))
+						{
+							u.models.push_back(modelIndex(info, unitNif(info), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
+								info->getShadowScale()));
+							s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
+							s.models[size_t(u.models.back())].battleDistance = info->getBattleDistance();
+						}
+				};
+				std::vector<std::pair<const CvUnit*, Entities::Movement>> walkers;
 				if (shown && shown->getOwner() >= 0)
 				{
 					render::UnitView& u = s.units.emplace_back();
@@ -1365,6 +1425,15 @@ namespace oc4::host
 							u.actionEffect = a.effect;
 						}
 					u.count = seenCount;
+					// (the others: where they are, and their walk up to here, now seen: hidden, it is not
+					// walked again when one is drawn later)
+					for (int k = 0; k < count; ++k)
+						if (const CvUnit* any = plot->getUnitByIndex(k); seen(any) && any != shown && any->getOwner() >= 0 && any->getID() >= 0)
+						{
+							u.stacked.push_back({ int(any->getOwner()), any->getID() });
+							if (auto walk = Entities::movement(any->getIDInfo(), plot->getX(), plot->getY()); walk && walk->plots.size() > 1)
+								walkers.push_back({ any, std::move(*walk) });
+						}
 					for (int k = 0; k < count && u.medallions.size() < 7; ++k)
 						if (const CvUnit* any = plot->getUnitByIndex(k); seen(any))
 							u.medallions.push_back(!selection || !selection->isSelected(any) || any->getOwner() != GC.getGame().getActivePlayer() ? 3
@@ -1381,40 +1450,38 @@ namespace oc4::host
 					u.promotionReady = shown->isPromotionReady();
 					if (const char* button = shown->getButton())
 						u.button = button;
-					// The formation's figures: each art definition as many times as the unit
-					// requires it, the rest round the definitions.
+					addFigures(u, *shown);
 					const EraTypes era = player(u.owner).getCurrentEra();
-					// (one figure a unit with the single unit graphics option)
-					const int figures = gDLL->getGraphicOption(GRAPHICOPTION_SINGLE_UNIT_GRAPHICS) ? 1 : std::clamp(shown->getGroupSize(), 1, 12),
-							  definitions = shown->getGroupDefinitions();
-					std::vector<int> art;
-					for (int d = 0; d < definitions; ++d)
-						for (int r = 0; r < shown->getUnitGroupRequired(d) && int(art.size()) < figures; ++r)
-							art.push_back(d);
-					for (int k = int(art.size()); definitions > 0 && k < figures; ++k)
-						art.push_back(k % definitions);
-					for (const int d : art)
-						if (const CvArtInfoUnit* info = shown->getArtInfo(d, era))
-						{
-							u.models.push_back(modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
-								info->getShadowScale()));
-							s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
-							s.models[size_t(u.models.back())].battleDistance = info->getBattleDistance();
-						}
 					// (the great general's figure: its era's warlord, as CvUnitInfo::getArtInfo picks the
 					// early, middle or late art; the tags are not exported, BtS names them)
 					if (shown->getLeaderUnitType() != NO_UNIT)
 					{
 						const int eras = GC.getNumEraInfos();
 						const char* tag = era > eras / 2 ? "ART_DEF_UNIT_WARLORD_MODERN" : era > eras / 4 ? "ART_DEF_UNIT_WARLORD_MEDIEVAL" : "ART_DEF_UNIT_WARLORD_ANCIENT";
-						if (const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo(tag))
-							u.leader = modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
+						if (const CvArtInfoUnit* info = namedUnitArt(tag))
+							u.leader = modelIndex(info, unitNif(info), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
 								info->getShadowScale());
 					}
 					if (u.battle >= 0 && u.attacking && Entities::siegeTower(*shown))
-						if (const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo("ART_DEF_UNIT_SIEGE_TOWER"))
-							u.siegeTower = modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
+						if (const CvArtInfoUnit* info = namedUnitArt("ART_DEF_UNIT_SIEGE_TOWER"))
+							u.siegeTower = modelIndex(info, unitNif(info), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
 								info->getShadowScale());
+				}
+				// Those that walked into the stack since: each walks in (seen until it is there), as the
+				// original's, then stands for none.
+				for (auto& [unit, walk] : walkers)
+				{
+					render::UnitView& w = s.units.emplace_back();
+					w.passing = true;
+					w.id = unit->getID();
+					w.x = plot->getX(), w.y = plot->getY();
+					w.owner = unit->getOwner();
+					w.shownOwner = unit->getVisualOwner(GC.getGame().getActiveTeam());
+					w.direction = int(unit->getFacingDirection(false));
+					for (const auto [x, y] : walk.plots)
+						w.moveSteps.push_back({ x, y });
+					w.moveSeconds = walk.seconds;
+					addFigures(w, *unit);
 				}
 			}
 
@@ -1537,7 +1604,7 @@ namespace oc4::host
 			u.founded = std::chrono::duration<float>(std::chrono::steady_clock::now() - f.at).count();
 			for (const CvArtInfoUnit* info : f.figures)
 			{
-				u.models.push_back(modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
+				u.models.push_back(modelIndex(info, unitNif(info), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
 					info->getShadowScale()));
 				s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
 			}
@@ -1551,6 +1618,15 @@ namespace oc4::host
 		if (!plot)
 			return {};
 		CvWStringBuffer help;
+		// (the units on it are listed from its centre unit, which C2C works out only with graphics
+		// up, the host keeping the flag off: worked out here as the original's engine has it)
+		if (plot->getNumUnits() > 0 && !plot->getCenterUnit())
+		{
+			const bool graphics = GC.IsGraphicsInitialized();
+			GC.SetGraphicsInitialized(true);
+			plot->updateCenterUnit();
+			GC.SetGraphicsInitialized(graphics);
+		}
 		GAMETEXT.getPlotHelp(plot, nullptr, nullptr, false, help);
 		return gameMarkup(help.getCString());
 	}
@@ -1591,6 +1667,12 @@ namespace oc4::host
 			out.icon = it.icon;
 			out.group = it.kind == Item::Kind::Radio ? int(it.control) * 1000 + it.group : it.group; // (a pulldown's group is not the radio buttons')
 			out.checked = it.checked;
+			out.pulldown = it.kind == Item::Kind::Radio && it.control == Item::Control::PullDown;
+			// (no picture: the original's stone buttons across the window, the game menu's and a
+			// question's Yes and No alike; their text where the game core puts it)
+			out.stone = it.kind == Item::Kind::Button; // (one with a picture too: an event's choices, its picture inside at the left)
+			out.centreText = it.centreText;
+			out.width = it.width, out.height = it.height;
 			itemOf.push_back(int(i));
 		}
 		return v;

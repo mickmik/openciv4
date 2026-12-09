@@ -100,10 +100,10 @@ namespace oc4::host
 		}
 
 		// One zlib stream cut into 64 KB chunks, ended with a sync flush like the original.
-		void deflateChunks(const std::vector<std::byte>& in, Writer& w)
+		void deflateChunks(const std::vector<std::byte>& in, Writer& w, int level)
 		{
 			z_stream z{};
-			if (deflateInit(&z, Z_DEFAULT_COMPRESSION) != Z_OK)
+			if (deflateInit(&z, level) != Z_OK)
 				throw std::runtime_error("deflateInit failed");
 			std::vector<std::byte> buf(kChunk);
 			z.next_in = reinterpret_cast<Bytef*>(const_cast<std::byte*>(in.data()));
@@ -180,7 +180,7 @@ namespace oc4::host
 		return s;
 	}
 
-	void SaveFile::write(const std::filesystem::path& path) const
+	void SaveFile::write(const std::filesystem::path& path, bool fast) const
 	{
 		Writer w;
 		w.i32(version);
@@ -190,7 +190,7 @@ namespace oc4::host
 		w.i32(int(initCore.size()));
 		w.raw(initCore.data(), initCore.size());
 		w.i32(0);
-		deflateChunks(gameData, w);
+		deflateChunks(gameData, w, fast ? Z_BEST_SPEED : Z_DEFAULT_COMPRESSION);
 		w.str(pythonData);
 		const std::byte zeros[kTrailerZeros] = {};
 		w.raw(zeros, sizeof zeros);

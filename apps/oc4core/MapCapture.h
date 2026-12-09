@@ -60,6 +60,9 @@ namespace oc4::host
 		void captureArt();
 		int modelIndex(const void* art, const char* nif, const char* kfm, float scale, const char* shadow = nullptr, const char* shadowNode = nullptr,
 			float shadowScale = 1);
+		// A unit's model: its SHADERNIF where it has one, as Civ4 shows with unit shaders on (its
+		// default), else its NIF.
+		const char* unitNif(const class CvArtInfoUnit* info) const;
 		void loadCityLSystem();
 		void loadPlotLSystem();
 		// improvement, worked: the ones shown there; owner: the plot's as the player knows it

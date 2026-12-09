@@ -18,6 +18,12 @@ namespace oc4::host
 	{
 	public:
 		void add(const char* tag, const wchar_t* text, const wchar_t* gender, const wchar_t* plural);
+		// The entries of a game text file (Civ4GameText, ISO-8859-1) that are not here yet, in the
+		// language named ("English"; else the file's English): the original program reads the base
+		// game's xml/text for its own menus, so a mod whose DLL loads only its own texts
+		// (Caveman2Cosmos: xml/GameText) still has TXT_KEY_POPUP_CANCEL and the like. Returns
+		// how many were added.
+		size_t addMissingFromFile(const std::string& content, const std::string& language);
 
 		// Replaces %s1 / %d1 / %D1 / %F1 ... (optionally followed by a _Name hint) with the
 		// numbered arguments, whose types follow from the specifiers: %F is a character (a font

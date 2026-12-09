@@ -1,3 +1,4 @@
+#include <cstdlib>
 // nifdump: prints the block list and scene graph of a NIF with geometry statistics.
 //   nifdump --civ4 <Civ4 root> <asset key>
 //   nifdump <file.nif>
@@ -71,6 +72,16 @@ namespace
 				std::cout << std::format("{}    bounds min={} max={} center={} radius={:.3f}\n", indent, vec(b.min), vec(b.max), vec(d->center), d->radius);
 				if (!d->vertices.empty())
 					std::cout << std::format("{}    v0={} v1={}\n", indent, vec(d->vertices[0]), vec(d->vertices[std::min<size_t>(1, d->vertices.size() - 1)]));
+				// (OC4_NIFDUMP_VERTS set: every vertex, its colour and uv, and the triangles)
+				if (std::getenv("OC4_NIFDUMP_VERTS"))
+				{
+					for (size_t k = 0; k < d->vertices.size(); ++k)
+						std::cout << std::format("{}      v {} {} c {:.3f} {:.3f} {:.3f} {:.3f} uv {:.3f} {:.3f}\n", indent, k, vec(d->vertices[k]),
+							k < d->colors.size() ? d->colors[k].r : -1, k < d->colors.size() ? d->colors[k].g : -1, k < d->colors.size() ? d->colors[k].b : -1, k < d->colors.size() ? d->colors[k].a : -1,
+							d->uvSets.empty() ? 0 : d->uvSets[0][k].x, d->uvSets.empty() ? 0 : d->uvSets[0][k].y);
+					for (const auto& t : tris)
+						std::cout << std::format("{}      t {} {} {}\n", indent, t[0], t[1], t[2]);
+				}
 			}
 			if (g->hasShader)
 				std::cout << std::format("{}    shader '{}' extra={}\n", indent, g->shaderName, g->shaderExtraData);
@@ -189,7 +200,18 @@ int wmain(int argc, wchar_t** argv)
 				std::cout << std::format("  [{}] {} flags=0x{:X} {:.3f}..{:.3f} freq={:.2f} target=[{}] '{}'", i, f.typeOf(Ref(i)), c->flags, c->startTime,
 					c->stopTime, c->frequency, c->target, targetObject ? targetObject->name : std::string());
 				if (const auto* s = dynamic_cast<const NiSingleInterpController*>(c))
-					std::cout << std::format(" interp={}", s->interpolator >= 0 ? f.typeOf(s->interpolator) : "-");
+				{
+					std::cout << std::format(" interp={} slot={} op={}", s->interpolator >= 0 ? f.typeOf(s->interpolator) : "-", s->textureSlot, s->operation);
+					// (OC4_NIFDUMP_VERTS set: its float keys, all of them)
+					if (std::getenv("OC4_NIFDUMP_VERTS"))
+						if (const auto* fi = f.get<NiFloatInterpolator>(s->interpolator))
+							if (const auto* d = f.get<NiFloatData>(fi->data))
+							{
+								std::cout << std::format(" keytype={}:", int(d->data.interpolation));
+								for (const auto& k : d->data.keys)
+									std::cout << std::format(" {:.3f}@{:.3f}[{:.3f},{:.3f}]", k.value, k.time, k.inTangent, k.outTangent);
+							}
+				}
 				std::cout << '\n';
 			}
 

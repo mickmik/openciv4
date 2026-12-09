@@ -40,13 +40,13 @@ namespace oc4::host
 	void registerScreenFunctions(Utility& utility);
 
 	// Which soundscape (an index of the soundscape table; -1: none) each terrain, feature and
-	// improvement type has, and each era's cities by size (small, medium, large): the types
-	// by the scripts' infos, their soundscapes from the XML (the DLL keeps them unexported).
+	// improvement type has: the types by the scripts' infos, their soundscapes from the XML
+	// (the DLL keeps them unexported). A city's comes from CvCity::getSoundscapeScriptId, as
+	// in the original (C2C's scripts can't read the era's table).
 	// While the game is idle.
 	struct SoundscapePlaces
 	{
 		std::vector<int> terrain, feature, improvement;
-		std::vector<std::vector<int>> city;
 		std::vector<std::vector<int>> leaderPeaceMusic; // [leader][era]: a 2D script, -1: none
 	};
 	SoundscapePlaces soundscapePlaces(Utility& utility);
@@ -105,7 +105,8 @@ namespace oc4::host
 		// A key (InputTypes) as the original engine gives it to the scripts first: the event
 		// manager's kbdEvent, down and up, with the mouse and the plot under it (BUG's shortcuts
 		// are there). True if they took it (it goes no further then).
-		bool keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY);
+		// (only: 6 the press alone, 7 the release alone, as for Shift, Ctrl and Alt; 0 both)
+		bool keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY, int only = 0);
 
 		bool menuUp(); // the main menu, a talk or a screen over the map: the arrows are its
 
@@ -126,6 +127,7 @@ namespace oc4::host
 		// The script's handleInput for the item (a NotifyCode, its data).
 		void scriptInput(const Item& item, int notify, int data, int column, bool right, bool shift, bool ctrl, bool alt);
 		std::string help(const Item& item) const;
+		void showHelp(render::MapWindow& window, int height); // the hovered widget's, in the help area
 
 		Utility& m_utility;
 		bool m_active = false;
@@ -138,6 +140,10 @@ namespace oc4::host
 		std::chrono::steady_clock::time_point m_sizeChanged;
 		std::vector<Item> m_items;
 		int m_hovered = -1;
+		// the item the screens' script was told the mouse is on (NOTIFY_CURSOR_MOVE_ON), until it
+		// is told it left it (NOTIFY_CURSOR_MOVE_OFF)
+		std::optional<Item> m_mouseOn;
+		void mouseOn(const Item* item);
 		std::pair<int, int> m_mouse{ -1, -1 }; // where the mouse was at the clicks taken
 		unsigned m_diploVersion = 0;           // the talk the diplomacy screen shows
 		std::vector<std::pair<int, std::wstring>> m_talkAnswers; // the player's answers in it, last frame

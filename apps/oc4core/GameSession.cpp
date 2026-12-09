@@ -725,6 +725,11 @@ namespace oc4::host
 
 	void GameSession::saveGame(const std::filesystem::path& path)
 	{
+		snapshot().write(path);
+	}
+
+	SaveFile GameSession::snapshot()
+	{
 		CvEventReporter::getInstance().preSave(); // Python "OnPreSave"
 
 		SaveFile save;
@@ -757,8 +762,7 @@ namespace oc4::host
 		std::vector<byte> pickled;
 		if (m_python.callFunction("CvAppInterface", "onSave", nullptr, &pickled))
 			save.pythonData.assign(reinterpret_cast<const char*>(pickled.data()), pickled.size());
-
-		save.write(path);
+		return save;
 	}
 
 	namespace
@@ -859,6 +863,11 @@ namespace oc4::host
 			if (init.overrun() || init.GetSizeLeft() != 0)
 				throw std::runtime_error("the save's game setup does not match this game core (wrong mod or DLL?)");
 		}
+		// The game mode is not in saves: the original engine plays a loaded game in the normal
+		// mode. Without it, mods that answer isOption only in a game mode (C2C's CvGame::isOption)
+		// see every game option off after a load.
+		if (GC.getInitCore().getMode() == NO_GAMEMODE)
+			GC.getInitCore().setMode(GAMEMODE_NORMAL);
 	}
 
 	void GameSession::probeSave(const std::filesystem::path& path)

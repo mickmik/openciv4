@@ -1,4 +1,4 @@
-// oc4core: the x64 engine for the Civ4 BtS game DLL.
+﻿// oc4core: the x64 engine for the Civ4 BtS game DLL.
 //
 //   oc4core [--civ4 <root>] [--mod <Mods\\Name> | <mod folder>] [--python-home <dir>] [--log-dir <dir>]
 //           [--turns N [--map Continents] [--size SMALL] [--players N] [--seed N]]
@@ -31,7 +31,7 @@
 // opens it, Esc closes it), or with --own-interface the window's simple one.
 // --keys are typed in on your turns then (letters and Space as keys, '^', '@' and '+' before
 // one hold Ctrl, Alt and Shift, '>' ends the turn, '~' is Esc, "(x,y)" right clicks that plot,
-// "[x,y]" left clicks it, "%u", "%d", "%l", "%r", "%e", "%t" and "%b" type an arrow, Return, Tab or Backspace into the window ("^%l" with Ctrl held, as a game hotkey), "<x,y>" clicks that pixel of the window (a figure there: its unit), "#n" picks the n-th button of the popup up (OK if it has none), a
+// "[x,y]" left clicks it, "%u", "%d", "%l", "%r", "%e", "%t", "%b" and "%x" type an arrow, Return, Tab, Backspace or Esc into the window ("^%l" with Ctrl held, as a game hotkey), "<x,y>" clicks that pixel of the window (a figure there: its unit), "#n" picks the n-th button of the popup up (OK if it has none), a
 // popup nothing answers gets its first, 'text' goes into its next edit box, "{Name}" or
 // "{Name/part}" clicks the interface's widget so named, "^{Name}" with Ctrl held, "?{Name}" rests
 // the mouse on it); with
@@ -107,6 +107,7 @@ extern char** environ;
 #include <cwctype>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -119,6 +120,9 @@ using namespace oc4;
 namespace
 {
 	fs::path documentsFolder();
+	fs::path savesFolder(const std::optional<fs::path>& mod);
+	fs::path autoSavesFolder(const std::optional<fs::path>& mod);
+	std::pair<int, int> autoSaveSettings();
 
 	// What the program runs as next, when a game leaves for another (the game menu's load,
 	// its main menu): these options with the install's and the mod's of this run.
@@ -250,7 +254,15 @@ namespace
 			if (a == L"--civ4")
 				o.civ4Root = next();
 			else if (a == L"--mod")
+			{
 				o.mod = next();
+#ifndef _WIN32
+				// ("Mods\Name", as on Windows and as saves name it: the folder separator here)
+				std::wstring mod = o.mod->wstring();
+				std::ranges::replace(mod, L'\\', L'/');
+				o.mod = mod;
+#endif
+			}
 			else if (a == L"--python-home")
 				o.pythonHome = next();
 			else if (a == L"--log-dir")
@@ -396,6 +408,7 @@ namespace
 		case 'e': return render::key::Return;
 		case 't': return render::key::Tab;
 		case 'b': return render::key::Back;
+		case 'x': return render::key::Escape;
 		default: return 0;
 		}
 	}
@@ -413,6 +426,9 @@ namespace
 		switch (vk)
 		{
 		case render::key::Escape: return FInputDevice::KB_ESCAPE;
+		case render::key::Shift: return FInputDevice::KB_LSHIFT;
+		case render::key::Control: return FInputDevice::KB_LCONTROL;
+		case render::key::Menu: return FInputDevice::KB_LALT;
 		case render::key::Return: return FInputDevice::KB_RETURN;
 		case render::key::Space: return FInputDevice::KB_SPACE;
 		case render::key::Tab: return FInputDevice::KB_TAB;
@@ -576,16 +592,90 @@ namespace
 		};
 		const float cameraNearest = cameraPlots("CAMERA_MIN_DISTANCE", 700), cameraStart = cameraPlots("CAMERA_START_DISTANCE", 2200),
 			cameraTop = std::max(cameraPlots("CAMERA_SMALLEST_MAX_DISTANCE", 7000), cameraNearest + 1);
+		// The messages' plots in the window's: the game core keeps map plots, and a mod's viewport
+		// (C2C's) moves while their icons are up. Placed between the game's updates only (Python is
+		// the worker's while it runs), again whenever the viewport has moved: the map plot under
+		// the window's first plot, once a frame while one has a plot.
+		std::pair viewOrigin{ -1, -1 };
+		std::unordered_map<uint64_t, std::pair<int, int>> messagePlots;
+		const auto placeMessages = [&] {
+			const auto shown = ui.shownMessages();
+			if (std::ranges::none_of(shown, [](const auto& m) { return m.flash.x >= 0 && m.flash.y >= 0; }))
+				return messagePlots.clear();
+			if (const auto origin = host::gameCorePlot({ 0, 0 }); origin != viewOrigin)
+				viewOrigin = origin, messagePlots.clear();
+			for (const auto& m : shown)
+				if (m.flash.x >= 0 && m.flash.y >= 0 && !messagePlots.contains(m.id))
+					messagePlots[m.id] = host::windowPlot({ m.flash.x, m.flash.y });
+		};
 		const auto hear = [&] {
 			const auto look = window.look();
 			const float closeness = std::clamp((cameraTop - look.distance) / (cameraTop - cameraNearest), 0.0f, 1.0f);
 			sounds.update({ look.x, look.y, look.distance, closeness, look.eyeX, look.eyeY, look.eyeZ }, era);
-			std::vector<std::pair<std::string, float>> lines;
+			std::vector<render::MapWindow::MessageLine> lines;
+			std::vector<render::MapWindow::MessageFlash> flashes;
+			using LineColor = decltype(render::MapWindow::MessageLine::color);
+			const auto colorOf = [](int color, LineColor fallback) -> LineColor {
+				if (color < 0 || color >= GC.getNumColorInfos())
+					return fallback;
+				const NiColorA& c = GC.getColorInfo(static_cast<ColorTypes>(color)).getColor();
+				return { c.r, c.g, c.b };
+			};
 			// (none over a talk: the leader's face is where they are; the turn log keeps them)
 			if (!utility.diplomacy().active())
 				for (const auto& m : ui.shownMessages())
-					lines.push_back({ host::gameMarkup(m.text.c_str()), m.alpha });
+				{
+					// (its plot in the window's: -1 none, off the viewport, or not placed yet)
+					const auto placed = messagePlots.find(m.id);
+					auto [x, y] = placed != messagePlots.end() ? placed->second : std::pair{ -1, -1 };
+					if (x < 0 || y < 0)
+						x = y = -1;
+					// (the text in the message's flash colour, as the original: "built by the
+					// citizens" green, a unit lost red; white where it has none)
+					if (m.alpha > 0)
+						lines.push_back({ host::gameMarkup(m.text.c_str()), m.alpha, colorOf(m.flash.color, { 1, 1, 1 }), x, y, m.pinned, m.id });
+					// (its place on the map, flashed in its colour as the original does)
+					if (x < 0 || y < 0)
+						continue;
+					render::MapWindow::MessageFlash f;
+					f.icon = m.flash.icon; // (a button's path, as the game core gives it)
+					f.color = colorOf(m.flash.color, f.color);
+					f.x = x, f.y = y;
+					f.offScreenArrows = m.flash.offScreenArrows, f.onScreenArrows = m.flash.onScreenArrows;
+					f.alpha = m.flashAlpha;
+					if (f.alpha > 0)
+						flashes.push_back(std::move(f));
+				}
+			// (OC4_TEST_MESSAGE="line|line...": lines of news always shown, in COLOR_GREEN, for a
+			// screenshot of how they look)
+			if (const char* t = std::getenv("OC4_TEST_MESSAGE"))
+			{
+				const LineColor green = colorOf(GC.getInfoTypeForString("COLOR_GREEN", true), { 0.2f, 0.9f, 0.2f });
+				std::string all = t;
+				for (size_t from = 0;;)
+				{
+					const size_t bar = all.find('|', from);
+					lines.push_back({ all.substr(from, bar == std::string::npos ? std::string::npos : bar - from), 1.0f, green });
+					if (bar == std::string::npos)
+						break;
+					from = bar + 1;
+				}
+			}
+			// (OC4_TEST_FLASH="x,y[,icon]": that plot flashed in red with its arrows, for a screenshot)
+			if (const char* t = std::getenv("OC4_TEST_FLASH"))
+			{
+				render::MapWindow::MessageFlash f;
+				char icon[512] = {};
+				if (std::sscanf(t, "%d,%d,%511s", &f.x, &f.y, icon) >= 2)
+				{
+					f.icon = icon, f.color = { 1.0f, 0.15f, 0.1f }, f.offScreenArrows = f.onScreenArrows = true;
+					flashes.push_back(std::move(f));
+				}
+			}
 			window.setMessages(std::move(lines));
+			window.setMessageFlashes(std::move(flashes));
+			for (const uint64_t id : window.takeDismissedMessages()) // (a pinned one closed)
+				ui.dismissMessage(id);
 			// (and what the game's controls show of the map)
 			window.setLayers({ ui.showYields, utility.engine().resourceLayer, utility.engine().unitLayer, ui.bareMap, utility.engine().grid });
 			const auto option = [&](const char* type) {
@@ -617,10 +707,9 @@ namespace
 		if (playLog && sounds.started())
 		{
 			const auto count = [](const std::vector<int>& v) { return std::count_if(v.begin(), v.end(), [](int s) { return s >= 0; }); };
-			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements, the first era's cities %d %d %d\n",
+			std::printf("  soundscapes: %zd of %zu terrains, %zd of %zu features, %zd of %zu improvements\n",
 				count(scapes.terrain), scapes.terrain.size(), count(scapes.feature), scapes.feature.size(), count(scapes.improvement),
-				scapes.improvement.size(), scapes.city.empty() ? -1 : scapes.city[0][0], scapes.city.empty() ? -1 : scapes.city[0][1],
-				scapes.city.empty() ? -1 : scapes.city[0][2]);
+				scapes.improvement.size());
 			std::printf("  camera (plots): closest %.1f, start %.1f, farthest %.1f, now %.1f\n", cameraNearest, cameraStart, cameraTop, window.look().distance);
 		}
 		const auto soundscapeHere = [&]() -> int {
@@ -631,12 +720,8 @@ namespace
 			// (a city's own, its dogs and talk, only while its screen is up: the original's; from
 			// whatever distance the city screen looks)
 			if (const CvCity* city = ui.isCityScreenUp() ? ui.getHeadSelectedCity() : nullptr)
-			{
-				const EraTypes era = CvPlayerAI::getPlayerNonInl(city->getOwner()).getCurrentEra();
-				if (era >= 0 && size_t(era) < scapes.city.size())
-					if (const int s = of(scapes.city[size_t(era)], int(city->getCitySizeType())); s >= 0)
-						return s;
-			}
+				if (const int s = city->getSoundscapeScriptId(); s >= 0)
+					return s;
 			const CvPlot* plot = map.plot(int(std::floor(look.x)), int(std::floor(look.y)));
 			if (look.distance > cameraTop || !plot || team == NO_TEAM || !plot->isRevealed(team, false))
 				return -1;
@@ -898,46 +983,77 @@ namespace
 		host::TurnWorker worker;
 		// (the others' next game update while a move of theirs is shown: shownMoveOn)
 		Clock::time_point nextShownMoveUpdate{};
-		// A game played by hand is saved at each turn's start (Documents\My Games\openciv4\Saves\
-		// auto, ten in turn), as the original does; a scripted one is not.
-		if (opt.viewSeconds <= 0)
-			utility.engine().onAutoSave = [&session, &game](bool) {
-				PWSTR documents = nullptr;
-				if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+		// A game played by hand is saved at the start of every AutoSaveInterval-th turn and at its
+		// first (Documents\My Games\openciv4\Saves\auto, MaxAutoSaves in turn), as the original
+		// does with those of its CivilizationIV.ini (4 and 5 when it has none); a scripted one is
+		// not (unless OC4_TEST_AUTOSAVE is set, to test them). The game's state is taken at once; compressing and writing it (most of the time, in
+		// a big mod) go on beside the game, at zlib's quickest level.
+		std::future<void> autoSaving; // (the last one's writing)
+		if (opt.viewSeconds <= 0 || std::getenv("OC4_TEST_AUTOSAVE"))
+		{
+			const auto [interval, kept] = autoSaveSettings();
+			utility.engine().onAutoSave = [&session, &game, &opt, &autoSaving, interval, kept](bool initial) {
+				const int turn = game.getGameTurn();
+				if (!initial && turn % interval != 0)
 					return;
-				const fs::path folder = fs::path(documents) / L"My Games" / L"openciv4" / L"Saves" / L"auto";
-				CoTaskMemFree(documents);
+				const fs::path folder = autoSavesFolder(opt.mod);
+				if (folder.empty())
+					return;
 				// (each game its own: the active civilization and the game's map seed in the name;
-				// every 25th turn kept for good)
+				// the first one at or after every 25th turn kept for good)
 				std::wstring civ;
 				if (const PlayerTypes active = game.getActivePlayer(); active != NO_PLAYER)
 					for (const wchar_t c : std::wstring(GC.getInitCore().getCivShortDesc(active).GetCString()))
 						civ += std::iswalnum(c) ? c : L'_';
 				const std::wstring stem = std::format(L"AutoSave_{}_{:08X}", civ, GC.getInitCore().getMapRandSeed());
-				const fs::path path = folder / std::format(L"{}_{}.CivBeyondSwordSave", stem, game.getGameTurn() % 10);
+				const fs::path path = folder / std::format(L"{}_{}.CivBeyondSwordSave", stem, (turn / interval) % kept);
+				const fs::path keep = turn % 25 < interval ? folder / std::format(L"{}_turn{}.CivBeyondSwordSave", stem, turn) : fs::path();
 				try
 				{
-					fs::create_directories(folder);
-					session.saveGame(path);
-					if (game.getGameTurn() % 25 == 0)
-						fs::copy_file(path, folder / std::format(L"{}_turn{}.CivBeyondSwordSave", stem, game.getGameTurn()), fs::copy_options::overwrite_existing);
-					std::printf("  autosaved turn %d: %s\n", game.getGameTurn(), path.string().c_str());
+					if (autoSaving.valid())
+						autoSaving.get();
+					const auto taken = std::chrono::steady_clock::now();
+					auto save = std::make_shared<host::SaveFile>(session.snapshot());
+					const double takenMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - taken).count();
+					autoSaving = std::async(std::launch::async, [save, folder, path, keep, turn, takenMs] {
+						const auto start = std::chrono::steady_clock::now();
+						try
+						{
+							fs::create_directories(folder);
+							save->write(path, true);
+							if (!keep.empty())
+								fs::copy_file(path, keep, fs::copy_options::overwrite_existing);
+							std::printf("  autosaved turn %d: %s (%.0f ms in the game, %.0f beside it)\n", turn, path.string().c_str(), takenMs,
+								std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+						}
+						catch (const std::exception& e)
+						{
+							std::printf("  autosave failed: %s\n", e.what());
+						}
+					});
 				}
 				catch (const std::exception& e)
 				{
 					std::printf("  autosave failed: %s\n", e.what());
 				}
 			};
+		}
 		struct ForgetAutoSave
 		{
 			host::Utility& utility;
-			~ForgetAutoSave() { utility.engine().onAutoSave = {}; }
-		} forgetAutoSave{ utility };
+			std::future<void>& writing;
+			~ForgetAutoSave()
+			{
+				utility.engine().onAutoSave = {};
+				if (writing.valid())
+					writing.wait(); // (a save half written: finished before the game goes)
+			}
+		} forgetAutoSave{ utility, autoSaving };
 		// The game menu's and the controls' saves (Ctrl+S, Shift+F5) into the original's folders,
 		// said in a message; loading another game, the main menu and the way out leave this
 		// game: the program starts again for what comes next (Shift+F8: the quick save).
 		bool leave = false;
-		const fs::path saves = documentsFolder() / L"My Games" / L"Beyond the Sword" / L"Saves" / L"single";
+		const fs::path saves = savesFolder(opt.mod) / L"single";
 		const auto saved = [&](const fs::path& path) {
 			try
 			{
@@ -1202,10 +1318,10 @@ namespace
 			}
 			auto clicks = window.takeClicks();
 			// (a scripted game answers what it does not expect with the popup's first button)
-			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
+			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && script.front() != '<' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
 				script.insert(0, "#0");
 			if (const auto now = Clock::now(); player.isTurnActive() && !script.empty() && now - typed > std::chrono::milliseconds(400) &&
-				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || !ui.shownPopup())) // (the rest waits for the popup's answer)
+				(script.front() == '#' || script.front() == '\'' || script.front() == '%' || script.front() == '<' || !ui.shownPopup())) // (the rest waits for the popup's answer; a pixel's click may be on it)
 			{
 				typed = now;
 				render::MapWindow::PlotClick click;
@@ -1213,7 +1329,10 @@ namespace
 				if (script.front() == '%' && script.size() > 1)
 				{
 					// "%u", "%d", "%l", "%r", "%e", "%t": an arrow, Return or Tab typed into the window, as a player's.
-					if (const unsigned k = scriptedKey(script[1]))
+					// ("%H", "%C", "%A": Shift, Ctrl or Alt alone, pressed and let go)
+					if (const char m = script[1]; m == 'H' || m == 'C' || m == 'A')
+						window.tapModifier(m == 'H' ? render::key::Shift : m == 'C' ? render::key::Control : render::key::Menu);
+					else if (const unsigned k = scriptedKey(script[1]))
 						window.pressKey(k);
 					script.erase(0, 2);
 				}
@@ -1264,10 +1383,14 @@ namespace
 						script.erase(0, std::min(script.find_first_not_of("0123456789", 1), script.size()));
 					}
 				}
-				else if (const size_t close = script.find_first_of(")]"); (script.front() == '(' || script.front() == '[') && close != std::string::npos &&
-					std::sscanf(script.c_str() + 1, "%d,%d", &click.x, &click.y) == 2)
+				else if (const size_t close = script.find_first_of(")]"), at = script.find_first_not_of("^@+");
+					at != std::string::npos && (script[at] == '(' || script[at] == '[') && close != std::string::npos &&
+					std::sscanf(script.c_str() + at + 1, "%d,%d", &click.x, &click.y) == 2)
 				{
-					click.right = script.front() == '(';
+					// ('^', '@' and '+' before it hold Ctrl, Alt and Shift: "@[x,y]" picks the whole stack)
+					for (size_t i = 0; i < at; ++i)
+						(script[i] == '^' ? click.ctrl : script[i] == '@' ? click.alt : click.shift) = true;
+					click.right = script[at] == '(';
 					clicks.push_back(click);
 					script.erase(0, close + 1);
 				}
@@ -1342,7 +1465,7 @@ namespace
 					py::module_ si = py::module_::import("CvScreensInterface");
 					const int wbScreen = py::module_::import("CvScreenEnums").attr("WORLDBUILDER_SCREEN").cast<int>();
 					const auto [hx, hy] = window.hoveredPlot();
-					ui.mouseOverMap = hx >= 0 && window.uiHovered() < 0;
+					ui.mouseOverMap = hx >= 0 && window.mouseOnMap(); // (not through its panels and texts)
 					ui.mouseLeft = ui.mouseOverMap && render::mouseHeld(true);
 					ui.mouseRight = ui.mouseOverMap && render::mouseHeld(false);
 					if (ui.mouseOverMap && (hx != ui.mouseX || hy != ui.mouseY || ui.mouseLeft || ui.mouseRight))
@@ -1364,7 +1487,7 @@ namespace
 					clicks.clear();
 					utility.engine().clear(AREA_BORDER_LAYER_HIGHLIGHT_PLOT, true);
 					// (in green, as the original's and the script's own big brush, COLOR_GREEN)
-					if (const py::object h = si.attr("WorldBuilderGetHighlightPlot")(py::make_tuple(wbScreen)); py::len(h) >= 2)
+					if (const py::object h = si.attr("WorldBuilderGetHighlightPlot")(py::make_tuple(wbScreen)); !h.is_none() && py::len(h) >= 2) // (C2C's: None off the map)
 					{
 						const ColorTypes green = ColorTypes(GC.getInfoTypeForString("COLOR_GREEN"));
 						const NiColorA c = green >= 0 ? GC.getColorInfo(green).getColor() : NiColorA(0, 1, 0, 1);
@@ -1407,7 +1530,8 @@ namespace
 				// The interface mode wants a plot: its mission there (a right click leaves it).
 				if (const InterfaceModeTypes mode = ui.getInterfaceMode(); mode != INTERFACEMODE_SELECTION)
 				{
-					CvSelectionGroup* group = ui.getSelectionList();
+					// (the selection list is an empty group without a unit selected: none then)
+					CvSelectionGroup* group = ui.getHeadSelectedUnit() ? ui.getSelectionList() : nullptr;
 					if (log)
 						std::printf("  %s at %d,%d: %s\n", GC.getInterfaceModeInfo(mode).getType(), plot->getX(), plot->getY(),
 							click.right ? "cancelled" : group && group->canDoInterfaceModeAt(mode, plot) ? "done" : "not there");
@@ -1458,6 +1582,15 @@ namespace
 			}
 			for (const auto& key : window.takeKeys())
 			{
+				// Shift, Ctrl and Alt alone: the scripts hear them pressed and let go (kbdEvent), as
+				// the original's (Caveman2Cosmos's unit help changes with them), and nothing else does.
+				if (key.key == render::key::Shift || key.key == render::key::Control || key.key == render::key::Menu)
+				{
+					const auto [mx, my] = window.mousePosition();
+					const auto [plotX, plotY] = window.hoveredPlot();
+					screens.keyEvent(gameKey(key.key), key.shift, key.ctrl, key.alt, std::max(mx, 0), std::max(my, 0), plotX, plotY, key.up ? 7 : 6);
+					continue;
+				}
 				if (player.isTurnActive() || utility.diplomacy().active())
 					press(key);
 				// (out of its turn Esc still closes the screen on top: an advisor opened while the
@@ -1592,6 +1725,8 @@ namespace
 				const auto [path, scale] = host::effectArt(e.type);
 				if (path.empty())
 					continue;
+				// (in the log: which effect, for one that looks wrong on the map)
+				std::printf("effect %d %s at %d,%d (scale %.2f)\n", e.type, path.c_str(), e.x, e.y, scale);
 				// (at the window's plots already: the game core gives their places in its viewport's
 				// coordinates, CvPlot::getPoint, as the map is captured)
 				window.triggerEffect(path, e.x, e.y, e.fx, e.fy, e.rotation, scale);
@@ -1680,7 +1815,12 @@ namespace
 				window.setMap(capture.capture(ui.worldBuilder() ? nullptr : &ui));
 				if (sounds.started())
 				{
-					sounds.setSoundscape(soundscapeHere());
+					const int scape = soundscapeHere();
+					static int lastScape = -2; // (OC4_PLAY_LOG: each change of soundscape)
+					if (playLog && scape != lastScape)
+						std::printf("  soundscape %d\n", scape);
+					lastScape = scape;
+					sounds.setSoundscape(scape);
 					sounds.setTerritoryMusic(territoryMusicHere());
 				}
 				std::string state = game.getGameState() == GAMESTATE_OVER ? "the game is over" : !player.isAlive() ? "you have been defeated"
@@ -1702,6 +1842,7 @@ namespace
 				}
 				captured = now;
 			}
+			placeMessages();
 			hear();
 			window.frame(std::min(std::chrono::duration<float>(now - last).count(), 0.1f));
 			last = now;
@@ -1771,6 +1912,55 @@ namespace
 		const fs::path folder = documents;
 		CoTaskMemFree(documents);
 		return folder;
+	}
+
+	// Where saves go: the game without a mod keeps the original's folders (My Games\Beyond the
+	// Sword\Saves); a mod has its own (My Games\openciv4\Mods\<Name>\Saves), so its saves and
+	// the plain game's are not mixed in the menu's lists.
+	fs::path savesFolder(const std::optional<fs::path>& mod)
+	{
+		const fs::path documents = documentsFolder();
+		if (documents.empty())
+			return {};
+		if (!mod)
+			return documents / L"My Games" / L"Beyond the Sword" / L"Saves";
+		fs::path name = mod->lexically_normal();
+		if (name.filename().empty())
+			name = name.parent_path();
+		return documents / L"My Games" / L"openciv4" / L"Mods" / name.filename() / L"Saves";
+	}
+
+	// The original's autosave settings in its CivilizationIV.ini: every AutoSaveInterval turns,
+	// MaxAutoSaves files in turn (its defaults, 4 and 5, when the file has none).
+	std::pair<int, int> autoSaveSettings()
+	{
+		int interval = 4, kept = 5;
+		std::ifstream ini(documentsFolder() / L"My Games" / L"Beyond the Sword" / L"CivilizationIV.ini");
+		for (std::string line; std::getline(ini, line);)
+		{
+			const size_t eq = line.find('=');
+			if (line.empty() || line[0] == ';' || eq == std::string::npos)
+				continue;
+			std::string key;
+			for (const char c : line.substr(0, eq))
+				if (!std::isspace(static_cast<unsigned char>(c)))
+					key += char(std::tolower(static_cast<unsigned char>(c)));
+			const int value = std::atoi(line.c_str() + eq + 1);
+			if (key == "autosaveinterval" && value > 0)
+				interval = value;
+			else if (key == "maxautosaves" && value > 0)
+				kept = value;
+		}
+		return { interval, kept };
+	}
+
+	// The turn-start autosaves (openciv4's own): beside the mod's saves, for a mod.
+	fs::path autoSavesFolder(const std::optional<fs::path>& mod)
+	{
+		if (mod)
+			return savesFolder(mod) / L"auto";
+		const fs::path documents = documentsFolder();
+		return documents.empty() ? fs::path() : documents / L"My Games" / L"openciv4" / L"Saves" / L"auto";
 	}
 
 	fs::path thisProgram()
@@ -1872,7 +2062,7 @@ namespace
 				continue;
 			for (const auto& e : fs::directory_iterator(btsDir / m.mod.mod / "Assets", ec))
 				if (lowerAscii(utf8Path(e.path().filename())) == "cvgamecoredll.dll")
-					m.whyNot = "its own game core (CvGameCoreDLL.dll) does not run on Linux yet.";
+					m.whyNot = "its own game core (CvGameCoreDLL.dll) is for Windows: it needs a " OC4_GAME_CORE_FILE " built for this platform in its Assets folder.";
 		}
 #endif
 		std::ranges::sort(mods, [](const ModChoice& a, const ModChoice& b) {
@@ -1906,9 +2096,15 @@ namespace
 		for (std::string& a : strings)
 			argv.push_back(a.data());
 		argv.push_back(nullptr);
+		// (a launcher waiting on this program, as the "OpenCiv4 C2C" app's script, waits on the new
+		// one too: its pid is said. Not execv in place: macOS will not give a process that had a
+		// window one again after exec, and the new start died opening the menu)
 		pid_t child = 0;
 		if (posix_spawn(&child, argv[0], nullptr, nullptr, argv.data(), environ) != 0)
 			std::fprintf(stderr, "cannot start %s\n", argv[0]);
+		else
+			std::printf("\nstarted again as pid %d\n", int(child));
+		std::fflush(stdout);
 #endif
 	}
 
@@ -1964,12 +2160,9 @@ namespace
 		host::Screens::setTextHeight([&window](const std::string& markup, int width, int font) { return window.textHeight(markup, width, font); });
 		window.setUiWheel([&screens](int x, int y, int delta) { return screens.wheel(x, y, delta); });
 		std::vector<std::pair<fs::path, std::string>> saveFolders;
-		if (const fs::path documents = documentsFolder(); !documents.empty())
-		{
-			const fs::path bts = documents / L"My Games" / L"Beyond the Sword" / L"Saves";
-			saveFolders = { { bts / L"single", "single" }, { bts / L"single" / L"auto", "auto" }, { bts / L"multi", "multi" },
-				{ documents / L"My Games" / L"openciv4" / L"Saves" / L"auto", "openciv4 auto" } };
-		}
+		if (const fs::path saves = savesFolder(opt.mod); !saves.empty())
+			saveFolders = { { saves / L"single", "single" }, { saves / L"single" / L"auto", "auto" }, { saves / L"multi", "multi" },
+				{ autoSavesFolder(opt.mod), "openciv4 auto" } };
 		if (opt.uiScale >= 0)
 			utility.forceUiScale(opt.uiScale);
 		if (opt.showFps)
@@ -2256,10 +2449,13 @@ int wmain(int argc, wchar_t** argv)
 		const auto t0 = std::chrono::steady_clock::now();
 		std::printf("oc4core: x64 host, %zu asset layers, game core %s\n", assets.layerCount(), gameCore.string().c_str());
 
+		// (PrivateMaps too, as the original lists them: Caveman2Cosmos's own scripts are there, and
+		// the stock ones break on its CvMapGeneratorUtil and leave a map of land)
 		std::vector<fs::path> mapDirs;
 		if (modDir)
-			mapDirs.push_back(*modDir / "PublicMaps");
-		for (const char* layer : { "Beyond the Sword/PublicMaps", "Warlords/PublicMaps", "PublicMaps" })
+			mapDirs.insert(mapDirs.end(), { *modDir / "PublicMaps", *modDir / "PrivateMaps" });
+		for (const char* layer : { "Beyond the Sword/PublicMaps", "Beyond the Sword/PrivateMaps", "Warlords/PublicMaps",
+				 "Warlords/PrivateMaps", "PublicMaps", "PrivateMaps" })
 			mapDirs.push_back(opt.civ4Root / layer);
 		for (const fs::path& dir : mapDirs)
 			python.addMapScriptDir(dir);
@@ -2288,6 +2484,10 @@ int wmain(int argc, wchar_t** argv)
 		stage("CvGlobals::init", [&] {
 			GC.init();
 			ARTFILEMGR.Init(); // allocates the tag -> art info maps
+			// (the text manager's own memory, as the original engine gives it at start: C2C's
+			// unit help with Shift held, its combat classes view, counts in a set it makes there;
+			// without it the game closed on a city's unit tooltip with Shift down)
+			CvGameTextMgr::GetInstance().Initialize();
 			return true;
 		});
 
@@ -2300,7 +2500,29 @@ int wmain(int argc, wchar_t** argv)
 		stage("SetGlobalDefines", [&] { return loader.SetGlobalDefines(); });
 		stage("SetGlobalTypes", [&] { return loader.SetGlobalTypes(); });
 		stage("LoadBasicInfos", [&] { return loader.LoadBasicInfos(); });
-		stage("LoadGlobalText", [&] { return loader.LoadGlobalText(); });
+		stage("LoadGlobalText", [&] {
+			if (!loader.LoadGlobalText())
+				return false;
+			// (the base game's xml/text, for the keys the mod's DLL did not load: the original
+			// program reads them for its own menus; Caveman2Cosmos loads only its xml/GameText)
+			static const char* const languages[] = { "English", "French", "German", "Italian", "Spanish" };
+			const int language = utility.getCurrentLanguage();
+			const std::string name = language >= 0 && language < 5 ? languages[language] : "English";
+			size_t added = 0;
+			for (const fs::path& root : assets.layerRoots())
+			{
+				std::error_code ec;
+				for (const auto& e : fs::directory_iterator(root / "XML" / "Text", ec))
+					if (e.is_regular_file() && lowerAscii(utf8Path(e.path().extension())) == ".xml")
+					{
+						const auto bytes = readWholeFile(e.path());
+						added += utility.text().addMissingFromFile(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()), name);
+					}
+			}
+			if (added)
+				std::printf("  (%zu texts from the base game's xml/text)\n", added);
+			return true;
+		});
 		stage("SetGlobalArtDefines", [&] {
 			if (!loader.SetGlobalArtDefines())
 				return false;
@@ -2561,7 +2783,7 @@ int wmain(int argc, wchar_t** argv)
 					return menuWindow->pump();
 				});
 				if (menuWindow)
-					menuWindow->setMessages({});
+					menuWindow->setMessages(std::vector<render::MapWindow::MessageLine>{});
 				net.welcome(std::vector<int>(humans.begin() + 1, humans.end()), humans, readWholeFile(played.load));
 				session.setupMultiplayer(humans, int(mine));
 				net.start();

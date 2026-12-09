@@ -13,6 +13,7 @@
 
 #include <functional>
 #include <map>
+#include <climits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -72,8 +73,17 @@ namespace oc4::render
 		int m_hover = -1, m_helpItem = -2;
 		bool m_hoverOk = false;
 		bool m_keyboard = false; // what m_hover says was chosen with the keys, not the mouse
+		int m_keyFocus = -1; // the button with the keys' focus, ringed in blue (the first stone button as it opens), Enter's
 		int m_scrollTo = -1;     // the item to bring into the list at the next draw
 		std::wstring m_help;
+		// The drop-downs: the group whose list is open (none: INT_MIN), its box, the mouse over it.
+		int m_open = INT_MIN;
+		Rect m_openBox;
+		bool m_hoverBox = false;
+		Theme::Skin m_comboBorder, m_comboButton; // the theme's combo box: its border, its arrow button
+		bool shown(int item) const;
+		void drawStone(Overlay& o, float x0, float y0, float x1, float y1, const std::wstring& text, bool hot, bool centred = true, float indent = 0);
+		void drawPulldown(Overlay& o, int item, const Rect& r, const std::vector<std::wstring>& texts, bool hot); // not an entry of a closed drop-down (its first stands for the box)
 		int m_mouseX = -1, m_mouseY = -1;
 	};
 }

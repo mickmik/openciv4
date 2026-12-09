@@ -13,6 +13,7 @@
 #include "CvTalkingHeadMessage.h"
 #include "CvUnit.h"
 
+#include "Screens.h"
 #include "render/MapSnapshot.h"
 
 #include <algorithm>
@@ -23,6 +24,10 @@
 #include <map>
 #include <mutex>
 #include <set>
+
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 #include <pybind11/pybind11.h>
 namespace py = pybind11;
@@ -210,12 +215,17 @@ namespace oc4::host
 	{
 		if (ePlayer < 0 || ePlayer >= GC.getMAX_PLAYERS())
 			return;
+		// (iFlashX/Y are map plots; the message's own getX/getY give them as the map is drawn:
+		// C2C's turn them into its viewport's. Kept as map plots: C2C's viewport moves while the
+		// icon is up, so it is placed in the window's plots when drawn)
+		CvTalkingHeadMessage msg(GC.getGame().getGameTurn(), iLength, szString.c_str(), pszSound, eType,
+			pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows);
 		if (eType != MESSAGE_TYPE_DISPLAY_ONLY)
-			CvPlayerAI::getPlayerNonInl(ePlayer).addMessage(CvTalkingHeadMessage(GC.getGame().getGameTurn(), iLength, szString.c_str(), pszSound, eType,
-				pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows));
+			CvPlayerAI::getPlayerNonInl(ePlayer).addMessage(msg);
 		if (ePlayer != GC.getGame().getActivePlayer())
 			return;
-		show(szString.c_str(), iLength);
+		show(szString.c_str(), iLength,
+			{ msg.getIcon(), int(msg.getFlashColor()), iFlashX, iFlashY, msg.getOffScreenArrows(), msg.getOnScreenArrows() }, eType);
 		if (sounds && pszSound && *pszSound)
 			sounds->play(pszSound);
 	}
@@ -235,33 +245,61 @@ namespace oc4::host
 	}
 
 	// (the messages of the last turn again, when a game is loaded: CvPlayer::showMissedMessages)
-	void Interface::showMessage(CvTalkingHeadMessage& msg) { show(msg.getDescription(), msg.getLength()); }
+	// (its plot only as the map is drawn now, back into a map plot: -1 off a mod's viewport)
+	void Interface::showMessage(CvTalkingHeadMessage& msg)
+	{
+		auto [x, y] = std::pair{ msg.getX(), msg.getY() };
+		if (x >= 0 && y >= 0)
+			std::tie(x, y) = gameCorePlot({ x, y });
+		show(msg.getDescription(), msg.getLength(),
+			{ msg.getIcon(), int(msg.getFlashColor()), x, y, msg.getOffScreenArrows(), msg.getOnScreenArrows() }, msg.getMessageType());
+	}
 
 	void Interface::clearEventMessages()
 	{
 		std::lock_guard lock(m_shownMutex);
-		m_shown.clear();
+		std::erase_if(m_shown, [](const Shown& s) { return !s.pinned; }); // (the pinned stay until closed)
 	}
 
-	void Interface::show(const std::wstring& text, int seconds)
+	void Interface::show(const std::wstring& text, int seconds, Flash flash, InterfaceMessageTypes type)
 	{
 		if (text.empty())
 			return;
 		if (seconds <= 0)
 			seconds = GC.getEVENT_MESSAGE_TIME();
+		// (important: kept until closed. Only a major event in the warning colour or red: war
+		// declared, a civilization destroyed, a revolution, a city captured or razed, a general
+		// killed. C2C also gives minor ones the warning colour, as a building out of business for
+		// want of a resource: those fade as any other, Thomas found them stuck there)
+		static const int warning = GC.getInfoTypeForString("COLOR_WARNING_TEXT", true), red = GC.getInfoTypeForString("COLOR_RED", true);
+		const bool pinned = type == MESSAGE_TYPE_MAJOR_EVENT && ((warning >= 0 && flash.color == warning) || (red >= 0 && flash.color == red));
 		std::lock_guard lock(m_shownMutex);
-		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(seconds, 1));
+		const auto now = std::chrono::steady_clock::now(), until = now + std::chrono::seconds(std::max(seconds, 1));
+		// (those gone from the panel and from the map are forgotten)
+		std::erase_if(m_shown, [&](const Shown& s) { return !s.pinned && s.until <= now && s.flashUntil <= now; });
 		// (the same one again while it is up, as a mod's weather has it plot after plot: one line,
-		// counted, moved to the newest)
+		// counted, moved to the newest; one whose line is gone, its icon still on the map, starts
+		// again at one)
 		int count = 1;
 		if (const auto same = std::ranges::find(m_shown, text, &Shown::text); same != m_shown.end())
 		{
-			count = same->count + 1;
+			if (same->pinned || same->until > now)
+				count = same->count + 1;
 			m_shown.erase(same);
 		}
-		m_shown.push_back({ text, until, count });
-		while (m_shown.size() > 12) // (the oldest go first when many come at once)
-			m_shown.pop_front();
+		// (its icon on the map three times as long, at least 30 s: Thomas found it went too soon)
+		const auto flashUntil = now + std::chrono::seconds(std::max(3 * seconds, 30));
+		m_shown.push_back({ text, until, count, std::move(flash), pinned, m_nextShownId++, flashUntil });
+		// (the oldest go first when many come at once: the ordinary ones before the pinned, and
+		// no more than 5 pinned)
+		const auto dropOldest = [&](bool ofPinned) {
+			if (const auto it = std::ranges::find(m_shown, ofPinned, &Shown::pinned); it != m_shown.end())
+				m_shown.erase(it);
+		};
+		while (std::ranges::count(m_shown, true, &Shown::pinned) > 5)
+			dropOldest(true);
+		while (m_shown.size() > 12)
+			dropOldest(std::ranges::count(m_shown, false, &Shown::pinned) == 0);
 	}
 
 	std::vector<Interface::ShownMessage> Interface::shownMessages() const
@@ -270,9 +308,20 @@ namespace oc4::host
 		std::lock_guard lock(m_shownMutex);
 		std::vector<ShownMessage> out;
 		for (const Shown& s : m_shown)
-			if (const float left = std::chrono::duration<float>(s.until - now).count(); left > 0)
-				out.push_back({ s.count > 1 ? s.text + L" (x" + std::to_wstring(s.count) + L")" : s.text, std::min(1.0f, left) }); // (the last second fades it)
+		{
+			const float left = s.pinned ? 1.0f : std::chrono::duration<float>(s.until - now).count();
+			const float flashLeft = s.pinned ? 1.0f : std::chrono::duration<float>(s.flashUntil - now).count();
+			if (left > 0 || flashLeft > 0) // (the last second fades the line, the last three its icon)
+				out.push_back({ s.count > 1 ? s.text + L" (x" + std::to_wstring(s.count) + L")" : s.text, std::clamp(left, 0.0f, 1.0f), s.flash, s.pinned, s.id,
+					std::clamp(flashLeft / 3, 0.0f, 1.0f) });
+		}
 		return out;
+	}
+
+	void Interface::dismissMessage(uint64_t id)
+	{
+		std::lock_guard lock(m_shownMutex);
+		std::erase_if(m_shown, [id](const Shown& s) { return s.id == id; });
 	}
 
 	// A unit of the active player picked, or sent somewhere: its sound for it (the art's, else
@@ -378,10 +427,58 @@ namespace oc4::host
 		return true;
 	}
 
+	namespace
+	{
+		// The selection list with no unit in it. Game cores use getSelectionList() without asking
+		// whether there is one (Caveman2Cosmos in 25 places, e.g. the plot help on the Go To plot:
+		// ->getHeadUnit(), ->units()), so it is a group, empty, never null. The game core makes it
+		// (its constructor, found by name): a mod's group is not the SDK's size. It is no player's
+		// and never in the game, so nothing saves or syncs it.
+		CvSelectionGroup* emptySelectionGroup()
+		{
+#ifndef _WIN32
+			static CvSelectionGroup* const empty = []() -> CvSelectionGroup* {
+				using Constructor = void (*)(void*);
+				const auto construct = reinterpret_cast<Constructor>(dlsym(RTLD_DEFAULT, "_ZN18CvSelectionGroupAIC1Ev"));
+				if (!construct)
+					return nullptr;
+				// (Caveman2Cosmos's is 168 bytes, the SDK's less: room to spare)
+				alignas(16) static unsigned char storage[4096] = {};
+				construct(storage);
+				return reinterpret_cast<CvSelectionGroup*>(storage);
+			}();
+			return empty;
+#else
+			return nullptr; // (Windows: to do, by the constructor's MSVC name in the game core's DLL)
+#endif
+		}
+	}
+
 	CvSelectionGroup* Interface::getSelectionList()
 	{
 		CvUnit* head = getHeadSelectedUnit();
-		return head ? head->getGroup() : nullptr;
+#ifndef _WIN32
+		// Units of more than one group selected (an Alt or Ctrl click on a stack): the selected
+		// units as one group of their own, as the original engine's list, where the game core
+		// has the means (Caveman2Cosmos joins them into the head's group from it before they
+		// move; with the head's own group only the head moved, the rest of the stack stayed).
+		using SetUnits = void (*)(CvSelectionGroup*, const IDInfo*, int);
+		static const auto setUnits = reinterpret_cast<SetUnits>(dlsym(RTLD_DEFAULT, "oc4_setSelectionGroupUnits"));
+		if (head && setUnits && !mirrorsSelectionGroup())
+			if (CvSelectionGroup* list = emptySelectionGroup())
+			{
+				std::vector<IDInfo> ids;
+				for (CLLNode<IDInfo>* n = m_selection.head(); n; n = m_selection.next(n))
+					ids.push_back(n->m_data);
+				setUnits(list, ids.data(), int(ids.size()));
+				return list;
+			}
+		if (const auto list = emptySelectionGroup(); setUnits && list)
+			setUnits(list, nullptr, 0); // (empty again: the list never keeps units no longer selected)
+#endif
+		if (CvSelectionGroup* group = head ? head->getGroup() : nullptr)
+			return group;
+		return emptySelectionGroup();
 	}
 
 	bool Interface::canSelectionListFound()
@@ -669,7 +766,7 @@ namespace oc4::host
 			if (unit->getDomainType() == DOMAIN_AIR)
 				a.seconds = std::max(a.seconds, 3.0f); // (flown there and back: render::MapView's flight)
 			a.start = std::chrono::steady_clock::now();
-			if (std::getenv("OC4_PLAY_LOG"))
+			if (std::getenv("OC4_PLAY_LOG") || !a.effect.empty())
 				std::printf("  action %d of unit %d: %.2fs at %d,%d%s%s\n", a.mission, a.unit.iID, a.seconds, a.targetX, a.targetY, a.effect.empty() ? "" : ", ", a.effect.c_str());
 			// (a plane intercepted: the interceptor shoots at it over the plot it flies to, a SAM its
 			// missile; a plane flies there as to a strike)
@@ -960,10 +1057,10 @@ namespace oc4::host
 		popupOf(pPopup)->okButton = bCreateOkButton;
 	}
 
-	void Interface::popupAddDDS(CvPopup* pPopup, const char* szIconFilename, int, int, CvWString szHelpText)
+	void Interface::popupAddDDS(CvPopup* pPopup, const char* szIconFilename, int iWidth, int iHeight, CvWString szHelpText)
 	{
 		if (pPopup && szIconFilename)
-			popupOf(pPopup)->items.push_back({ .kind = Popup::Item::Kind::Image, .help = szHelpText, .icon = szIconFilename });
+			popupOf(pPopup)->items.push_back({ .kind = Popup::Item::Kind::Image, .help = szHelpText, .icon = szIconFilename, .width = iWidth, .height = iHeight });
 	}
 
 	void Interface::popupAddSeparator(CvPopup* pPopup, int)
@@ -980,11 +1077,13 @@ namespace oc4::host
 	}
 
 	void Interface::popupAddGenericButton(CvPopup* pPopup, CvWString szText, const char* szIcon, int iButtonId, WidgetTypes eWidgetType, int iData1,
-		int iData2, bool bOption, PopupControlLayout, unsigned int)
+		int iData2, bool bOption, PopupControlLayout ctrlLayout, unsigned int textJustification)
 	{
 		if (!pPopup)
 			return;
 		Popup::Item b{ .kind = Popup::Item::Kind::Button, .text = szText, .icon = szIcon ? szIcon : "", .id = iButtonId };
+		b.stretch = ctrlLayout == POPUP_LAYOUT_STRETCH;
+		b.centreText = (textJustification & DLL_FONT_CENTER_JUSTIFY) != 0;
 		b.widget.m_iData1 = iData1;
 		b.widget.m_iData2 = iData2;
 		b.widget.m_bOption = bOption;

@@ -788,6 +788,23 @@ namespace oc4::render
 					for (const Value& f : v->args)
 						if (f.text == "GFC_BITMAPSKIN_SECTION_EMPTY")
 							l.section[i] = false;
+			if (const Value* v = resolve(s, has("CenterFlags")); v && v->kind == Value::Kind::Call)
+				for (const Value& f : v->args)
+				{
+					using P = Layer::Place;
+					static const std::pair<const char*, P> kAcross[] = { { "GFC_BITMAPSKIN_SECTION_HTILE", P::Tile },
+						{ "GFC_BITMAPSKIN_SECTION_HFIXED", P::Start }, { "GFC_BITMAPSKIN_SECTION_HFIXED_CENTER", P::Middle },
+						{ "GFC_BITMAPSKIN_SECTION_HFIXED_RIGHT", P::End } };
+					static const std::pair<const char*, P> kDown[] = { { "GFC_BITMAPSKIN_SECTION_VTILE", P::Tile },
+						{ "GFC_BITMAPSKIN_SECTION_VFIXED", P::Start }, { "GFC_BITMAPSKIN_SECTION_VFIXED_CENTER", P::Middle },
+						{ "GFC_BITMAPSKIN_SECTION_VFIXED_BOTTOM", P::End } };
+					for (const auto& [name, place] : kAcross)
+						if (f.text == name)
+							l.across = place;
+					for (const auto& [name, place] : kDown)
+						if (f.text == name)
+							l.down = place;
+				}
 			if (const Value* v = resolve(s, has("LayerFlags")); v && v->kind == Value::Kind::Call)
 				for (const Value& f : v->args)
 				{
@@ -797,6 +814,8 @@ namespace oc4::render
 						l.middle = Layer::Middle::Empty;
 					else if (f.text == "GFC_BITMAPSKIN_CENTER_FILL")
 						l.middle = Layer::Middle::Fill;
+					else if (f.text == "GFC_BITMAPSKIN_CENTER_TILE")
+						l.across = l.down = Layer::Place::Tile;
 					else if (f.text == "GFC_BITMAPSKIN_SIDES_NOTVISIBLE")
 						l.sides = false;
 					else if (f.text == "GFC_BITMAPSKIN_NOTVISIBLE")
@@ -1067,7 +1086,33 @@ namespace oc4::render
 				o.rect(x0, y0, x1, y1, l.fill, l.fillAlpha * alpha);
 			if (const Bitmap& b = l.image)
 			{
-				if (l.middle == Layer::Middle::Fixed && l.margin[0] + l.margin[1] + l.margin[2] + l.margin[3] == 0)
+				const bool whole = l.margin[0] + l.margin[1] + l.margin[2] + l.margin[3] == 0;
+				if (whole && (l.across != Layer::Place::Stretch || l.down != Layer::Place::Stretch) && l.middle != Layer::Middle::Empty
+					&& b.width() > 0 && b.height() > 0)
+				{
+					// Tiled or at its size, each way on its own, cut at the layer's edges.
+					using P = Layer::Place;
+					auto span = [](P p, float a0, float a1, float size, float& start, float& step, float& end) {
+						step = p == P::Stretch ? a1 - a0 : size;
+						start = p == P::Middle ? std::round((a0 + a1 - size) / 2) : p == P::End ? a1 - size : a0;
+						end = p == P::Tile ? a1 : start + step;
+					};
+					float sx, stepX, ex, sy, stepY, ey;
+					span(l.across, x0, x1, b.width(), sx, stepX, ex);
+					span(l.down, y0, y1, b.height(), sy, stepY, ey);
+					for (float ty = sy; ty < ey && ty < y1; ty += stepY)
+						for (float tx = sx; tx < ex && tx < x1; tx += stepX)
+						{
+							// (the part inside the layer: a tile past its edge shows only what fits)
+							const float cx0 = std::max(tx, x0), cy0 = std::max(ty, y0), cx1 = std::min(tx + stepX, x1), cy1 = std::min(ty + stepY, y1);
+							if (cx1 <= cx0 || cy1 <= cy0)
+								continue;
+							const float kx = b.width() / stepX, ky = b.height() / stepY;
+							o.imagePart(b.picture->key, b.picture->bgra, b.picture->width, b.picture->height, 1, cx0, cy0, cx1, cy1,
+								b.x0 + (cx0 - tx) * kx, b.y0 + (cy0 - ty) * ky, b.x0 + (cx1 - tx) * kx, b.y0 + (cy1 - ty) * ky, alpha);
+						}
+				}
+				else if (l.middle == Layer::Middle::Fixed && whole)
 				{
 					// At its size, in the middle.
 					const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;

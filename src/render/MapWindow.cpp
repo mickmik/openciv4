@@ -1,4 +1,4 @@
-#include "render/MapWindow.h"
+﻿#include "render/MapWindow.h"
 #include "render/FrameStats.h"
 #include "render/GlobeBend.h"
 #include "render/UiScale.h"
@@ -33,6 +33,8 @@
 #include <DirectXMath.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <bit>
 #include <set>
 #include <tuple>
@@ -54,6 +56,21 @@ namespace oc4::render
 {
 	namespace
 	{
+		// Farther than any map's ground (in world units): a mod's invalid plot coordinate, say.
+		constexpr float kFarOff = 1e7f;
+
+		// On a wrapping map, w moved to its copy nearest `to` (period: the map's size). False for a
+		// point far off any map: there a float no longer changes by a map's width, and stepping
+		// by it would never end.
+		bool wrapNear(float& w, float to, float period)
+		{
+			if (!std::isfinite(w) || std::abs(w) > kFarOff)
+				return false;
+			if (const float d = w - to; std::abs(d) > period / 2)
+				w = to + std::remainder(d, period);
+			return true;
+		}
+
 		std::wstring widen(std::string_view s)
 		{
 			if (s.empty())
@@ -165,6 +182,7 @@ namespace oc4::render
 		std::optional<Vec3> travelTo;
 		Vec3 travelAt; // (where the travel left the camera last frame)
 		bool cityView = false;      // straight down at a city (its screen is up)
+		std::pair<int, int> cityPlot{ -1, -1 }; // (that city: its plots show their yields)
 		std::optional<View> beforeCity; // where the camera was when the city screen came up
 		bool battleView = false;          // close in on a battle (Combat Zoom)
 		std::optional<View> beforeBattle; // the distance and turn to go back to after it
@@ -218,7 +236,16 @@ namespace oc4::render
 		std::wstring actionHelpText;
 		bool downOnActions = false;
 		std::wstring info;
-		std::vector<std::pair<std::wstring, float>> messages;
+		struct Message { std::wstring text; float alpha; Color color; int x = -1, y = -1; bool pinned = false; uint64_t id = 0; };
+		// (what on the messages' panel takes a click: a line with a plot, a pinned one's ×, the
+		// fold button, and the rest of the panel, which only keeps it from the map; their
+		// rectangles as last drawn)
+		struct MessageHit { float r[4]; enum class Kind : uint8_t { Go, Close, Fold, Panel } kind; size_t line; };
+		std::vector<MessageHit> messageHits;
+		bool messagesFolded = false, downOnMessages = false;
+		std::vector<uint64_t> dismissedMessages;
+		std::vector<Message> messages;
+		std::vector<MapWindow::MessageFlash> flashes;
 		MapWindow::ScreenMinimap screenMinimap;
 		MapWindow::Layers layers, layersApplied;
 		MapWindow::PlotMarks plotMarks;
@@ -453,11 +480,9 @@ namespace oc4::render
 			Glide g{ currentView(), to, 0, seconds };
 			const Vec3 size = view->worldSize();
 			if (view->map().wrapX && size.x > 0)
-				while (std::abs(g.to.target.x - g.from.target.x) > size.x / 2)
-					g.to.target.x += g.to.target.x < g.from.target.x ? size.x : -size.x;
+				wrapNear(g.to.target.x, g.from.target.x, size.x);
 			if (view->map().wrapY && size.y > 0)
-				while (std::abs(g.to.target.y - g.from.target.y) > size.y / 2)
-					g.to.target.y += g.to.target.y < g.from.target.y ? size.y : -size.y;
+				wrapNear(g.to.target.y, g.from.target.y, size.y);
 			constexpr float pi = std::numbers::pi_v<float>;
 			g.to.yaw = g.from.yaw + std::remainder(g.to.yaw - g.from.yaw, 2 * pi);
 			zoomTo = 0;
@@ -494,6 +519,7 @@ namespace oc4::render
 			if (!cityView)
 				beforeCity = glide ? glide->to : currentView();
 			cityView = true;
+			cityPlot = { x, y };
 			View to{ { (float(x) + 0.5f) * plot(), (float(y) + 0.5f) * plot(), 0 }, std::max(view->map().cameraCityDistance, 5 * plot()),
 				std::numbers::pi_v<float> / 2, -std::numbers::pi_v<float> / 2, 0, 0, kCityCentre };
 			glideTo(to);
@@ -1281,8 +1307,7 @@ namespace oc4::render
 			const bool viewKey = ctrl && !alt && (shift ? k == 'S' : std::string_view("GFIUVP").find(char(k)) != std::string_view::npos);
 			if (playing && !viewKey)
 			{
-				if (k != key::Shift && k != key::Control && k != key::Menu)
-					keys.push_back({ k, shift, ctrl, alt });
+				keys.push_back({ k, shift, ctrl, alt });
 				return;
 			}
 			switch (k)
@@ -1372,6 +1397,19 @@ namespace oc4::render
 				SDL_CaptureMouse(true);
 				minimapDrag = true;
 				jumpFromMinimap(x, y);
+				return;
+			}
+			// On the messages' panel: its lines, ×s and fold button (a right click there goes no
+			// further either: no order to the plot under it).
+			if (down && messageAt(x, y) >= 0)
+			{
+				downOnMessages = true;
+				return;
+			}
+			if (!down && std::exchange(downOnMessages, false))
+			{
+				if (downLeft && std::abs(x - downX) + std::abs(y - downY) < 5) // (button up messages do not say which)
+					messageClick(x, y);
 				return;
 			}
 			// On the game's screens: theirs (a click on a widget, or nothing for the map).
@@ -1562,7 +1600,7 @@ namespace oc4::render
 				h.used = false;
 			for (const auto& it : ui.items())
 			{
-				if (it.kind != UiItem::Kind::Leaderhead || it.texture.empty())
+				if (it.kind != UiItem::Kind::Leaderhead || it.texture.empty() || isPicture(it.texture))
 					continue;
 				Head& h = heads[it.texture];
 				if (!h.head)
@@ -1750,6 +1788,7 @@ namespace oc4::render
 				drawInfo();
 				drawActions();
 			}
+			drawFlashes();
 			drawMessages();
 			if (!popup.active())
 				drawPlotHelp();
@@ -1810,10 +1849,16 @@ namespace oc4::render
 		// map, or where the globe bends it); false behind the camera or round the globe's far side.
 		bool groundToScreen(float wx, float wy, float lift, float& sx, float& sy) const
 		{
+			if (!std::isfinite(wy) || std::abs(wy) > kFarOff)
+				return false;
 			const GlobeShape g = globeShape();
 			if (const Vec3 size = view->worldSize(); g.radius <= 0 && view->map().wrapX && size.x > 0)
-				while (std::abs(wx - camera.target.x) > size.x / 2)
-					wx += wx < camera.target.x ? size.x : -size.x;
+			{
+				if (!wrapNear(wx, camera.target.x, size.x))
+					return false;
+			}
+			else if (!std::isfinite(wx) || std::abs(wx) > kFarOff)
+				return false;
 			GlobePoint p{ wx, wy, view->groundHeight(wx, wy) + lift };
 			if (g.radius > 0)
 			{
@@ -2092,7 +2137,7 @@ namespace oc4::render
 		// plot gives, a row each), the resources' bubbles, the units' icons over their stacks.
 		void drawLayers()
 		{
-			if (!layers.yields && !layers.resources && !layers.units)
+			if (!layers.yields && !layers.resources && !layers.units && !cityView)
 				return;
 			const auto& map = view->map();
 			// (the yields and unit icons only near the ground; the resources' bubbles at every height)
@@ -2102,8 +2147,8 @@ namespace oc4::render
 			const XMMATRIX vp = viewProjection();
 			const auto toScreen = [&](float wx, float wy, float lift, float& sx, float& sy) {
 				if (const Vec3 size = view->worldSize(); map.wrapX && size.x > 0)
-					while (std::abs(wx - camera.target.x) > size.x / 2)
-						wx += wx < camera.target.x ? size.x : -size.x;
+					if (!wrapNear(wx, camera.target.x, size.x))
+						return false;
 				XMFLOAT4 c;
 				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + lift, 1), vp));
 				if (c.w <= 0)
@@ -2130,13 +2175,46 @@ namespace oc4::render
 					if (layers.resources && !cityView && p.bonus >= 0 && size_t(p.bonus) < map.bonusButtons.size())
 						if (const ButtonArt::Icon* ic = art.icon(map.bonusButtons[size_t(p.bonus)]))
 							bubbles.push_back({ sx, sy, ic, bubbleSide(size_t(x) + size_t(y) * size_t(map.width), sx) });
-					if (low && layers.yields)
+					// (on a city's screen, its own plots' yields, as the original shows them, whatever the
+					// layer)
+					const bool cityYields = cityView && p.worksX != 127 && ((x + p.worksX) % map.width + map.width) % map.width == cityPlot.first && y + p.worksY == cityPlot.second;
+					if (low && (layers.yields || cityYields))
 					{
-						// (a row a yield, as many of its symbol as it gives: five and more as a number; on
-						// the plot, as the original lays them, so as large as the plot shows on the screen)
 						float ex = sx, ey = sy;
 						toScreen((float(x) + 1.5f) * plot(), (float(y) + 0.5f) * plot(), 0, ex, ey);
-						const float size = std::max(9.0f, 0.1f * std::hypot(ex - sx, ey - sy));
+						// (the yield infos' symbols, as the original: Food01..Food04 a pile of one to
+						// four, Food05 the five (a loaf, an anvil...), as many fives as there are, then
+						// the rest; each a billboard 50 units wide of the plot's 120. Each yield has its
+						// place in the plot, as the original's city screen shows them: the food low at
+						// the left, the production low at the right, the commerce above the middle)
+						static const char* const kSymbol[3] = { "Food/Food", "Production/Production", "Commerce/Commerce" };
+						static constexpr float kPlace[3][2] = { { -0.2f, 0.18f }, { 0.22f, 0.18f }, { 0.0f, -0.2f } };
+						const float plotWide = std::hypot(ex - sx, ey - sy);
+						const float icon = plotWide * 50.0f / 120.0f, step = icon * 0.55f;
+						bool drawn = true, any = false;
+						for (int k = 0; k < 3; ++k)
+						{
+							const int n = std::min(int(p.yields[k]), 5 * 6);
+							std::vector<std::string> symbols;
+							for (int i = 0; i < n / 5; ++i)
+								symbols.push_back(std::string("Art/Interface/Symbols/") + kSymbol[k] + "05.dds");
+							if (n % 5)
+								symbols.push_back(std::string("Art/Interface/Symbols/") + kSymbol[k] + "0" + char('0' + n % 5) + ".dds");
+							any = any || !symbols.empty();
+							const float cy = sy + kPlace[k][1] * plotWide;
+							float ix = sx + kPlace[k][0] * plotWide - step * 0.5f * float(symbols.size() > 0 ? symbols.size() - 1 : 0);
+							for (const std::string& symbol : symbols)
+							{
+								drawn = overlay->art(symbol, ix - icon * 0.5f, cy - icon * 0.5f, ix + icon * 0.5f, cy + icon * 0.5f) && drawn;
+								ix += step;
+							}
+						}
+						const bool none = !any;
+						if (drawn || none)
+							continue;
+						// (else, the art missing: a row a yield, as many of its symbol as it gives: five
+						// and more as a number)
+						const float size = std::max(9.0f, 0.1f * plotWide);
 						float ry = sy - size * 0.5f * float(int(p.yields[0] > 0) + int(p.yields[1] > 0) + int(p.yields[2] > 0)) * 1.1f;
 						for (int k = 0; k < 3; ++k)
 						{
@@ -2183,14 +2261,27 @@ namespace oc4::render
 		void drawPath()
 		{
 			if ((!pathing && !goingTo && !padShowsPath()) || path.points.empty())
+			{
+				view->setWaypoints({});
 				return;
+			}
+			// Where the turns end, the game's turning waypoint ring, laid in the scene (as the
+			// original's); the overlay's own ring only where that art is missing or there is no way.
+			std::vector<MapView::Waypoint> ends;
+			for (size_t i = 1; path.reachable && i < path.points.size(); ++i)
+				if (i + 1 == path.points.size() || path.points[i + 1].turn != path.points[i].turn)
+				{
+					// (the last step's way; a step across the map's wrap is one plot the other way)
+					const auto& a = path.points[i - 1];
+					const auto& b = path.points[i];
+					const int dx = b.x - a.x;
+					ends.push_back({ b.x, b.y, dx > 1 ? -1 : dx < -1 ? 1 : dx, std::clamp(b.y - a.y, -1, 1) });
+				}
+			const bool sceneRings = view->setWaypoints(std::move(ends));
 			const XMMATRIX vp = viewProjection();
-			const auto toScreen = [&](const MapWindow::PathView::Point& p, float& sx, float& sy) {
-				float wx = (float(p.x) + 0.5f) * plot(), wy = (float(p.y) + 0.5f) * plot();
-				// (on a wrapping map, the copy of the plot nearest the camera)
-				if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0)
-					while (std::abs(wx - camera.target.x) > size.x / 2)
-						wx += wx < camera.target.x ? size.x : -size.x;
+			const Color way = path.reachable ? Color{ 1, 1, 1 } : Color{ 1, 0.3f, 0.25f };
+			// A point on the ground (world units) on the screen.
+			const auto ground = [&](float wx, float wy, float& sx, float& sy) {
 				XMFLOAT4 c;
 				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + 2, 1), vp));
 				if (c.w <= 0)
@@ -2199,42 +2290,359 @@ namespace oc4::render
 				sy = (0.5f - c.y / c.w * 0.5f) * overlay->screenHeight();
 				return true;
 			};
-			const Color way = path.reachable ? Color{ 0.95f, 0.95f, 0.85f } : Color{ 1, 0.3f, 0.25f };
-			std::vector<std::pair<float, float>> at(path.points.size());
-			std::vector<bool> shown(path.points.size());
-			for (size_t i = 0; i < path.points.size(); ++i)
-				shown[i] = toScreen(path.points[i], at[i].first, at[i].second);
-			// (no way there: only a red circle where it would lead, as the original)
-			for (size_t i = 1; path.reachable && i < at.size(); ++i)
-				if (shown[i - 1] && shown[i])
+			const auto worldOf = [&](const MapWindow::PathView::Point& p, float& wx, float& wy) {
+				wx = (float(p.x) + 0.5f) * plot(), wy = (float(p.y) + 0.5f) * plot();
+				if (const Vec3 size = view->worldSize(); view->map().wrapX && size.x > 0)
+					if (!wrapNear(wx, camera.target.x, size.x))
+						return false;
+				return true;
+			};
+			// A disc lying on the ground (or a ring: inner > 0), as triangles between its edges' points.
+			const auto groundRing = [&](float wx, float wy, float inner, float outer, Color color, float alpha) {
+				constexpr int n = 28;
+				float ox[n + 1], oy[n + 1], ix[n + 1], iy[n + 1];
+				float cx = 0, cy = 0;
+				if (!ground(wx, wy, cx, cy))
+					return;
+				for (int k = 0; k <= n; ++k)
 				{
-					overlay->line(at[i - 1].first, at[i - 1].second, at[i].first, at[i].second, { 0, 0, 0 }, 0.6f, 5);
-					overlay->line(at[i - 1].first, at[i - 1].second, at[i].first, at[i].second, way, 0.95f, 2.5f);
+					const float a = 6.2831853f * float(k) / n, ca = std::cos(a), sa = std::sin(a);
+					if (!ground(wx + ca * outer, wy + sa * outer, ox[k], oy[k]))
+						return;
+					if (inner > 0)
+					{
+						if (!ground(wx + ca * inner, wy + sa * inner, ix[k], iy[k]))
+							return;
+					}
+					else
+						ix[k] = cx, iy[k] = cy;
 				}
-			for (size_t i = 1; i < at.size(); ++i)
+				if (inner <= 0)
+				{
+					// (a disc: one convex shape, no seams between its pieces)
+					std::vector<std::array<float, 2>> edge(n);
+					for (int k = 0; k < n; ++k)
+						edge[size_t(k)] = { ox[k], oy[k] };
+					overlay->polygon(edge, color, alpha);
+					return;
+				}
+				for (int k = 0; k < n; ++k)
+				{
+					const float xs[4] = { ix[k], ox[k], ox[k + 1], ix[k + 1] }, ys[4] = { iy[k], oy[k], oy[k + 1], iy[k + 1] };
+					overlay->quad(xs, ys, color, alpha);
+				}
+			};
+			// The way as the original's: white dots on the ground, a fifth of a plot apart (seven
+			// on a diagonal step), each a fifteenth of a plot across, running on across the corners.
+			const float step = plot() * 0.2f, dot = plot() * 0.034f;
+			float along = step * 0.5f;
+			for (size_t i = 1; path.reachable && i < path.points.size(); ++i)
 			{
-				const bool last = i + 1 == at.size(), turnEnds = last || path.points[i + 1].turn != path.points[i].turn;
-				if (!shown[i] || !turnEnds)
+				float ax = 0, ay = 0, bx = 0, by = 0;
+				if (!worldOf(path.points[i - 1], ax, ay) || !worldOf(path.points[i], bx, by))
 					continue;
-				const float r = last ? 11.0f : 9.0f;
-				overlay->ellipse(at[i].first, at[i].second, r, r, { 0.05f, 0.06f, 0.1f }, 0.85f, r * 2);
-				overlay->ellipse(at[i].first, at[i].second, r, r, way, 0.95f, 1.5f);
-				if (path.reachable)
-					overlay->text(std::to_wstring(path.points[i].turn), at[i].first, at[i].second - 8, 13, way, 1, true, Overlay::Align::Center);
+				const float length = std::hypot(bx - ax, by - ay);
+				if (length <= 0 || length > plot() * 2) // (not across the wrap)
+					continue;
+				for (; along < length; along += step)
+				{
+					const float f = along / length;
+					groundRing(ax + (bx - ax) * f, ay + (by - ay) * f, 0, dot, way, 0.92f);
+				}
+				along -= length;
+			}
+			// Where a turn ends: a ring on the ground round the plot, dark inside, the turn's number
+			// in it, large (the original's; a red ring where there is no way).
+			for (size_t i = 1; i < path.points.size(); ++i)
+			{
+				const bool last = i + 1 == path.points.size(), turnEnds = last || path.points[i + 1].turn != path.points[i].turn;
+				float wx = 0, wy = 0, sx = 0, sy = 0, qx = 0, qy = 0;
+				if (!turnEnds || !worldOf(path.points[i], wx, wy) || !ground(wx, wy, sx, sy))
+					continue;
+				if (!sceneRings || !path.reachable)
+				{
+					groundRing(wx, wy, 0, plot() * 0.255f, { 0.1f, 0.1f, 0.08f }, 0.45f);
+					groundRing(wx, wy, plot() * 0.255f, plot() * 0.31f, way, path.reachable ? 0.55f : 0.8f);
+				}
+				if (path.reachable && ground(wx + plot(), wy, qx, qy))
+				{
+					const float size = std::max(14.0f, std::hypot(qx - sx, qy - sy) * 0.26f);
+					overlay->text(std::to_wstring(path.points[i].turn), sx + 1.5f, sy - size * 0.62f + 1.5f, size, { 0, 0, 0 }, 0.5f, false, Overlay::Align::Center);
+					overlay->text(std::to_wstring(path.points[i].turn), sx, sy - size * 0.62f, size, way, 1, false, Overlay::Align::Center);
+				}
 			}
 		}
 
-		// The messages: centred lines under the top of the interface, the newest lowest.
+		// The messages, as the original (C2C on Windows) shows them: a dark see-through panel
+		// under the top of the interface, from the left (a twentieth of the screen) to past the
+		// middle, a line each, the newest lowest, each after a small bullet, in the theme's font 3
+		// and the message's own colour. Beyond the original: a line with a plot is a button (a
+		// click centres the map there; under the mouse it lights up and its plot is ringed on the
+		// map), a pinned one has a soft band and a × to close it, and a fold button at the top
+		// right folds the panel into a small tab with the count.
+		int messageAt(int x, int y) const
+		{
+			if (popup.active())
+				return -1;
+			for (size_t i = 0; i < messageHits.size(); ++i)
+				if (const auto& r = messageHits[i].r; float(x) >= r[0] && float(x) < r[2] && float(y) >= r[1] && float(y) < r[3])
+					return int(i);
+			return -1;
+		}
+
+		void messageClick(int x, int y)
+		{
+			const int i = messageAt(x, y);
+			if (i < 0)
+				return;
+			const MessageHit& h = messageHits[size_t(i)];
+			if (h.kind == MessageHit::Kind::Fold)
+				messagesFolded = !messagesFolded;
+			else if (h.line < messages.size() && h.kind == MessageHit::Kind::Close)
+				dismissedMessages.push_back(messages[h.line].id);
+			else if (h.line < messages.size() && h.kind == MessageHit::Kind::Go)
+				centerOn(messages[h.line].x, messages[h.line].y);
+		}
+
+		// Where the messages' panel starts: under what the main interface shows at the top over its
+		// width (research, great people, the gold and turn lines C2C adds under them), so it covers
+		// none of it (Thomas found it over the interface); its own big background panels aside.
+		float messagesTop(float x0, float x1) const
+		{
+			float top = ui.active() ? 66 : 62;
+			for (const auto& it : ui.items())
+			{
+				using Kind = MapWindow::UiItem::Kind;
+				if (!it.mainInterface || it.kind == Kind::Panel || it.kind == Kind::Graphic || it.kind == Kind::Minimap)
+					continue;
+				float l = it.x0, r = it.x1, t = it.y0, b = it.y1;
+				if (it.kind == Kind::Label || it.kind == Kind::Text)
+				{
+					const float size = ui.textSize(it.font), w = overlay->richWidth(widen(it.text), size, false);
+					l = (it.flags & 2) ? it.x0 - w : (it.flags & 4) ? it.x0 - w / 2 : it.x0, r = l + w, b = t + size * 1.3f;
+				}
+				if (b - t > 60 || t > 140 || r < x0 || l > x1 || it.alpha <= 0)
+					continue;
+				top = std::max(top, b + 4);
+			}
+			return std::min(top, 180.0f);
+		}
+
 		void drawMessages()
 		{
+			messageHits.clear();
 			if (messages.empty())
 				return;
-			const float size = ui.textSize(2), line = std::round(size * 1.4f), cx = overlay->screenWidth() / 2;
-			float y = ui.active() ? 74 : 70;
-			for (const auto& [text, alpha] : messages)
+			const float size = ui.textSize(3), line = std::round(size * 1.45f), sw = overlay->screenWidth();
+			const float x0 = std::round(sw * 0.05f), pad = 6, top = messagesTop(x0, std::round(sw * 0.60f));
+			const Color rim{ 0.32f, 0.34f, 0.45f }, gold{ 0.91f, 0.84f, 0.66f }, ground{ 0.04f, 0.05f, 0.11f };
+			// (under the mouse: tested against each rectangle as it is laid out, since messageHits is
+			// being made again)
+			const auto hot = [&](size_t hit) {
+				const auto& r = messageHits[hit].r;
+				return !popup.active() && float(mouseX) >= r[0] && float(mouseX) < r[2] && float(mouseY) >= r[1] && float(mouseY) < r[3];
+			};
+			float shown = 0; // (the panel as opaque as its most shown line)
+			bool anyPinned = false;
+			for (const auto& m : messages)
+				shown = std::max(shown, m.alpha), anyPinned = anyPinned || m.pinned;
+			const float fold = line - 6; // (the fold button's side)
+			if (messagesFolded)
 			{
-				overlay->richText(text, cx, y, size, false, { 0.93f, 0.93f, 0.9f }, alpha, Overlay::Align::Center);
-				y += line;
+				// (folded: a tab with the count, red when one is pinned)
+				const std::wstring label = L"Messages";
+				const float w = overlay->width(label, size * 0.9f) + fold + 46;
+				messageHits.push_back({ { x0, top, x0 + w, top + line + 4 }, MessageHit::Kind::Fold, 0 });
+				overlay->rect(x0, top, x0 + w, top + line + 4, ground, hot(0) ? 0.9f : 0.8f);
+				overlay->frame(x0, top, x0 + w, top + line + 4, hot(0) ? gold : rim, 0.8f, 0, 1);
+				overlay->text(label, x0 + 10, top + 4, size * 0.9f, gold);
+				const float bx = x0 + w - fold - 6, by = top + 4;
+				overlay->rect(bx, by, bx + fold, by + fold - 4, anyPinned ? Color{ 0.85f, 0.2f, 0.15f } : Color{ 0.3f, 0.32f, 0.42f }, 1, (fold - 4) / 2);
+				overlay->text(std::to_wstring(messages.size()), bx + fold / 2, by + 1, size * 0.8f, { 1, 1, 1 }, 1, true, Overlay::Align::Center);
+				return;
+			}
+			// (less in the way, Thomas: at most 5 lines, the pinned and the newest; the panel as wide
+			// as its longest line, from a quarter of the screen to past its middle; only what is
+			// clickable on it takes clicks, the rest goes to the map)
+			constexpr size_t kMaxLines = 5;
+			std::vector<size_t> rows;
+			for (size_t i = 0; i < messages.size(); ++i)
+				if (messages[i].pinned)
+					rows.push_back(i);
+			for (size_t i = messages.size(); i-- > 0 && rows.size() < kMaxLines;)
+				if (!messages[i].pinned)
+					rows.push_back(i);
+			if (rows.size() > kMaxLines)
+				rows.erase(rows.begin(), rows.begin() + std::ptrdiff_t(rows.size() - kMaxLines));
+			std::ranges::sort(rows); // (oldest first, as they came)
+			const size_t hidden = messages.size() - rows.size();
+			float widest = 0;
+			for (const size_t i : rows)
+				widest = std::max(widest, overlay->richWidth(messages[i].text, size, false) + (messages[i].pinned ? line + 4 : 0) + (messages[i].x >= 0 ? 18 : 0));
+			const std::wstring more = hidden ? L"+" + std::to_wstring(hidden) : L"";
+			const float moreW = hidden ? overlay->width(more, size * 0.85f) + 8 : 0;
+			const float x1 = std::round(std::clamp(x0 + 22 + widest + 18 + moreW + fold + 12, sw * 0.25f, sw * 0.60f));
+			const float right = x1 - fold - 12 - moreW; // (lines end before the fold button)
+			// (a line too long for the panel goes on below, Thomas's choice: each row as tall as its
+			// text wrapped to where it ends)
+			const auto rowEnd = [&](const Message& m) { return m.pinned ? right - line - 4 : right; };
+			std::vector<float> rowHeight;
+			float y1 = top + pad * 2;
+			for (const size_t i : rows)
+			{
+				const float h = std::max(line, std::ceil(overlay->richHeight(messages[i].text, rowEnd(messages[i]) - 18 - (x0 + 22), size, false)) + 4);
+				rowHeight.push_back(h);
+				y1 += h;
+			}
+			overlay->rect(x0, top, x1, y1, ground, 0.72f * shown);
+			overlay->frame(x0, top, x1, y1, rim, 0.6f * shown, 0, 1);
+			// (the fold button: a short bar, top right; the count of older lines not shown beside it)
+			{
+				const float fx = x1 - fold - 4, fy = top + 4;
+				const size_t hit = messageHits.size();
+				messageHits.push_back({ { fx, fy, fx + fold, fy + fold }, MessageHit::Kind::Fold, 0 });
+				overlay->frame(fx, fy, fx + fold, fy + fold, hot(hit) ? gold : rim, hot(hit) ? 1.0f : 0.7f * shown, 2, 1);
+				overlay->line(fx + 5, fy + fold / 2, fx + fold - 5, fy + fold / 2, gold, hot(hit) ? 1.0f : 0.8f * shown, 1.5f);
+				if (hidden)
+					overlay->text(more, fx - 6, fy + 1, size * 0.85f, { 0.6f, 0.62f, 0.72f }, shown, false, Overlay::Align::Right);
+			}
+			float y = top + pad;
+			std::optional<size_t> ringed;
+			for (size_t row = 0; row < rows.size(); ++row)
+			{
+				const size_t i = rows[row];
+				const Message& m = messages[i];
+				const float h = rowHeight[row];
+				float end = right;
+				if (m.pinned)
+				{
+					// (a soft band of its colour, and its ×)
+					overlay->rect(x0 + 1, y - 1, x1 - 1, y + h - 1, m.color, 0.10f * m.alpha);
+					const float cx = end - line / 2, cy = y + line * 0.45f, r = line * 0.22f;
+					const size_t hit = messageHits.size();
+					messageHits.push_back({ { end - line, y, end, y + line }, MessageHit::Kind::Close, i });
+					const Color c = hot(hit) ? Color{ 1, 1, 1 } : Color{ 0.7f, 0.7f, 0.75f };
+					overlay->line(cx - r, cy - r, cx + r, cy + r, c, m.alpha, 1.6f);
+					overlay->line(cx - r, cy + r, cx + r, cy - r, c, m.alpha, 1.6f);
+					end -= line + 4;
+				}
+				const bool wrapped = h > line;
+				const float textEnd = std::min(end - 18, x0 + 22 + overlay->richWidth(m.text, size, false));
+				if (m.x >= 0 && m.y >= 0)
+				{
+					// (the line's words and the small arrow after them: a click goes there)
+					const float ax = (wrapped ? end - 18 : textEnd) + 12, ay = y + line * 0.45f;
+					const size_t hit = messageHits.size();
+					messageHits.push_back({ { x0, y, ax + 8, y + h }, MessageHit::Kind::Go, i });
+					if (hot(hit))
+					{
+						overlay->rect(x0 + 1, y - 1, ax + 8, y + h - 1, { 1, 1, 1 }, 0.08f);
+						ringed = i;
+					}
+					overlay->polygon({ { ax - 4, ay - 5 }, { ax + 3, ay }, { ax - 4, ay + 5 } }, hot(hit) ? gold : Color{ 0.55f, 0.57f, 0.68f }, m.alpha);
+				}
+				const float by = y + line * 0.45f;
+				overlay->circle(x0 + 12, by, 2.2f, { 0.9f, 0.9f, 0.9f }, 0.9f * m.alpha);
+				const float width = end - 18 - (x0 + 22);
+				overlay->richBlock(m.text, x0 + 23, y + 1, width, size, false, { 0, 0, 0 }, 0.7f * m.alpha);
+				overlay->richBlock(m.text, x0 + 22, y, width, size, false, m.color, m.alpha);
+				y += h;
+			}
+			if (ringed)
+				ringPlot(messages[*ringed].x, messages[*ringed].y, messages[*ringed].color);
+		}
+
+		// A ring round a plot on the map, in a colour (the message under the mouse's plot).
+		void ringPlot(int x, int y, Color color)
+		{
+			if (!view || cityView)
+				return;
+			float wx = (float(x) + 0.5f) * plot(), wy = (float(y) + 0.5f) * plot(), ex = wx + 0.5f * plot();
+			const auto& map = view->map();
+			if (const Vec3 size = view->worldSize(); map.wrapX && size.x > 0)
+				wrapNear(wx, camera.target.x, size.x), ex = wx + 0.5f * plot();
+			const XMMATRIX vp = viewProjection();
+			const float sw = overlay->screenWidth(), sh = overlay->screenHeight();
+			const auto screen = [&](float px, float py, float& sx, float& sy) {
+				XMFLOAT4 c;
+				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(px, py, view->groundHeight(wx, wy), 1), vp));
+				if (c.w <= 0)
+					return false;
+				sx = (c.x / c.w * 0.5f + 0.5f) * sw, sy = (0.5f - c.y / c.w * 0.5f) * sh;
+				return true;
+			};
+			float sx = 0, sy = 0, qx = 0, qy = 0;
+			if (!screen(wx, wy, sx, sy) || !screen(ex, wy, qx, qy))
+				return;
+			const float r = std::max(14.0f, std::hypot(qx - sx, qy - sy));
+			overlay->ellipse(sx, sy, r + 2, r * 0.62f + 2, { 0, 0, 0 }, 0.5f, 4);
+			overlay->ellipse(sx, sy, r, r * 0.62f, color, 0.95f, 3);
+		}
+
+		// The messages' places on the map (the original's flashing icons): the icon over its plot,
+		// blinking, on a disc of the flash colour; where the plot is off screen and the message
+		// asks for it, an arrow of that colour at the edge, pointing to it, the icon beside it.
+		void drawFlashes()
+		{
+			if (flashes.empty() || !view || cityView)
+				return;
+			const auto& map = view->map();
+			if (map.width <= 0 || map.height <= 0)
+				return;
+			const XMMATRIX vp = viewProjection();
+			const float sw = overlay->screenWidth(), sh = overlay->screenHeight();
+			const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+			const float blink = 0.65f + 0.35f * float(std::cos(seconds * 2 * 3.14159265 * 1.25)); // (1.25 a second)
+			// (the screen's free part: under the top bar, over the bottom panels)
+			const float left = 24, right = sw - 24, top = ui.active() ? 110 : 90, bottom = sh - (ui.active() ? 200 : 60);
+			for (const auto& f : flashes)
+			{
+				if (f.x < 0 || f.y < 0 || f.x >= map.width || f.y >= map.height || f.alpha <= 0)
+					continue;
+				float wx = (float(f.x) + 0.5f) * plot(), wy = (float(f.y) + 0.5f) * plot();
+				if (const Vec3 size = view->worldSize(); map.wrapX && size.x > 0)
+					wrapNear(wx, camera.target.x, size.x);
+				XMFLOAT4 c;
+				XMStoreFloat4(&c, XMVector4Transform(XMVectorSet(wx, wy, view->groundHeight(wx, wy) + 0.35f * plot(), 1), vp));
+				if (c.w <= 0)
+					continue;
+				const float sx = (c.x / c.w * 0.5f + 0.5f) * sw, sy = (0.5f - c.y / c.w * 0.5f) * sh;
+				const ButtonArt::Icon* ic = f.icon.empty() ? nullptr : art.icon(f.icon);
+				const bool onScreen = sx >= left && sx <= right && sy >= top && sy <= bottom;
+				if (onScreen)
+				{
+					const float r = std::clamp(20 * 12 * plot() / camera.distance, 22.0f, 34.0f); // (half as big again: Thomas found them too small)
+					overlay->circle(sx, sy, r + 5, f.color, 0.55f * blink * f.alpha);
+					overlay->ellipse(sx, sy, r + 5, r + 5, f.color, blink * f.alpha, 2);
+					if (ic)
+						overlay->image(ic->key, ic->bgra, ic->width, ic->height, 1, sx - r, sy - r, sx + r, sy + r, (0.4f + 0.6f * blink) * f.alpha);
+					if (f.onScreenArrows) // (a small arrow over it, pointing down to it)
+					{
+						const float ax[3] = { sx - 7, sx + 7, sx }, ay[3] = { sy - r - 22, sy - r - 22, sy - r - 9 };
+						overlay->polygon({ { ax[0], ay[0] }, { ax[1], ay[1] }, { ax[2], ay[2] } }, f.color, blink * f.alpha);
+					}
+					continue;
+				}
+				if (!f.offScreenArrows)
+					continue;
+				// (where the line from the screen's middle to the plot leaves the free part)
+				const float mx = (left + right) / 2, my = (top + bottom) / 2, dx = sx - mx, dy = sy - my;
+				const float t = std::min(dx != 0 ? ((dx > 0 ? right : left) - mx) / dx : 1e9f, dy != 0 ? ((dy > 0 ? bottom : top) - my) / dy : 1e9f);
+				if (!(t > 0 && t < 1))
+					continue;
+				const float ex = mx + dx * t, ey = my + dy * t, len = std::hypot(dx, dy), ux = dx / len, uy = dy / len;
+				const float tip = 16, back = 16, half = 13;
+				const std::vector<std::array<float, 2>> arrow = { { ex, ey }, { ex - ux * back - uy * half, ey - uy * back + ux * half },
+					{ ex - ux * back + uy * half, ey - uy * back - ux * half } };
+				overlay->polygon(arrow, { 0, 0, 0 }, 0.6f * f.alpha);
+				overlay->polygon({ { ex - ux, ey - uy }, { ex - ux * (back - 2) - uy * (half - 2), ey - uy * (back - 2) + ux * (half - 2) },
+					{ ex - ux * (back - 2) + uy * (half - 2), ey - uy * (back - 2) - ux * (half - 2) } }, f.color, (0.5f + 0.5f * blink) * f.alpha);
+				if (ic)
+				{
+					const float r = 17, ix = ex - ux * (back + tip + r), iy = ey - uy * (back + tip + r);
+					overlay->rect(ix - r - 2, iy - r - 2, ix + r + 2, iy + r + 2, f.color, 0.8f * f.alpha, 3);
+					overlay->image(ic->key, ic->bgra, ic->width, ic->height, 1, ix - r, iy - r, ix + r, iy + r, f.alpha);
+				}
 			}
 		}
 
@@ -2321,11 +2729,13 @@ namespace oc4::render
 
 		bool plotHelpWanted(std::pair<int, int> plot)
 		{
-			return plotHelp && plot.first >= 0 && !panning && !orbiting && clock - restingSince >= 0.4 && !overInterface();
+			// (at once, as the original's: no wait for the mouse to rest; asked again only when the
+			// plot under it changes, see askPlotHelp)
+			return plotHelp && plot.first >= 0 && !panning && !orbiting && !overInterface();
 		}
 
-		// The mouse over the minimap or one of the interface's panels or controls.
-		bool overInterface() const { return onMinimap(mouseX, mouseY) || (ui.active() && (ui.hovered() >= 0 || ui.solid(mouseX, mouseY))); }
+		// The mouse over the minimap, the messages' panel or one of the interface's panels or controls.
+		bool overInterface() const { return onMinimap(mouseX, mouseY) || messageAt(mouseX, mouseY) >= 0 || (ui.active() && (ui.hovered() >= 0 || ui.solid(mouseX, mouseY))); }
 
 		// (asked of the game between its updates; again now and then, as the units on it come and go)
 		void askPlotHelp()
@@ -2529,6 +2939,11 @@ namespace oc4::render
 				frameStats.add(std::chrono::duration<double>(now - lastFrame).count());
 			lastFrame = now;
 			clock += dt;
+			// (a test's mouse, OC4_TEST_MOUSE=x,y in the interface's units: hovers there, for an
+			// offscreen screenshot of a tooltip)
+			static const char* testMouse = std::getenv("OC4_TEST_MOUSE");
+			if (int tx, ty; testMouse && std::sscanf(testMouse, "%d,%d", &tx, &ty) == 2)
+				onMouseMove(tx, ty);
 			handlePad(dt);
 			handleHeldKeys(dt);
 			easeZoom(dt);
@@ -2559,6 +2974,13 @@ namespace oc4::render
 				// (Alt+F4 closes, through SDL's close request)
 				if (const unsigned k = keyOfSdl(e.key.key))
 					onKey(k);
+				break;
+			case SDL_EVENT_KEY_UP: // (Shift, Ctrl and Alt let go: the game's scripts hear it, as Caveman2Cosmos's unit help does)
+				if (const unsigned k = keyOfSdl(e.key.key); playing && (k == key::Shift || k == key::Control || k == key::Menu))
+				{
+					const auto [shift, ctrl, alt] = heldModifiers();
+					keys.push_back({ k, shift, ctrl, alt, true });
+				}
 				break;
 			case SDL_EVENT_TEXT_INPUT: // (typed into a popup's edit box, or a screen's)
 				if (popup.active())
@@ -2897,8 +3319,16 @@ namespace oc4::render
 	{
 		m->messages.clear();
 		for (auto& [text, alpha] : messages)
-			m->messages.push_back({ widen(text), alpha });
+			m->messages.push_back({ widen(text), alpha, { 1, 1, 1 } });
 	}
+	void MapWindow::setMessages(std::vector<MessageLine> messages)
+	{
+		m->messages.clear();
+		for (auto& l : messages)
+			m->messages.push_back({ widen(l.text), l.alpha, l.color, l.x, l.y, l.pinned, l.id });
+	}
+	std::vector<uint64_t> MapWindow::takeDismissedMessages() { return std::exchange(m->dismissedMessages, {}); }
+	void MapWindow::setMessageFlashes(std::vector<MessageFlash> flashes) { m->flashes = std::move(flashes); }
 	void MapWindow::setPopup(const PopupView* popup) { m->popup.set(popup); }
 	std::optional<MapWindow::PopupAnswer> MapWindow::takePopupAnswer() { return m->popup.takeAnswer(); }
 	void MapWindow::setBusy(bool busy) { m->busy = busy; }
@@ -2973,6 +3403,13 @@ namespace oc4::render
 	std::optional<bool> MapWindow::takeAutoEndTurnToggle() { return std::exchange(m->autoEndTurnToggled, std::nullopt); }
 	unsigned MapWindow::inputCount() const { return m->inputs; }
 	void MapWindow::pressKey(unsigned key) { m->onKey(key); }
+	void MapWindow::tapModifier(unsigned key)
+	{
+		if (m->playing)
+			// (held while it is down, as a real Shift's own press reports Shift: the scripts
+			// and the DLL's shiftKey() see it pressed)
+			m->keys.insert(m->keys.end(), { { key, key == key::Shift, key == key::Control, key == key::Menu }, { key, false, false, false, true } });
+	}
 	MapWindow::UiDisplay MapWindow::uiDisplay() const { return { m->renderer->width(), m->renderer->height(), m->windowDensity() }; }
 	bool MapWindow::uiActive() const { return m->ui.active(); }
 	std::vector<MapWindow::UiClick> MapWindow::takeUiClicks() { return std::exchange(m->uiClicks, {}); }
@@ -2987,7 +3424,22 @@ namespace oc4::render
 			m->uiTyped += widen(utf8);
 	}
 	int MapWindow::uiHovered() const { return m->ui.hovered(); }
-	void MapWindow::hoverUi(int item) { m->ui.hoverItem(item); }
+	bool MapWindow::mouseOnMap() const
+	{
+		const Impl& i = *m;
+		if (i.mouseX < 0 || i.downOnUi || i.downOnPopup || i.downOnActions || i.downOnMessages || i.minimapDrag)
+			return false;
+		if (i.popup.contains(i.mouseX, i.mouseY) || i.actionAt(i.mouseX, i.mouseY) >= 0 || i.messageAt(i.mouseX, i.mouseY) >= 0)
+			return false;
+		return !(i.ui.active() && i.ui.solid(i.mouseX, i.mouseY));
+	}
+	void MapWindow::hoverUi(int item)
+	{
+		// (the mouse there too, for the screens that place what they show by it: C2C's tooltips)
+		m->ui.hoverItem(item);
+		if (const auto [x, y] = m->ui.middleOf(item); x >= 0)
+			m->mouseX = x, m->mouseY = y;
+	}
 	int MapWindow::textWidth(const std::string& markup, int font) const
 	{
 		const float size = font >= 0 ? m->ui.textSize(font) : m->theme.loaded() ? m->theme.font(2).size : 14;
