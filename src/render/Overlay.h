@@ -90,6 +90,8 @@ namespace oc4::render
 		void resetShadow() { setShadow({ 0, 0, 0 }, 0.8f); }
 		// The face for all text, and the pixel sizes of the markup's <font=0..4> (the theme's).
 		void setFonts(std::wstring family, const std::array<float, 5>& sizes);
+		// A folder of fonts looked into before the system's (the theme's own).
+		void addFontFolder(const std::filesystem::path& folder);
 
 		// Drawing only inside the rectangle until unclip.
 		void clip(float x0, float y0, float x1, float y1);

@@ -200,6 +200,7 @@ namespace oc4::render
 		};
 		std::multimap<std::wstring, File> files; // by family, lower case
 		bool scanned = false;
+		std::vector<fs::path> own; // (Fonts::addFolder: before the system's)
 		struct Face
 		{
 			FT_Face face = nullptr;
@@ -221,7 +222,10 @@ namespace oc4::render
 		{
 			scanned = true;
 			std::error_code ec;
-			for (const fs::path& folder : fontFolders())
+			std::vector<fs::path> folders = own;
+			for (fs::path& folder : fontFolders())
+				folders.push_back(std::move(folder));
+			for (const fs::path& folder : folders)
 				for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec))
 				{
 					const std::wstring ext = lower(it->path().extension().wstring());
@@ -335,6 +339,17 @@ namespace oc4::render
 		for (auto& f : m->faces)
 			FT_Done_Face(f.face);
 		FT_Done_FreeType(m->library);
+	}
+
+	// (the faces already made stay as they are; the families are looked for again)
+	void Fonts::addFolder(const std::filesystem::path& folder)
+	{
+		if (std::ranges::find(m->own, folder) != m->own.end())
+			return;
+		m->own.push_back(folder);
+		m->files.clear();
+		m->scanned = false;
+		m->byName.clear();
 	}
 
 	int Fonts::face(const std::wstring& family, bool bold, bool italic) { return m->make(family, bold, italic, true); }
