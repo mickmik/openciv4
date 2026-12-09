@@ -211,6 +211,11 @@ namespace oc4::render
 		bool playing = false;
 		std::filesystem::path screenshotFolder;
 		std::vector<MapWindow::PlotClick> clicks;
+		// The last click on a plot, for a double click.
+		std::chrono::steady_clock::time_point lastClickAt;
+		int lastClickX = 0, lastClickY = 0;
+		std::pair<int, int> lastClickPlot{ -1, -1 };
+		bool lastClickLeft = false;
 		std::vector<MapWindow::KeyPress> keys;
 		std::vector<MapWindow::ActionButton> actions;
 		std::vector<std::array<float, 4>> actionRects; // where each was drawn
@@ -1422,9 +1427,23 @@ namespace oc4::render
 				mouseX = x;
 				mouseY = y;
 				// (a city's bar is over the figures: a click on it is on its city)
-				const auto figure = view->cityBarAt(float(x), float(y)) ? std::nullopt : figureUnder(x, y);
-				if (const auto p = figure ? *figure : hoveredPlot(); p.first >= 0)
-					clicks.push_back({ p.first, p.second, !downLeft, mods.shift, mods.ctrl, mods.alt, figure.has_value() });
+				const bool bar = view->cityBarAt(float(x), float(y)).has_value();
+				const auto figure = bar ? std::nullopt : figureUnder(x, y);
+				// The second click of a double click is on the first's plot: the view may have gone
+				// to that plot meanwhile, and another be under the mouse.
+				const auto now = std::chrono::steady_clock::now();
+				const bool twice = downLeft && lastClickLeft && now - lastClickAt < std::chrono::milliseconds(450)
+					&& std::abs(x - lastClickX) + std::abs(y - lastClickY) < 5;
+				if (const auto p = twice ? lastClickPlot : figure ? *figure : hoveredPlot(); p.first >= 0)
+				{
+					PlotClick c{ p.first, p.second, !downLeft, mods.shift, mods.ctrl, mods.alt, figure.has_value() };
+					c.onBar = bar;
+					c.twice = twice;
+					clicks.push_back(c);
+					// (a third click starts again)
+					lastClickLeft = downLeft && !twice;
+					lastClickAt = now, lastClickX = x, lastClickY = y, lastClickPlot = p;
+				}
 			}
 			if (down)
 			{
@@ -3023,6 +3042,7 @@ namespace oc4::render
 			return std::nullopt;
 		PlotClick c;
 		c.x = p.first, c.y = p.second, c.right = right, c.onFigure = figure.has_value();
+		c.onBar = bar.has_value();
 		return c;
 	}
 	void MapWindow::setMessages(std::vector<std::pair<std::string, float>> messages)
