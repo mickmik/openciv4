@@ -120,7 +120,16 @@ namespace oc4
 
 	std::optional<AssetLocation> AssetResolver::locate(std::string_view relativePath) const
 	{
-		return locateKey(makeAssetKey(relativePath));
+		const std::string key = makeAssetKey(relativePath);
+		if (auto loc = locateKey(key))
+			return loc;
+		// A model that is not there in its own name, but with "_fx" after it, is that one: art
+		// definitions name the plain model and mods ship only its shader version (Caveman2Cosmos's
+		// Chaser, "Art/Units/Middle_Eastern_Sparth/chaser/stone_thrower.nif", is stone_thrower_fx.nif
+		// in its art, as 30 more of its definitions are).
+		if (key.ends_with(".nif") && !key.ends_with("_fx.nif"))
+			return locateKey(key.substr(0, key.size() - 4) + "_fx.nif");
+		return std::nullopt;
 	}
 
 	std::optional<AssetLocation> AssetResolver::locateFile(const fs::path& absolute) const
