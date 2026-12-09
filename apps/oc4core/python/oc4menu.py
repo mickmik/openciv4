@@ -45,6 +45,13 @@ def _gc():
 	return _cpe.CyGlobalContext()
 
 
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
+
+
 def _t(key, fallback):
 	text = _cpe.CyTranslator().getText(key, ())
 	return text if text and text != key else fallback
@@ -978,7 +985,7 @@ def _customDefaults():
 		'mapOptions': {},
 		'victories': [gc.getVictoryInfo(i).getType() for i in range(gc.getNumVictoryInfos())],
 		'options': [gc.getGameOptionInfo(i).getType() for i in range(gc.getNumGameOptionInfos()) if gc.getGameOptionInfo(i).getDefault()],
-		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(gc.getMAX_CIV_PLAYERS())],
+		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(_maxCivPlayers(gc))],
 		'touched': False,
 		'startPoints': 600,
 		# (a hosted game's: the original staging room's, simultaneous turns on)
