@@ -2428,13 +2428,28 @@ namespace oc4::render
 			return std::min(top, 180.0f);
 		}
 
+		// The panel's left edge: 5% of the screen; in a city's screen, right of its tall panels on
+		// the left (the trade routes, buildings and specialists lists), over the city's map as the
+		// original's messages are, not over those lists.
+		float messagesLeft() const
+		{
+			const float sw = overlay->screenWidth();
+			float x0 = std::round(sw * 0.05f);
+			if (!cityView)
+				return x0;
+			for (const auto& it : ui.items())
+				if (it.mainInterface && it.alpha > 0 && it.x0 < sw * 0.05f && it.x1 < sw * 0.45f && it.y1 - it.y0 > overlay->screenHeight() * 0.3f)
+					x0 = std::max(x0, std::round(it.x1 + 8));
+			return x0;
+		}
+
 		void drawMessages()
 		{
 			messageHits.clear();
 			if (messages.empty())
 				return;
 			const float size = ui.textSize(3), line = std::round(size * 1.45f), sw = overlay->screenWidth();
-			const float x0 = std::round(sw * 0.05f), pad = 6, top = messagesTop(x0, std::round(sw * 0.60f));
+			const float x0 = messagesLeft(), pad = 6, top = messagesTop(x0, std::round(sw * 0.60f));
 			const Color rim{ 0.32f, 0.34f, 0.45f }, gold{ 0.91f, 0.84f, 0.66f }, ground{ 0.04f, 0.05f, 0.11f };
 			// (under the mouse: tested against each rectangle as it is laid out, since messageHits is
 			// being made again)
