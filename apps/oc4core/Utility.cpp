@@ -121,6 +121,19 @@ namespace oc4::host
 			effects.push_back({ iEffect, int(std::floor(px)), int(std::floor(py)), px - std::floor(px), py - std::floor(py), rotation });
 	}
 
+	CvPlot* Engine::pickPlot(int x, int y, NiPoint3& worldPoint)
+	{
+		worldPoint = NiPoint3(0, 0, 0);
+		if (!plotAtPixel)
+			return nullptr;
+		const auto [plotX, plotY] = plotAtPixel(x, y);
+		if (plotX < 0)
+			return nullptr;
+		// (the world point stays 0: the cores' key and mouse events read only the plot; and
+		// CvMap::plotXToPointX is not the same export in every core, Caveman2Cosmos's is const)
+		return GC.getMap().plot(plotX, plotY);
+	}
+
 	void Engine::GetLandscapeDimensions(float& fWidth, float& fHeight) { GetLandscapeGameDimensions(fWidth, fHeight); }
 
 	void Engine::GetLandscapeGameDimensions(float& fWidth, float& fHeight)

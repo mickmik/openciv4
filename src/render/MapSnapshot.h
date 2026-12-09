@@ -249,6 +249,7 @@ namespace oc4::render
 		int owner = -1;
 		int population = 0;
 		bool capital = false;
+		bool shown = true;      // its buildings drawn: the game may hide them (CvCity::setVisible; the bar stays)
 		std::string name;       // as the game's city bar shows it (with turns to grow)
 		std::string production; // what it builds (turns), if the active player may see it: markup
 		std::string productionArt; // the production symbol (getCityBillboardProductionIcon); the active team's cities only
