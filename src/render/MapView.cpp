@@ -1411,7 +1411,14 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 		}
 		std::unordered_map<uint64_t, float> restingSince; // when each resting unit began to fortify
-		std::unordered_map<uint64_t, float> battleStarts; // by BattleView::serial
+		std::unordered_map<uint64_t, float> battleStarts; // by BattleView::serial, on battleClock
+		// The battles' clock: the real time. The game ends a battle after its real seconds,
+		// whatever the frames: on the animations' clock, whose steps are limited (a slow frame
+		// counts a tenth of a second at most), a battle shown at a few frames a second was over
+		// before its figures had fought and died. (Frames stepped faster than they are drawn,
+		// a rendering to files, keep their own step.)
+		float battleClock = 0;
+		std::chrono::steady_clock::time_point battleClockAt{};
 		std::unordered_map<uint64_t, std::pair<int, float>> workSince; // each working unit's work, since when
 		// A fighting figure's clip and where in it the last frame was: its text keys' sounds
 		// sound as the clip passes them.
@@ -4049,7 +4056,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const BattleView& b : map.battles)
 				if (!battleStarts.contains(b.serial))
 				{
-					battleStarts[b.serial] = time - b.elapsed;
+					battleStarts[b.serial] = battleClock - b.elapsed;
 					// Collateral damage: a blast round the defender for each other unit it hit,
 					// one after another as the rounds begin.
 					const float rounds = time - b.elapsed + float(kBattleSetupSlices) * kBattleSliceSeconds;
@@ -4060,7 +4067,7 @@ float4 PSWater(WaterOut i) : SV_Target
 							0.5f + 0.28f * std::sin(a) });
 					}
 				}
-			std::erase_if(battleStarts, [&](const auto& e) { return time - e.second > 300; });
+			std::erase_if(battleStarts, [&](const auto& e) { return battleClock - e.second > 300; });
 			std::unordered_set<int> cityPlots;
 			for (const CityView& c : map.cities)
 				cityPlots.insert(c.x + c.y * map.width);
@@ -4707,9 +4714,11 @@ float4 PSWater(WaterOut i) : SV_Target
 			const auto began = battleStarts.find(b.serial);
 			if (began == battleStarts.end() || (b.rounds.empty() && !b.surrender))
 				return p;
-			const float slice = kBattleSliceSeconds, t = time - began->second, end = float(b.slices) * slice;
-			if (t < 0 || t > end + 1)
-				return p; // (over: as usual again)
+			const float slice = kBattleSliceSeconds, t = battleClock - began->second, end = float(b.slices) * slice;
+			if (t < 0)
+				return p;
+			// (past its end the battle stays until the game has ended it: its dead are not seen
+			// again, the others stand where they are)
 			p.fighting = true;
 			if (b.surrender)
 			{
@@ -4723,19 +4732,16 @@ float4 PSWater(WaterOut i) : SV_Target
 					return p;
 				}
 				const LoadedModel& lm = *inst.model;
-				if (t >= end - fade && lm.fadeOut)
-				{
+				if (t >= end - fade && t < end && lm.fadeOut)
 					p.clip = &*lm.fadeOut, p.at = std::min((t - (end - fade)) / fade * lm.fadeOut->duration(), lm.fadeOut->duration());
-					p.gone = t >= end;
-				}
 				else if (t >= end)
 					p.gone = true;
 				else if (lm.surrender)
 					p.clip = &*lm.surrender, p.at = std::min(t, lm.surrender->duration());
 				return p;
 			}
-			// (the attackers run up while it is set up; they stay to its end, when the survivors stand
-			// in their places again, as the original's do)
+			// (the attackers run up while it is set up; they stay to its end and after, until the
+			// game moves the unit, as the original's do)
 			p.step = std::clamp(t / kBattleRunUp, 0.0f, 1.0f);
 			// (the siege tower: rolled up with them, it stands there to the end)
 			if (inst.role == 2)
@@ -4754,13 +4760,24 @@ float4 PSWater(WaterOut i) : SV_Target
 							return &*c;
 				return nullptr;
 			};
+			// On guard, as the original's figures are between their blows and while they wait
+			// (its paths end a strike and a blow taken with the fortified stance, in a loop:
+			// ANIMATIONPATH_MELEE_STRIKE, _MELEE_HURT, _RANGED_STRIKE).
+			const auto guard = [&](bool ranged) {
+				const anim::Sequence* g = lm.fortified[ranged ? 1 : 0] ? &*lm.fortified[ranged ? 1 : 0] : lm.fortified[ranged ? 0 : 1] ? &*lm.fortified[ranged ? 0 : 1] : nullptr;
+				if (g && g->duration() > 0)
+					p.clip = g, p.at = std::fmod(t, g->duration());
+			};
 			// (figures past those alive when it began were dead before)
-			if (inst.figureIndex >= b.rounds.front().alive[side] + b.rounds.front().killed[side])
+			const int began0[2] = { b.rounds.front().alive[0] + b.rounds.front().killed[0], b.rounds.front().alive[1] + b.rounds.front().killed[1] };
+			if (inst.figureIndex >= began0[side])
 			{
 				p.gone = true;
 				return p;
 			}
-			// Its death: in the first round after which no more than its place are alive.
+			// Its death: in the first round after which no more than its place are alive. A melee
+			// round's death is a melee one, an archer's too (the original's archers fight with
+			// their knives once the others have closed in).
 			for (size_t r = 0; r < b.rounds.size(); ++r)
 				if (b.rounds[r].alive[side] <= inst.figureIndex)
 				{
@@ -4768,7 +4785,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					if (t < died)
 						break;
 					const int set = int(unitFloat(hash(inst.figureIndex, int(r), side)) * 3) % 3;
-					const bool ranged = b.rounds[r].ranged || inst.ranged;
+					const bool ranged = b.rounds[r].ranged;
 					const anim::Sequence* d = pick(lm.die, set, ranged);
 					const anim::Sequence* f = pick(lm.dieFade, set, ranged);
 					float at = t - died;
@@ -4787,27 +4804,60 @@ float4 PSWater(WaterOut i) : SV_Target
 					p.gone = true;
 					return p;
 				}
-			// Over: those alive stand in their places again at once (the original's do).
+			// Over: those alive stand where they are until the game has ended it.
 			if (t >= end)
-				return BattlePose{};
-			// A round on: it strikes (the figures a little one after another), or now and then,
-			// in a melee round, it is hit and staggers. The ranged rounds of first strikes are the
-			// striker's alone: the other stands and takes them (the original: a crossbowman's or a
-			// longbowman's volleys, the axemen not answering).
-			if (t >= roundsAt)
-				if (const int r = int((t - roundsAt) / roundLength); r < int(b.rounds.size()))
+				return p;
+			// While the attackers close in, those who shoot let fly at them once (the original's
+			// archers do, whatever the rounds), the others wait on guard.
+			if (t < roundsAt)
+			{
+				if (inst.ranged && !inst.attacking)
 				{
-					if (r < firstStrikeRounds(b) && b.firstStrikes[side] < b.firstStrikes[1 - side])
-						return p;
-					const bool ranged = b.rounds[size_t(r)].ranged || inst.ranged;
-					const anim::Sequence* s = pick(lm.strike, r % 3, ranged);
-					if (!ranged && unitFloat(hash(inst.figureIndex * 7 + side, r, int(b.serial & 0xFFFF))) < 0.35f)
-						if (const anim::Sequence* h = pick(lm.hurt, r % 3, false))
-							s = h;
-					if (s)
-						if (const float at = t - roundsAt - float(r) * roundLength - 0.1f * float(inst.figureIndex % 3); at >= 0)
-							p.clip = s, p.at = std::min(at, s->duration());
+					if (const anim::Sequence* s = pick(lm.strike, 0, true))
+						if (const float at = t - 0.15f - 0.1f * float(inst.figureIndex % 3); at >= 0 && at < s->duration())
+						{
+							p.clip = s, p.at = at;
+							return p;
+						}
+					guard(true);
 				}
+				return p;
+			}
+			// A round on. The ranged rounds of first strikes are the striker's alone: the other
+			// stands and takes them (the original: a crossbowman's or a longbowman's volleys, the
+			// axemen not answering). In the others each figure fights the one facing it: with that
+			// one dead (or none facing it), it waits on guard while the others fight on, as the
+			// original's do. One fighting strikes (the figures a little one after another), or now
+			// and then, in a melee round, is hit and staggers; between its blows it is on guard.
+			const int r = std::min(int((t - roundsAt) / roundLength), int(b.rounds.size()) - 1);
+			const bool ranged = b.rounds[size_t(r)].ranged;
+			if (int((t - roundsAt) / roundLength) >= int(b.rounds.size()))
+			{
+				guard(ranged);
+				return p;
+			}
+			if (r < firstStrikeRounds(b) && b.firstStrikes[side] < b.firstStrikes[1 - side])
+			{
+				guard(ranged);
+				return p;
+			}
+			const int other = 1 - side;
+			const int aliveBefore = r == 0 ? began0[other] : b.rounds[size_t(r) - 1].alive[other];
+			const int facing = std::min(inst.figureIndex, std::max(began0[other], 1) - 1);
+			if (!ranged && facing >= aliveBefore)
+			{
+				guard(false);
+				return p;
+			}
+			const anim::Sequence* s = pick(lm.strike, r % 3, ranged);
+			if (!ranged && unitFloat(hash(inst.figureIndex * 7 + side, r, int(b.serial & 0xFFFF))) < 0.35f)
+				if (const anim::Sequence* h = pick(lm.hurt, r % 3, false))
+					s = h;
+			const float at = t - roundsAt - float(r) * roundLength - 0.1f * float(inst.figureIndex % 3);
+			if (s && at >= 0 && at < s->duration())
+				p.clip = s, p.at = at;
+			else
+				guard(ranged);
 			return p;
 		}
 
@@ -5753,6 +5803,12 @@ float4 PSWater(WaterOut i) : SV_Target
 	void MapView::update(float dt)
 	{
 		m->time += dt;
+		// (the battles' clock: the real time since the last frame, when it is more than the step)
+		const auto now = std::chrono::steady_clock::now();
+		const float real = m->battleClockAt == std::chrono::steady_clock::time_point{} ? 0.0f
+			: std::min(std::chrono::duration<float>(now - m->battleClockAt).count(), 2.0f);
+		m->battleClockAt = now;
+		m->battleClock += std::max(dt, real);
 		if (m->hasMap && !m->pendingBursts.empty())
 			for (const auto& set : std::exchange(m->pendingBursts, {}))
 				set();
