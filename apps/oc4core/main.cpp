@@ -2316,7 +2316,8 @@ namespace
 	// game to play, before there is one. Its leading "{Name}" keys click its widgets, a few a
 	// second; with --view-seconds it gives up after that long (and saves --screenshot).
 	std::optional<host::MenuChoice> runMenu(const Options& opt, render::MapWindow& window, host::Utility& utility, const std::string& title,
-		const std::vector<std::string>& mapScripts, const std::vector<std::pair<std::string, std::string>>& mods, std::string& keys, const std::string& message)
+		const std::vector<std::string>& mapScripts, const std::vector<std::pair<std::string, std::string>>& mods, std::string& keys, const std::string& message,
+		const std::string& modFolder)
 	{
 		using Clock = std::chrono::steady_clock;
 		window.setPlaying(true); // (the keys are the menu's)
@@ -2344,7 +2345,7 @@ namespace
 		window.setUiScale(utility.uiScale());
 		window.setAntiAliasing(utility.antiAliasing());
 		window.setEffects(utility.effects());
-		if (!screens.startMenu(int(window.width()), int(window.height()), title, mapScripts, saveFolders, mods, message, opt.menuPage))
+		if (!screens.startMenu(int(window.width()), int(window.height()), title, mapScripts, saveFolders, mods, message, opt.menuPage, modFolder))
 			throw std::runtime_error("the main menu did not start");
 		// Its music (the mod's, if it has its own), unless sound is off.
 		host::Sounds& sounds = utility.sounds();
@@ -3193,7 +3194,7 @@ int wmain(int argc, wchar_t** argv)
 					else
 					{
 						wantedSeat = -1;
-						choice = runMenu(menuOpt, *menuWindow, utility, title, maps, otherMods, played.viewKeys, message);
+						choice = runMenu(menuOpt, *menuWindow, utility, title, maps, otherMods, played.viewKeys, message, modFolder);
 					}
 					if (!choice || choice->kind == host::MenuChoice::Kind::Exit)
 					{
