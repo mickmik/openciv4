@@ -281,7 +281,15 @@ namespace
 			if (a == L"--civ4")
 				o.civ4Root = next();
 			else if (a == L"--mod")
+			{
 				o.mod = next();
+#ifndef _WIN32
+				// ("Mods\Name", as on Windows and as saves name it: the folder separator here)
+				std::wstring mod = o.mod->wstring();
+				std::ranges::replace(mod, L'\\', L'/');
+				o.mod = mod;
+#endif
+			}
 			else if (a == L"--python-home")
 				o.pythonHome = next();
 			else if (a == L"--log-dir")

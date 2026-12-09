@@ -45,6 +45,13 @@ def _gc():
 	return _cpe.CyGlobalContext()
 
 
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
+
+
 def _t(key, fallback):
 	text = _cpe.CyTranslator().getText(key, ())
 	return text if text and text != key else fallback
@@ -978,7 +985,7 @@ def _customDefaults():
 		'mapOptions': {},
 		'victories': [gc.getVictoryInfo(i).getType() for i in range(gc.getNumVictoryInfos())],
 		'options': [gc.getGameOptionInfo(i).getType() for i in range(gc.getNumGameOptionInfos()) if gc.getGameOptionInfo(i).getDefault()],
-		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(gc.getMAX_CIV_PLAYERS())],
+		'slots': [{'status': p == 0 and 'human' or 'ai', 'civ': '', 'leader': '', 'team': p} for p in range(_maxCivPlayers(gc))],
 		'touched': False,
 		'startPoints': 600,
 		# (a hosted game's: the original staging room's, simultaneous turns on)
@@ -1022,7 +1029,7 @@ def _customDefaults():
 			c['startPoints'] = saved['startPoints']
 		if isinstance(saved.get('mpOptions'), list):
 			c['mpOptions'] = [v for v in saved['mpOptions'] if v in [t for t, i in _mpOptions()]]
-		if _type(gc.getNumTurnTimerInfos(), gc.getTurnTimerInfo, saved.get('turnTimer'), -1) >= 0:
+		if _numTurnTimers() and _type(_numTurnTimers(), gc.getTurnTimerInfo, saved.get('turnTimer'), -1) >= 0:
 			c['turnTimer'] = saved['turnTimer']
 	return c
 
@@ -1038,10 +1045,16 @@ def _mpDefaults():
 	return [t for t, i in _mpOptions() if gc.getMPOptionInfo(i).getDefault() or t == 'MPOPTION_SIMULTANEOUS_TURNS']
 
 
+def _numTurnTimers():
+	# (none in a mod whose Python has no turn timers: Caveman2Cosmos took them out of it)
+	get = getattr(_gc(), 'getNumTurnTimerInfos', None)
+	return get() if get else 0
+
+
 def _standardTurnTimer():
 	gc = _gc()
 	i = gc.getDefineINT('STANDARD_TURNTIMER')
-	return gc.getTurnTimerInfo(i).getType() if 0 <= i < gc.getNumTurnTimerInfos() else u''
+	return gc.getTurnTimerInfo(i).getType() if 0 <= i < _numTurnTimers() else u''
 
 
 def _hostSeat(p):
@@ -1330,11 +1343,12 @@ def _customPage(screen, W, H):
 			_checkBox(screen, 'CGMPOption%d' % o, t in c['mpOptions'], bx[2] + 16, cy, box)
 			_label(screen, 'CGMPOptionLabel%d' % o, info.getDescription(), bx[2] + 16 + box + 8, cy + 1, help=info.getHelp())
 		# (how long the turn timer gives, when it is on)
-		timers = [(gc.getTurnTimerInfo(i).getDescription(), gc.getTurnTimerInfo(i).getType()) for i in range(gc.getNumTurnTimerInfos())]
+		timers = [(gc.getTurnTimerInfo(i).getDescription(), gc.getTurnTimerInfo(i).getType()) for i in range(_numTurnTimers())]
 		ty = mtop + len(mp) * mh + 6
-		_pullDown(screen, 'CGturnTimer', bx[2] + 16 + box + 8, ty, max(120, bwidths[2] - 32 - box - 8), timers, c.get('turnTimer') or _standardTurnTimer())
-		items['CGturnTimer'] = [d for tx, d in timers]
-		screen.enable('CGturnTimer', 'MPOPTION_TURN_TIMER' in c['mpOptions'])
+		if timers:
+			_pullDown(screen, 'CGturnTimer', bx[2] + 16 + box + 8, ty, max(120, bwidths[2] - 32 - box - 8), timers, c.get('turnTimer') or _standardTurnTimer())
+			items['CGturnTimer'] = [d for tx, d in timers]
+			screen.enable('CGturnTimer', 'MPOPTION_TURN_TIMER' in c['mpOptions'])
 
 	if _state['message']:
 		_label(screen, 'CGMessage', u'<color=255,96,96>' + _state['message'] + u'</color>', W / 2, y + h - 52, 2, 1 << 2)

@@ -10,6 +10,15 @@ import CvPythonExtensions as _cpe
 import oc4host
 
 _gc = _cpe.CyGlobalContext()
+
+
+def _maxCivPlayers(gc):
+	# The players a game may have besides the barbarians: getMAX_CIV_PLAYERS, or
+	# getMAX_PC_PLAYERS in a mod that renamed it (Caveman2Cosmos)
+	get = getattr(gc, 'getMAX_CIV_PLAYERS', None) or getattr(gc, 'getMAX_PC_PLAYERS')
+	return get()
+
+
 _COLUMNS = 7         # items to a row of a palette
 _CELL = 35           # from one to the next
 _ICON = 31
@@ -299,7 +308,7 @@ def _items(ctrl):
 				out.append((3, i, gc.getRouteInfo(i).getButton(), gc.getRouteInfo(i).getDescription(), sel(3, i)))
 			out.append((3, gc.getNumRouteInfos(), _art('WORLDBUILDER_RIVER_PLACEMENT'), u'River', sel(3, gc.getNumRouteInfos())))
 		elif tab == 3:
-			for i in range(gc.getMAX_CIV_PLAYERS()):
+			for i in range(_maxCivPlayers(gc)):
 				p = gc.getPlayer(i)
 				if p.isEverAlive():
 					civ = gc.getCivilizationInfo(p.getCivilizationType())
@@ -582,20 +591,26 @@ def widgetClicked(widget, iData1, iData2):
 	"""The WorldBuilder's own buttons (WIDGET_WB_...), as the executable answers them."""
 	import CvScreensInterface as si
 	W = _cpe.WidgetTypes
+	# (by name, looked up when clicked: a mod's CvScreensInterface may not have them all;
+	# Caveman2Cosmos's has no WorldBuilderAllPlotsCB, and a table of them all failed every button)
 	calls = {
-		W.WIDGET_WB_ALL_PLOTS_BUTTON: si.WorldBuilderAllPlotsCB, W.WIDGET_WB_LANDMARK_BUTTON: si.WorldBuilderLandmarkCB,
-		W.WIDGET_WB_ERASE_BUTTON: si.WorldBuilderEraseCB, W.WIDGET_WB_EXIT_BUTTON: si.WorldBuilderExitCB,
-		W.WIDGET_WB_UNIT_EDIT_BUTTON: si.WorldBuilderToggleUnitEditCB, W.WIDGET_WB_CITY_EDIT_BUTTON: si.WorldBuilderToggleCityEditCB,
-		W.WIDGET_WB_NORMAL_PLAYER_TAB_MODE_BUTTON: si.WorldBuilderNormalPlayerTabModeCB, W.WIDGET_WB_NORMAL_MAP_TAB_MODE_BUTTON: si.WorldBuilderNormalMapTabModeCB,
-		W.WIDGET_WB_REVEAL_TAB_MODE_BUTTON: si.WorldBuilderRevealTabModeCB, W.WIDGET_WB_DIPLOMACY_MODE_BUTTON: si.WorldBuilderDiplomacyModeCB,
-		W.WIDGET_WB_REVEAL_ALL_BUTTON: si.WorldBuilderRevealAllCB, W.WIDGET_WB_UNREVEAL_ALL_BUTTON: si.WorldBuilderUnRevealAllCB,
+		W.WIDGET_WB_ALL_PLOTS_BUTTON: 'WorldBuilderAllPlotsCB', W.WIDGET_WB_LANDMARK_BUTTON: 'WorldBuilderLandmarkCB',
+		W.WIDGET_WB_ERASE_BUTTON: 'WorldBuilderEraseCB', W.WIDGET_WB_EXIT_BUTTON: 'WorldBuilderExitCB',
+		W.WIDGET_WB_UNIT_EDIT_BUTTON: 'WorldBuilderToggleUnitEditCB', W.WIDGET_WB_CITY_EDIT_BUTTON: 'WorldBuilderToggleCityEditCB',
+		W.WIDGET_WB_NORMAL_PLAYER_TAB_MODE_BUTTON: 'WorldBuilderNormalPlayerTabModeCB', W.WIDGET_WB_NORMAL_MAP_TAB_MODE_BUTTON: 'WorldBuilderNormalMapTabModeCB',
+		W.WIDGET_WB_REVEAL_TAB_MODE_BUTTON: 'WorldBuilderRevealTabModeCB', W.WIDGET_WB_DIPLOMACY_MODE_BUTTON: 'WorldBuilderDiplomacyModeCB',
+		W.WIDGET_WB_REVEAL_ALL_BUTTON: 'WorldBuilderRevealAllCB', W.WIDGET_WB_UNREVEAL_ALL_BUTTON: 'WorldBuilderUnRevealAllCB',
 	}
 	if widget == W.WIDGET_WB_SAVE_BUTTON:
 		_save()
 	elif widget == W.WIDGET_WB_LOAD_BUTTON:
 		_cpe.CyInterface().addImmediateMessage(u'Loading a scenario: start it from the command line (--map <file>.CivBeyondSwordWBSave)', '')
 	elif widget in calls:
-		calls[widget]()
+		f = getattr(si, calls[widget], None)
+		if f is not None:
+			f()
+		elif widget == W.WIDGET_WB_EXIT_BUTTON:
+			_cpe.CyGame().exitWorldBuilder()
 	_draw()
 
 
