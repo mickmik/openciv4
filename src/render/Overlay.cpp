@@ -622,6 +622,18 @@ namespace oc4::render
 		return w;
 	}
 
+	float Overlay::figureMiddle(float size, bool bold)
+	{
+		const Layout* l = layout(L"0", size, bold, 4096, false);
+		if (l->laid.glyphs.empty())
+			return size * 0.62f;
+		const LaidText::Glyph& g = l->laid.glyphs.front();
+		const GlyphSlot* s = glyph(g.face, g.index, g.size * m_scale, 0);
+		if (!s || !s->height)
+			return size * 0.62f;
+		return g.baseline + (float(s->top) + float(s->height) / 2) / m_scale;
+	}
+
 	float Overlay::width(std::wstring_view text, float size, bool bold) { return text.empty() ? 0 : layout(text, size, bold, 4096, false)->laid.width; }
 
 	float Overlay::textBlock(std::wstring_view text, float x, float y, float maxWidth, float size, Color color, float alpha, bool bold)

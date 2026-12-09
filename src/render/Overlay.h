@@ -90,6 +90,9 @@ namespace oc4::render
 		void resetShadow() { setShadow({ 0, 0, 0 }, 0.8f); }
 		// The face for all text, and the pixel sizes of the markup's <font=0..4> (the theme's).
 		void setFonts(std::wstring family, const std::array<float, 5>& sizes);
+		// How far under a text's top the middle of its figures is, at that size: a number set in
+		// the middle of a mark is there whatever the face (a mod's theme may bring its own).
+		float figureMiddle(float size, bool bold = false);
 		// A folder of fonts looked into before the system's (the theme's own).
 		void addFontFolder(const std::filesystem::path& folder);
 
