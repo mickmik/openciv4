@@ -2819,16 +2819,36 @@ class CyEngine(object):
 	def clearAreaBorderPlots(self, eLayer): oc4host.engine_clear(_int(eLayer, -1), True)
 
 	# the signs (a player's caption on a plot) and landmarks (everyone's)
-	def addSign(self, pPlot, iPlayer, szCaption): oc4host.engine_sign(pPlot.getX(), pPlot.getY(), _int(iPlayer), _text(szCaption))
-	def removeSign(self, pPlot, iPlayer): oc4host.engine_unsign(pPlot.getX(), pPlot.getY(), _int(iPlayer), False)
-	def addLandmark(self, pPlot, szCaption): oc4host.engine_sign(pPlot.getX(), pPlot.getY(), -1, _text(szCaption))
+	# (kept in the map's plots: a mod with a viewport passes its plots in the viewport's
+	# (Caveman2Cosmos's EventSigns: pPlot.cloneToViewport()), the original engine takes the plot itself)
+	def addSign(self, pPlot, iPlayer, szCaption): oc4host.engine_sign(*(_mapPlot(pPlot) + (_int(iPlayer), _text(szCaption))))
+	def removeSign(self, pPlot, iPlayer): oc4host.engine_unsign(*(_mapPlot(pPlot) + (_int(iPlayer), False)))
+	def addLandmark(self, pPlot, szCaption): oc4host.engine_sign(*(_mapPlot(pPlot) + (-1, _text(szCaption))))
 	def addLandmarkPopup(self, pPlot): pass
-	def removeLandmark(self, pPlot): oc4host.engine_unsign(pPlot.getX(), pPlot.getY(), -1, True)
+	def removeLandmark(self, pPlot): oc4host.engine_unsign(*(_mapPlot(pPlot) + (-1, True)))
 	def getNumSigns(self): return len(oc4host.engine_signs())
 
 	def getSignByIndex(self, i):
 		signs = oc4host.engine_signs()
 		return _Sign(*signs[int(i)]) if 0 <= int(i) < len(signs) else None
+
+
+def _mapPlot(pPlot):
+	"""A plot's place on the map (x, y), whether the script's plot object is in the map's plots or
+	in a viewport's (Caveman2Cosmos's CyPlot.cloneToViewport: getX() is then the viewport's): the
+	map's plot at its getX(), getY() lies at the same point only if they are the map's."""
+	x, y = pPlot.getX(), pPlot.getY()
+	m = _cpe.CyMap()
+	if not hasattr(m, 'getMapXFromViewportX'):
+		return (x, y)
+	same = m.plot(x, y)
+	try:
+		a, b = pPlot.getPoint(), same.getPoint()
+		if _isNone(same) or (abs(a.x - b.x) < 1 and abs(a.y - b.y) < 1):
+			return (x, y)
+	except Exception:
+		return (x, y)
+	return (m.getMapXFromViewportX(x), m.getMapYFromViewportY(y))
 
 
 def _namedColor(szColor):

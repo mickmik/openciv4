@@ -82,8 +82,10 @@ namespace oc4::host
 
 	void Engine::addLandmark(CvPlot* plot, const wchar* caption)
 	{
+		// (a CvPlot is the map's: kept as the map's plot, as the scripts' signs, and placed in the
+		// window when drawn, so it stays on its plot when a mod's viewport moves)
 		if (plot)
-			addSign({ plot->getX(), plot->getY(), -1, caption ? caption : L"", false });
+			addSign({ plot->getX(), plot->getY(), -1, caption ? caption : L"", true });
 	}
 
 	void Utility::Do3DSound(int iScriptId, NiPoint3 vPosition)
