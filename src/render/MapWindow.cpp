@@ -1453,17 +1453,14 @@ namespace oc4::render
 
 		void onWheel(int delta)
 		{
-			// (while a popup is up the wheel scrolls it wherever the mouse is, as the original's;
-			// a screen of its own over the map keeps its own)
-			if (popup.active() && !(ui.active() && ui.solid(mouseX, mouseY, false)))
-			{
-				popup.wheel(mouseX, mouseY, delta, true);
-				return;
-			}
+			// A popup scrolls under the mouse. (the original's wheel is the popup's wherever the mouse
+			// is, and its map cannot be zoomed while a question is up: here the map beside it can, to
+			// look at the city before answering what it builds)
 			if (popup.wheel(mouseX, mouseY, delta))
 				return;
-			// On the screens: what scrolls there, else nothing (the map only zooms where it shows).
-			if (!popup.active() && ui.active() && ((!busy && uiWheel && uiWheel(mouseX, mouseY, delta)) || ui.solid(mouseX, mouseY)))
+			// On the screens: what scrolls there (not under a popup, which leaves them nothing), else
+			// nothing (the map only zooms where it shows).
+			if (ui.active() && ((!popup.active() && !busy && uiWheel && uiWheel(mouseX, mouseY, delta)) || ui.solid(mouseX, mouseY)))
 				return;
 			zoomBy(float(delta) / 120);
 		}

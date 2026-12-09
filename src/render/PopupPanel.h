@@ -39,7 +39,7 @@ namespace oc4::render
 		// wheel only over it. The arrows go through what can be chosen, and Return does it.
 		void hover(int x, int y);
 		bool click(int x, int y);
-		bool wheel(int x, int y, int delta, bool anywhere = false); // (anywhere: not only over it)
+		bool wheel(int x, int y, int delta);
 		bool key(unsigned virtualKey);
 		// A character typed (WM_CHAR): into the edit box that has the focus.
 		bool character(wchar_t c);
