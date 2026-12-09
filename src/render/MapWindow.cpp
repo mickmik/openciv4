@@ -193,6 +193,7 @@ namespace oc4::render
 		bool showFrameRate = false; // (Ctrl+Shift+F)
 		bool uiTakesKeys = false;   // a menu or a screen over the map has the arrows (after Tab)
 		bool uiTextFocus = false;   // an edit box of the screens has the keys
+		bool worldHidden = false;   // a screen of the interface alone up (an advisor): no messages, no icons
 		std::wstring uiTyped;       // what was typed into it since takeUiTyped
 		bool uiMapBehind = true;    // (no map behind it, the main menu: the arrows are its at once)
 		bool wasdPan = false;       // W A S D pan the map too (Ctrl+Shift+W, WasdPan.h)
@@ -1760,6 +1761,9 @@ namespace oc4::render
 			drawMarks();
 			drawLayers();
 			drawPath();
+			// (the messages' icons in the world, as the original's: under its interface and its
+			// screens, not over them)
+			drawFlashes();
 			if (ui.active())
 			{
 				// The game's own interface: it has the status, the scores, the unit's buttons.
@@ -1788,8 +1792,10 @@ namespace oc4::render
 				drawInfo();
 				drawActions();
 			}
-			drawFlashes();
-			drawMessages();
+			if (worldHidden)
+				messageHits.clear(); // (nor clicked through the screen)
+			else
+				drawMessages();
 			if (!popup.active())
 				drawPlotHelp();
 			popup.draw(*overlay, busy ? std::function<std::string(int)>{} : popupHelp);
@@ -2584,7 +2590,7 @@ namespace oc4::render
 		// asks for it, an arrow of that colour at the edge, pointing to it, the icon beside it.
 		void drawFlashes()
 		{
-			if (flashes.empty() || !view || cityView)
+			if (flashes.empty() || worldHidden || !view || cityView)
 				return;
 			const auto& map = view->map();
 			if (map.width <= 0 || map.height <= 0)
@@ -3414,6 +3420,7 @@ namespace oc4::render
 	bool MapWindow::uiActive() const { return m->ui.active(); }
 	std::vector<MapWindow::UiClick> MapWindow::takeUiClicks() { return std::exchange(m->uiClicks, {}); }
 	void MapWindow::setUiTextFocus(bool focus) { m->uiTextFocus = focus; }
+	void MapWindow::setWorldHidden(bool hidden) { m->worldHidden = hidden; }
 	std::wstring MapWindow::takeUiTyped() { return std::exchange(m->uiTyped, {}); }
 	void MapWindow::typeText(const std::string& utf8)
 	{

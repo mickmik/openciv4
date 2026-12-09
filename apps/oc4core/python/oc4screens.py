@@ -177,6 +177,7 @@ class _Screen(object):
 		self.shownAt = 0       # when it was last shown (_shownSeq): the newest is on top
 		self.group = 0         # setScreenGroup: the Civilopedia's 1 (see _closeOthers)
 		self.passInput = False # (showScreen's bPassInput: the map under it still takes clicks and keys)
+		self.interfaceOnly = False # (setRenderInterfaceOnly: the world not drawn under it, as the advisors ask)
 
 	def add(self, name, kind, parent=None, mode='abs'):
 		name = _str(name)
@@ -477,8 +478,9 @@ class CyGInterfaceScreen(object):
 
 	def setForcedRedraw(self, b): pass
 	def isRequiredForcedRedraw(self): return False
-	def setRenderInterfaceOnly(self, b): pass
-	def getRenderInterfaceOnly(self): return False
+	def setRenderInterfaceOnly(self, b):
+		self._s.interfaceOnly = bool(b)
+	def getRenderInterfaceOnly(self): return self._s.interfaceOnly
 	def setScreenGroup(self, iGroup):
 		self._s.group = _int(iGroup, 0)
 	def getScreenGroup(self): return self._s.group
@@ -2425,6 +2427,17 @@ def _forget(s):
 	if not s.main:
 		s.widgets, s.order, s.hideLists = {}, [], {}
 		s.minimap, s.helpArea, s.endTurn = None, None, None
+		s.interfaceOnly = False # (asked again by the next one shown under its id)
+
+
+def worldHidden():
+	"""The host: whether a screen up asks for the interface alone (setRenderInterfaceOnly: the
+	advisors, the tech and civics screens), the world and its messages not drawn under it, as the
+	original draws them."""
+	for s in _screens.values():
+		if s.shown and not s.main and s.interfaceOnly:
+			return True
+	return False
 
 
 def modalUp():
