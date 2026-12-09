@@ -3482,6 +3482,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::unordered_map<int, CityLayout> layouts;
 			for (const CityView& c : map.cities)
 			{
+				if (!c.shown)
+					continue;
 				std::string key;
 				const auto put = [&key](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
 				put(c.owner), put(c.generics), put(c.houseSet), put(teamColor(c.owner)), put(lot), put(map.cityTwist);

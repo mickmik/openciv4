@@ -1496,6 +1496,8 @@ namespace oc4::host
 				c.y = plot->getY();
 				c.owner = city->getOwner();
 				c.capital = c.owner >= 0 && player(c.owner).getCapitalCity() == city;
+				Entities::attachCityEntity(city);
+				c.shown = Entities::cityShown(city->getEntity());
 				// The city bar as the original engine builds it.
 				if (due || city->isInfoDirty())
 				{

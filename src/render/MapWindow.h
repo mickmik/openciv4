@@ -134,9 +134,25 @@ namespace oc4::render
 			bool onFigure = false; // on a unit's figure (the plot is the unit's)
 			bool either = false;   // (the gamepad's plot cursor: `right` is the host's to say, see PadAction::Kind::PlotAct)
 			bool clear = false;    // (the gamepad's B: no plot's click, the selection let go)
+			unsigned press = 0;    // the mouse's press it comes from (MouseEvent::press), 0 none
 		};
 		void setPlaying(bool playing);
 		std::vector<PlotClick> takeClicks();
+		// The mouse's presses, as the original engine tells the game core of them
+		// (CvEventReporter::mouseEvent): type 1 the left button, 2 its double click, 3 the right,
+		// 4 back, 5 forward (the side buttons); overUi: something of the window took it (a popup,
+		// the screens, the messages, the action bar, the minimap), not the map.
+		struct MouseEvent
+		{
+			int type = 0;
+			int x = 0, y = 0;
+			bool overUi = false;
+			unsigned press = 0;
+		};
+		std::vector<MouseEvent> takeMouseEvents();
+		// The press so numbered was taken (the game core's scripts said so): its click on the map
+		// goes no further, queued or still to come.
+		void dropPress(unsigned press);
 		struct KeyPress
 		{
 			unsigned key = 0; // virtual-key code
@@ -443,6 +459,8 @@ namespace oc4::render
 		// A left click at that pixel as the mouse makes it (scripted tests): on a popup, the
 		// screens, the action bar or the map, whichever takes it there.
 		void mouseClick(int x, int y);
+		// The mouse's back (or forward) side button pressed where the mouse is (scripted tests).
+		void mouseSideButton(bool forward);
 		// The mouse's cursor over the window: a cursor file (.cur, .ani: the game's res/Cursors);
 		// none, the system's arrow.
 		void setCursorFile(const std::filesystem::path& file);

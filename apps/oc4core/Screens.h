@@ -93,6 +93,8 @@ namespace oc4::host
 		void input(render::MapWindow& window);
 		// Esc: closes the screen on top that closes so (not the main interface); true if one did.
 		bool escape();
+		// Esc: closes an open pull down's list; true if one was open (it takes Esc then).
+		bool closeDropdown();
 		bool diploKey(unsigned key); // a key while a talk is up: the talk's (Enter, 1 to 9, Esc)
 		// A left click on the widget so named (its part `part`, or the first), as from the
 		// window (a scripted game); false if no such widget is shown.
@@ -102,9 +104,11 @@ namespace oc4::host
 		// The mouse wheel at (x, y): scrolls the table, list or panel there; false if nothing
 		// there scrolls.
 		bool wheel(int x, int y, int delta);
-		// A key (InputTypes) as the original engine gives it to the scripts first: the event
-		// manager's kbdEvent, down and up, with the mouse and the plot under it (BUG's shortcuts
-		// are there). True if they took it (it goes no further then).
+		// A key (InputTypes) as the original engine gives it first to the game core's
+		// CvEventReporter::kbdEvent, down and up, with the mouse: the core hands it to the event
+		// manager's kbdEvent with the plot under it (BUG's shortcuts are there), then has its own
+		// keys if they did not take it (a mod's: Caveman2Cosmos's Ctrl+Shift+R). True if taken
+		// (it goes no further then). (plotX, plotY: unused, the core asks pickPlot)
 		// (only: 6 the press alone, 7 the release alone, as for Shift, Ctrl and Alt; 0 both)
 		bool keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY, int only = 0);
 

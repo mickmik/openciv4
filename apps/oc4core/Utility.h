@@ -60,6 +60,12 @@ namespace oc4::host
 		}
 		std::function<void(bool initial)> onAutoSave;
 
+		// The plot at a pixel of the window (the game core's key and mouse events give the
+		// scripts the plot under the cursor so): whoever shows the map answers, in the window's
+		// plots (a mod's viewport's); none, no plot.
+		std::function<std::pair<int, int>(int x, int y)> plotAtPixel;
+		CvPlot* pickPlot(int x, int y, NiPoint3& worldPoint) override;
+
 		// The map's display the game's controls switch (Ctrl+R, the unit icons, Ctrl+T): the
 		// window shows them so.
 		std::atomic<bool> resourceLayer = false, unitLayer = false, grid = false;

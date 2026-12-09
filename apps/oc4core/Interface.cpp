@@ -192,6 +192,20 @@ namespace oc4::host
 		return true;
 	}
 
+	void Interface::getInterfaceScreenIdsForInput(std::vector<int>& aIds)
+	{
+		aIds.clear();
+		try
+		{
+			if (const int top = py::module_::import("oc4screens").attr("topScreen")().cast<int>(); top >= 0)
+				aIds.push_back(top);
+		}
+		catch (py::error_already_set& e)
+		{
+			std::fprintf(stderr, "[oc4core] screens for input: %s\n", e.what());
+		}
+	}
+
 	void Interface::playGeneralSound(LPCTSTR pszSound, NiPoint3 vPos)
 	{
 		std::optional<Sounds::Place> place;
@@ -510,8 +524,59 @@ namespace oc4::host
 		}
 	}
 
+	namespace
+	{
+		// The cities' entities (Entities::createCityEntity): each a token of its own, whether
+		// the game shows it.
+		struct CityEntity
+		{
+			bool shown = true;
+		};
+		std::mutex g_cityEntityMutex;
+		std::unordered_map<const CvEntity*, std::unique_ptr<CityEntity>> g_cityEntities;
+	}
+
+	void Entities::createCityEntity(CvCity* pCity) { attachCityEntity(pCity); }
+
+	void Entities::attachCityEntity(CvCity* pCity)
+	{
+		if (!pCity || pCity->getEntity())
+			return;
+		auto token = std::make_unique<CityEntity>();
+		CvEntity* entity = reinterpret_cast<CvEntity*>(token.get());
+		{
+			std::lock_guard lock(g_cityEntityMutex);
+			g_cityEntities.emplace(entity, std::move(token));
+		}
+		pCity->setEntity(entity);
+	}
+
+	void Entities::setVisible(CvEntity* pEntity, bool bVisible)
+	{
+		std::lock_guard lock(g_cityEntityMutex);
+		if (const auto it = g_cityEntities.find(pEntity); it != g_cityEntities.end())
+			it->second->shown = bVisible;
+	}
+
+	bool Entities::cityShown(const CvEntity* pEntity)
+	{
+		if (!pEntity)
+			return true;
+		std::lock_guard lock(g_cityEntityMutex);
+		const auto it = g_cityEntities.find(pEntity);
+		return it == g_cityEntities.end() || it->second->shown;
+	}
+
 	void Entities::destroyEntity(CvEntity*& pEntity, bool)
 	{
+		{
+			std::lock_guard lock(g_cityEntityMutex);
+			if (g_cityEntities.erase(pEntity) > 0)
+			{
+				pEntity = nullptr;
+				return;
+			}
+		}
 		s_missions.erase(pEntity);
 		{
 			std::lock_guard lock(g_movementMutex);

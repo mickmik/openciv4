@@ -77,6 +77,7 @@
 #include "CvGameAI.h"
 #include "CvPopupInfo.h"
 #include "CvGameTextMgr.h"
+#include "CvEventReporter.h"
 #include "CvGlobals.h"
 #include "CvInitCore.h"
 #include "CvMap.h"
@@ -909,6 +910,30 @@ namespace
 				return;
 			if (k.key == render::key::Escape)
 			{
+				// Through the game core first, as the original's Esc, pressed then let go
+				// (CvEventReporter::kbdEvent: the scripts, the screen up first, then a mod's core):
+				// Caveman2Cosmos's main interface unselects the city or a unit that cannot move on
+				// the press (N47: taken, nothing more), its core on the release closes its advisor
+				// state and leaves the Civilopedia's (GC.setIsInPedia). An open pull down's list,
+				// or a talk, take it before.
+				if (screens.closeDropdown())
+					return;
+				const bool talk = utility.diplomacy().active();
+				const auto [mx, my] = window.mousePosition();
+				const auto core = [&](int type) {
+					return !talk && screens.keyEvent(FInputDevice::KB_ESCAPE, k.shift, k.ctrl, k.alt, std::max(mx, 0), std::max(my, 0), -1, -1, type);
+				};
+				struct Release
+				{
+					const decltype(core)& f;
+					~Release() { f(7); }
+				} release{ core };
+				if (core(6))
+				{
+					if (log)
+						std::printf("  key Esc: taken by the scripts\n");
+					return;
+				}
 				if (ui.getInterfaceMode() != INTERFACEMODE_SELECTION)
 					ui.setInterfaceMode(INTERFACEMODE_SELECTION);
 				else if (screens.escape())
@@ -1049,6 +1074,21 @@ namespace
 					writing.wait(); // (a save half written: finished before the game goes)
 			}
 		} forgetAutoSave{ utility, autoSaving };
+		// The plot at a pixel, for the game core's key events (the scripts' plot under the
+		// cursor): the hovered one at the mouse, as the window shows it (a city's bar is its city).
+		utility.engine().plotAtPixel = [&window](int x, int y) -> std::pair<int, int> {
+			const auto [mx, my] = window.mousePosition();
+			if (x == std::max(mx, 0) && y == std::max(my, 0))
+				return window.hoveredPlot();
+			if (const auto click = window.clickAt(x, y, false))
+				return { click->x, click->y };
+			return { -1, -1 };
+		};
+		struct ForgetPick
+		{
+			host::Utility& utility;
+			~ForgetPick() { utility.engine().plotAtPixel = {}; }
+		} forgetPick{ utility };
 		// The game menu's and the controls' saves (Ctrl+S, Shift+F5) into the original's folders,
 		// said in a message; loading another game, the main menu and the way out leave this
 		// game: the program starts again for what comes next (Shift+F8: the quick save).
@@ -1316,6 +1356,18 @@ namespace
 				}
 				changed = true;
 			}
+			// The mouse's presses through the game core first, as the original engine tells them
+			// (CvEventReporter::mouseEvent: the scripts, with the plot under it and the screens
+			// that take input; Caveman2Cosmos's side buttons go back and forward, a cheat's
+			// Ctrl+Shift click places a unit); a press they take on the map clicks nothing there.
+			for (const auto& m : window.takeMouseEvents())
+				if ((player.isTurnActive() || utility.diplomacy().active()) &&
+					CvEventReporter::getInstance().mouseEvent(m.type, m.x, m.y, m.overUi))
+				{
+					if (log)
+						std::printf("  mouse %d at %d,%d: taken by the scripts\n", m.type, m.x, m.y);
+					window.dropPress(m.press);
+				}
 			auto clicks = window.takeClicks();
 			// (a scripted game answers what it does not expect with the popup's first button)
 			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && script.front() != '<' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
@@ -1332,6 +1384,9 @@ namespace
 					// ("%H", "%C", "%A": Shift, Ctrl or Alt alone, pressed and let go)
 					if (const char m = script[1]; m == 'H' || m == 'C' || m == 'A')
 						window.tapModifier(m == 'H' ? render::key::Shift : m == 'C' ? render::key::Control : render::key::Menu);
+					// ("%[", "%]": the mouse's back and forward side buttons)
+					else if (m == '[' || m == ']')
+						window.mouseSideButton(m == ']');
 					else if (const unsigned k = scriptedKey(script[1]))
 						window.pressKey(k);
 					script.erase(0, 2);

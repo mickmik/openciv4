@@ -227,6 +227,9 @@ namespace oc4::render
 		bool playing = false;
 		std::filesystem::path screenshotFolder;
 		std::vector<MapWindow::PlotClick> clicks;
+		// The mouse's presses for the game core (MouseEvent), numbered; the one it took.
+		std::vector<MapWindow::MouseEvent> mouseEvents;
+		unsigned pressSerial = 0, downPress = 0, droppedPress = 0;
 		std::vector<MapWindow::KeyPress> keys;
 		std::vector<MapWindow::ActionButton> actions;
 		std::vector<std::array<float, 4>> actionRects; // where each was drawn
@@ -1376,6 +1379,9 @@ namespace oc4::render
 				downX = x;
 				downY = y;
 				downLeft = left;
+				// (told the game core; on the map only if it gets to the map's part below)
+				downPress = ++pressSerial;
+				mouseEvents.push_back({ left ? 1 : 3, x, y, true, downPress });
 			}
 			// On a popup: its buttons.
 			if (down && popup.contains(x, y))
@@ -1451,9 +1457,9 @@ namespace oc4::render
 				panning = orbiting = minimapDrag = false;
 				mouseX = x;
 				mouseY = y;
-				if (!popup.active())
+				if (!popup.active() && downPress != droppedPress)
 					if (const auto p = hoveredPlot(); p.first >= 0)
-						clicks.push_back({ p.first, p.second, true, mods.shift, mods.ctrl, mods.alt, false });
+						clicks.push_back({ p.first, p.second, true, mods.shift, mods.ctrl, mods.alt, false, false, false, downPress });
 				path = {};
 				return;
 			}
@@ -1464,11 +1470,13 @@ namespace oc4::render
 				mouseY = y;
 				// (a city's bar is over the figures: a click on it is on its city)
 				const auto figure = view->cityBarAt(float(x), float(y)) ? std::nullopt : figureUnder(x, y);
-				if (const auto p = figure ? *figure : hoveredPlot(); p.first >= 0)
-					clicks.push_back({ p.first, p.second, !downLeft, mods.shift, mods.ctrl, mods.alt, figure.has_value() });
+				if (const auto p = figure ? *figure : hoveredPlot(); p.first >= 0 && downPress != droppedPress)
+					clicks.push_back({ p.first, p.second, !downLeft, mods.shift, mods.ctrl, mods.alt, figure.has_value(), false, false, downPress });
 			}
 			if (down)
 			{
+				if (!mouseEvents.empty() && mouseEvents.back().press == downPress)
+					mouseEvents.back().overUi = left && onMinimap(x, y);
 				SDL_CaptureMouse(true);
 				if (left && onMinimap(x, y))
 				{
@@ -3035,6 +3043,15 @@ namespace oc4::render
 					if (down)
 						++inputs; // (a click is the player's too: inputCount)
 					onButton(down && e.button.button == SDL_BUTTON_LEFT, down, x, y);
+					// (the second press of a double click is told as one: Windows' WM_LBUTTONDBLCLK)
+					if (down && e.button.button == SDL_BUTTON_LEFT && e.button.clicks >= 2 && !mouseEvents.empty() && mouseEvents.back().press == downPress)
+						mouseEvents.back().type = 2;
+				}
+				// The side buttons (back, forward): only the game core hears them.
+				else if (down && (e.button.button == SDL_BUTTON_X1 || e.button.button == SDL_BUTTON_X2))
+				{
+					++inputs;
+					mouseEvents.push_back({ e.button.button == SDL_BUTTON_X1 ? 4 : 5, x, y, popup.contains(x, y) || (ui.active() && ui.solid(x, y)), ++pressSerial });
 				}
 				break;
 			}
@@ -3137,6 +3154,13 @@ namespace oc4::render
 	}
 	std::vector<MapWindow::PlotClick> MapWindow::takeClicks() { return std::exchange(m->clicks, {}); }
 	std::vector<MapWindow::KeyPress> MapWindow::takeKeys() { return std::exchange(m->keys, {}); }
+	std::vector<MapWindow::MouseEvent> MapWindow::takeMouseEvents() { return std::exchange(m->mouseEvents, {}); }
+
+	void MapWindow::dropPress(unsigned press)
+	{
+		m->droppedPress = press;
+		std::erase_if(m->clicks, [press](const PlotClick& c) { return c.press == press; });
+	}
 	void MapWindow::setActions(const std::vector<ActionButton>& actions)
 	{
 		if (actions == m->actions)
@@ -3301,6 +3325,12 @@ namespace oc4::render
 		m->onMouseMove(x, y);
 		m->onButton(true, true, x, y);
 		m->onButton(false, false, x, y);
+	}
+
+	void MapWindow::mouseSideButton(bool forward)
+	{
+		const int x = std::max(m->mouseX, 0), y = std::max(m->mouseY, 0);
+		m->mouseEvents.push_back({ forward ? 5 : 4, x, y, m->popup.contains(x, y) || (m->ui.active() && m->ui.solid(x, y)), ++m->pressSerial });
 	}
 
 	std::optional<MapWindow::PlotClick> MapWindow::clickAt(int x, int y, bool right) const

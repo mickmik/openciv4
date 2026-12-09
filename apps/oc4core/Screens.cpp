@@ -14,6 +14,7 @@
 #include "CvGameCoreDLL.h"
 #include "CvCity.h"
 #include "CvDLLWidgetData.h"
+#include "CvEventReporter.h"
 #include "CvGameAI.h"
 #include "CvInfos.h"
 #include "CvMessageControl.h"
@@ -1662,24 +1663,21 @@ if _walls:
 
 	bool Screens::keyEvent(int key, bool shift, bool ctrl, bool alt, int mouseX, int mouseY, int plotX, int plotY, int only)
 	{
+		// Through the game core, as the original engine gives it: CvEventReporter::kbdEvent hands
+		// it to the scripts (CvEventInterface.onEvent, with the plot under the cursor from
+		// pickPlot) and, if they did not take it, a mod's core has its own keys there
+		// (Caveman2Cosmos: Ctrl+Shift+R recalculates, Ctrl+Shift+Tab the signs, Alt+Shift+R/T
+		// the cities' and units' entities, on the key's release).
+		(void)plotX, (void)plotY;
 		bool taken = false;
 		m_utility.setModifierKeys(shift, ctrl, alt);
-		try
+		for (const int type : { 6 /*EventKeyDown*/, 7 /*EventKeyUp*/ })
 		{
-			py::module_ events = py::module_::import("CvEventInterface");
-			for (const int type : { 6 /*EventKeyDown*/, 7 /*EventKeyUp*/ })
-			{
-				if (only != 0 && type != only)
-					continue;
-				// (the handlers read the last six: debug, unused, Alt, Ctrl, Shift, cheats)
-				const py::object r = events.attr("onEvent")(py::make_tuple("kbdEvent", type, key, mouseX, mouseY, plotX, plotY, false, false, alt, ctrl, shift, false));
-				if (type == (only != 0 ? only : 6))
-					taken = !r.is_none() && PyObject_IsTrue(r.ptr()) == 1;
-			}
-		}
-		catch (py::error_already_set& e)
-		{
-			printPythonError(e);
+			if (only != 0 && type != only)
+				continue;
+			const bool r = CvEventReporter::getInstance().kbdEvent(type, key, mouseX, mouseY);
+			if (type == (only != 0 ? only : 6))
+				taken = r;
 		}
 		m_utility.setModifierKeys(false, false, false);
 		return taken;
@@ -1692,6 +1690,21 @@ if _walls:
 		try
 		{
 			return py::module_::import("oc4screens").attr("diploKey")(key).cast<bool>();
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+		}
+		return false;
+	}
+
+	bool Screens::closeDropdown()
+	{
+		if (!m_active)
+			return false;
+		try
+		{
+			return py::module_::import("oc4screens").attr("closeDropdown")().cast<bool>();
 		}
 		catch (py::error_already_set& e)
 		{

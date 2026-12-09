@@ -243,6 +243,10 @@ namespace oc4::host
 		bool updateCursorType() override { return false; }
 		bool isFocusedWidget() override { return false; }
 		bool isFocused() override { return false; }
+		// The screens that take the input now, as the game core's mouse events tell the scripts
+		// (Caveman2Cosmos's side buttons go to their back()/forward(), with none to the main
+		// interface's: the previous or next unit or city): the screen on top, none but the main one.
+		void getInterfaceScreenIdsForInput(std::vector<int>& aIds) override;
 		// A battle the active player's unit fights (or one it is attacked in) has the camera's focus:
 		// CvUnit::setCombatUnit tells it so, and only then the game core looks at the battle
 		// (CvInterface::lookAt with CAMERALOOKAT_BATTLE(_ZOOM_IN)) and lets go of it at the end
@@ -438,6 +442,19 @@ namespace oc4::host
 		explicit Entities(const Interface& selection) : m_selection(selection) {}
 		void createUnitEntity(CvUnit* pUnit) override;
 		void destroyEntity(CvEntity*& pEntity, bool) override;
+		// A city's entity: a token of its own (not the city: a unit's is the unit), so that what
+		// the game tells it reaches the window: whether it is shown (CvCity::setVisible, e.g.
+		// Caveman2Cosmos's Alt+Shift+R hides every city's). Nothing else is drawn through it.
+		void createCityEntity(CvCity* pCity) override;
+		void setVisible(CvEntity* pEntity, bool bVisible) override;
+		void setup(CvEntity*) override {}
+		void removeEntity(CvEntity*) override {}
+		void addEntity(CvEntity*, uint) override {}
+		// Whether the city with that entity is drawn (true: not told otherwise, or no entity). Any thread.
+		static bool cityShown(const CvEntity* pEntity);
+		// Gives a city its entity if it has none: a mod's core creates them only with graphics
+		// up (CvCity::setupGraphical), which the host keeps off, and still tells them things.
+		static void attachCityEntity(CvCity* pCity);
 		bool IsSelected(const CvEntity* pEntity) const override;
 		// The plots a unit walked through, as the original engine is told them: the DLL moves a
 		// unit plot by plot (CvUnit::setXY, which tells its entity each new plot: updateEnemyGlow
