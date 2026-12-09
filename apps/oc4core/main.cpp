@@ -1538,7 +1538,7 @@ namespace
 					// screens, a unit's figure, a plot), as the mouse's.
 					if (log)
 						if (const auto c = window.clickAt(px, py, false))
-							std::printf("  click at %d,%d: plot %d,%d%s\n", px, py, c->x, c->y, c->onFigure ? " (a unit's figure)" : "");
+							std::printf("  click at %d,%d: plot %d,%d%s\n", px, py, c->x, c->y, c->onFigure ? " (a unit's figure)" : c->onBar ? " (a city's bar)" : "");
 					window.mouseClick(px, py);
 					script.erase(0, script.find('>') + 1);
 				}
@@ -1709,13 +1709,22 @@ namespace
 						ui.setInterfaceMode(INTERFACEMODE_SELECTION);
 					continue;
 				}
-				// A click on one's city: its screen (the units there are in the plot list then); on
-				// one of the figures in it, as anywhere, its unit.
-				if (!click.right && !click.onFigure && !opt.ownInterface && screens.active())
+				// A click on one's city is on the units there first, as anywhere. Its screen: a click
+				// on its bar (its name), a double click on its plot, as the original's, or a click
+				// on its plot when none of one's units stands there (the gamepad's: always its screen,
+				// the units are in the plot list then).
+				if (!click.right && !opt.ownInterface && screens.active())
 					if (CvCity* city = plot->getPlotCity(); city && city->getOwner() == me)
 					{
-						ui.selectCity(city, true);
-						continue;
+						bool own = false;
+						for (int i = 0; i < plot->getNumUnits() && !own; ++i)
+							if (const CvUnit* u = plot->getUnitByIndex(i); u && u->getOwner() == me)
+								own = true;
+						if (click.onBar || click.twice || click.either || (!own && !click.onFigure))
+						{
+							ui.selectCity(city, true);
+							continue;
+						}
 					}
 				if (!click.right)
 				{
