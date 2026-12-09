@@ -200,7 +200,7 @@ namespace oc4::render
 	int UiLayer::hit(int x, int y) const
 	{
 		for (size_t i = m_items.size(); i-- > 0;)
-			if (const Item& it = m_items[i]; inside(it, x, y))
+			if (const Item& it = m_items[i]; !it.mouseThrough && inside(it, x, y))
 			{
 				if (it.interactive)
 					return int(i);
@@ -213,7 +213,7 @@ namespace oc4::render
 	bool UiLayer::onMainMinimap(int x, int y) const
 	{
 		for (size_t i = m_items.size(); i-- > 0;)
-			if (const Item& it = m_items[i]; inside(it, x, y))
+			if (const Item& it = m_items[i]; !it.mouseThrough && inside(it, x, y))
 			{
 				if (it.kind == Kind::Minimap)
 					return it.style != "__screenmap";
@@ -229,7 +229,7 @@ namespace oc4::render
 	{
 		for (const Item& it : m_items)
 		{
-			if (!inside(it, x, y) || (!mainInterface && it.mainInterface))
+			if (it.mouseThrough || !inside(it, x, y) || (!mainInterface && it.mainInterface))
 				continue;
 			if (it.blocks)
 				return true; // (a screen over the map)

@@ -1372,9 +1372,13 @@ if _walls:
 			item.mainInterface = !m_menu && info.screen == m_mainId;
 			// (a label with help text of its own, setHelpLabel, is hovered for it: the custom game's options)
 			const bool ownHelp = item.kind == Kind::Label && t.size() > 23 && t[23].cast<bool>();
-			item.interactive = hitTest != HITTEST_NOHIT && (buttonLike || item.kind == Kind::Text || item.kind == Kind::Movie || (info.widget >= 0 && info.widget != WIDGET_GENERAL) ||
+			// (HITTEST_CHILDREN: C2C's plot list puts its unit buttons in an image button the width
+			// and rows of the list; only the buttons take the mouse, the map is hovered and clicked
+			// between and above them)
+			item.mouseThrough = hitTest == HITTEST_NOHIT || hitTest == HITTEST_CHILDREN;
+			item.interactive = !item.mouseThrough && (buttonLike || item.kind == Kind::Text || item.kind == Kind::Movie || (info.widget >= 0 && info.widget != WIDGET_GENERAL) ||
 				(item.kind == Kind::Header && info.part <= -100) || ownHelp); // (a sorting table's header)
-			item.blocks = (info.screen != m_mainId && (item.kind == Kind::Panel || item.kind == Kind::Image || item.kind == Kind::Graphic || item.kind == Kind::Leaderhead ||
+			item.blocks = !item.mouseThrough && (info.screen != m_mainId && (item.kind == Kind::Panel || item.kind == Kind::Image || item.kind == Kind::Graphic || item.kind == Kind::Leaderhead ||
 				item.kind == Kind::Model || item.kind == Kind::Movie)) ||
 				item.style == "__droplist";
 			items.push_back(std::move(item));

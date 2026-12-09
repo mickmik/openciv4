@@ -278,6 +278,9 @@ namespace oc4::render
 			bool interactive = false; // takes clicks and has help
 			bool mainInterface = false; // the main interface's: under a menu the keys do not reach it
 			bool blocks = false;      // a screen's own panel or picture over the main interface: what is under it takes no clicks
+			// The mouse goes through it (setHitTest HITTEST_NOHIT; HITTEST_CHILDREN: only the widgets
+			// in it take the mouse): to them, the interface under it or the map, as the original's.
+			bool mouseThrough = false;
 			bool hasColor = false;
 			Color color{};
 			float alpha = 1;
