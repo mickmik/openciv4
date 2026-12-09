@@ -11,7 +11,9 @@
 //
 // What the screens need from it: a panel's inner skin and its border's, a button's
 // background skin and image in each state, the fonts. Pictures come from the layers'
-// Resource folders (a mod's first).
+// Resource folders (a mod's first). A mod's own theme may read the game's (an include of
+// the game's file from its own folder) and then give some styles other skins; its own
+// pictures may be PNG files, the game's being all TGA.
 
 #include "render/MapSnapshot.h"
 
