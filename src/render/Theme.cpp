@@ -965,6 +965,13 @@ namespace oc4::render
 
 	std::filesystem::path Theme::file() const { return m->base; }
 
+	std::filesystem::path Theme::fonts() const
+	{
+		std::error_code ec;
+		const fs::path folder = m->base / "Resource" / "Fonts";
+		return m->loaded && fs::is_directory(folder, ec) ? folder : fs::path();
+	}
+
 	bool Theme::loaded() const { return m->loaded; }
 	const std::vector<std::string>& Theme::problems() const { return m->problems; }
 

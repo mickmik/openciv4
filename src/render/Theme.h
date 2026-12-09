@@ -116,6 +116,9 @@ namespace oc4::render
 		bool loaded() const;
 		// The folder whose Resource it came from.
 		std::filesystem::path file() const;
+		// The theme's own fonts: the Fonts folder of its Resource (a mod's theme may bring the faces
+		// it names); empty when it has none.
+		std::filesystem::path fonts() const;
 		// Problems met while reading (unknown syntax, missing pictures), once each.
 		const std::vector<std::string>& problems() const;
 
