@@ -504,6 +504,7 @@ float distanceFog(float3 p)
 
 		SDL_GPUCommandBuffer* m_cmd = nullptr;
 		uint32_t m_samplersUsed = 0; // (in m_cmd)
+		bool m_samplerHeap = true; // (the device's samplers come from a fixed heap: D3D12)
 		SDL_GPURenderPass* m_pass = nullptr;
 		Target m_target;
 		bool m_clearColor = false, m_clearDepth = false;

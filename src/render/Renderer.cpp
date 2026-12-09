@@ -546,6 +546,8 @@ float4 PSOverlay(Out p) : SV_Target
 #endif
 		if (!m_device)
 			fail("SDL_CreateGPUDevice");
+		// (only D3D12 has the fixed sampler heap that reserveSamplers works round)
+		m_samplerHeap = std::string_view(SDL_GetGPUDeviceDriver(m_device)) == "direct3d12";
 #ifdef OC4_SPIRV_SHADERS
 		std::printf("  GPU driver: %s\n", SDL_GetGPUDeviceDriver(m_device));
 #endif
@@ -1040,6 +1042,10 @@ float4 PSOverlay(Out p) : SV_Target
 
 	bool Renderer::reserveSamplers(uint32_t count)
 	{
+		// (Metal and Vulkan bind samplers per draw, with no heap to fill: no new command buffer,
+		// whose pass would store and load the whole frame's colour and depth again)
+		if (!m_samplerHeap)
+			return false;
 		constexpr uint32_t kSamplerHeap = 2048; // (SDL's D3D12 SAMPLER_GPU_DESCRIPTOR_COUNT)
 		if (m_samplersUsed + count < kSamplerHeap)
 		{
