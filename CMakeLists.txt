@@ -417,6 +417,12 @@ target_link_libraries(theme_combine_test PRIVATE oc4_options oc4_render)
 add_test(NAME theme_combine COMMAND theme_combine_test)
 set_target_properties(theme_combine_test PROPERTIES FOLDER "tests")
 
+add_executable(theme_mod_test tests/theme_mod_test.cpp)
+target_include_directories(theme_mod_test PRIVATE src)
+target_link_libraries(theme_mod_test PRIVATE oc4_options oc4_render)
+add_test(NAME theme_mod COMMAND theme_mod_test)
+set_target_properties(theme_mod_test PROPERTIES FOLDER "tests")
+
 add_executable(flag_art_test tests/flag_art_test.cpp)
 target_include_directories(flag_art_test PRIVATE src)
 target_link_libraries(flag_art_test PRIVATE oc4_options oc4_render)
