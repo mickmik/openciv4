@@ -730,9 +730,12 @@ def _newPage(screen, W, H):
 	_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 64, 200)
 
 
-def _saveMod(path):
-	"""The mod a saved game is of, as the save names it at its start (after its version: "Mods\\Name\\",
-	nothing for the game without a mod); None when that cannot be read."""
+def _saveHead(path):
+	"""What a saved game says of itself at its start: (its mod, as it names it: "Mods\\Name\\", nothing
+	for the game without a mod; whether it is a game for several players: a multiplayer, hot seat
+	or mail game, not a single player one); None when that cannot be read. After its version: its
+	mod's name, seven numbers, then the game core's own start of a game (its length first), whose
+	second number is the game's type (GameTypes: 0 to 2 the single player ones)."""
 	try:
 		f = open(path, 'rb')
 		try:
@@ -743,13 +746,15 @@ def _saveMod(path):
 			if size < 0 or size > 1024:
 				return None
 			name = f.read(size)
-			if len(name) != size:
+			rest = f.read(7 * 4 + 4 + 8)
+			if len(name) != size or len(rest) != 7 * 4 + 4 + 8:
 				return None
+			kind = struct.unpack('<i', rest[-4:])[0]
 		finally:
 			f.close()
 	except (IOError, OSError):
 		return None
-	return name
+	return name, kind > 2
 
 
 def _sameMod(a, b):
@@ -759,12 +764,14 @@ def _sameMod(a, b):
 
 
 def _saves():
-	"""The saved games of the game played (the mod's, or those of the game without a mod), the
-	latest first; _state['otherSaves']: how many of another are left out. One whose mod cannot be
-	read is listed."""
+	"""The saved games of the game played (the mod's, or those of the game without a mod) and of
+	the kind asked for (single player games on the page that loads one, games for several players
+	on the page that hosts one), the latest first. _state['otherSaves'], _state['otherKind']: how
+	many of another game, and of the other kind, are left out. One that cannot be read is listed."""
 	out = []
-	others = 0
+	others = kinds = 0
 	game = _state.get('game', '')
+	several = bool(_state.get('host', 0))
 	for folder, label in _state['folders']:
 		try:
 			names = os.listdir(folder)
@@ -773,14 +780,18 @@ def _saves():
 		for n in names:
 			if n.lower().endswith('.civbeyondswordsave'):
 				p = os.path.join(folder, n)
-				mod = _saveMod(p)
-				if mod is not None and not _sameMod(mod, game):
+				head = _saveHead(p)
+				if head is not None and not _sameMod(head[0], game):
 					others += 1
+					continue
+				if head is not None and head[1] != several:
+					kinds += 1
 					continue
 				try:
 					out.append((p, n[:-len('.CivBeyondSwordSave')], label, os.path.getmtime(p)))
 				except OSError:
 					pass
+	_state['otherKind'] = kinds
 	out.sort(key=lambda s: -s[3])
 	_state['otherSaves'] = others
 	return out
@@ -794,11 +805,19 @@ def _loadPage(screen, W, H):
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_state['saves'] = _saves()
 	# (those left out: said beside the title, so that none seems lost)
+	left = []
 	if _state.get('otherSaves'):
 		if _state.get('game'):
-			note = _own(u'%d saved games of another game not listed', u"%d parties d'un autre jeu non list\xe9es") % _state['otherSaves']
+			left.append(_own(u'%d of another game', u"%d d'un autre jeu") % _state['otherSaves'])
 		else:
-			note = _own(u'%d saved games of mods not listed', u'%d parties de mods non list\xe9es') % _state['otherSaves']
+			left.append(_own(u'%d of mods', u'%d de mods') % _state['otherSaves'])
+	if _state.get('otherKind'):
+		if _state.get('host', 0):
+			left.append(_own(u'%d single player', u'%d en solo') % _state['otherKind'])
+		else:
+			left.append(_own(u'%d multiplayer', u'%d \xe0 plusieurs') % _state['otherKind'])
+	if left:
+		note = _own(u'Not listed: ', u'Non list\xe9es : ') + u', '.join(left)
 		screen.setLabel('MenuLoadOthers', 'Background', u'<font=1><color=182,172,150>' + note + u'</color></font>', 1 << 1, x + w - 24, y + 24, 0,
 			_cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	screen.addTableControlGFC('MenuSaves', 3, x + 24, y + 56, w - 48, h - 140, True, True, 24, 24, _cpe.TableStyles.TABLE_STYLE_STANDARD)
