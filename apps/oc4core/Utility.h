@@ -95,8 +95,10 @@ namespace oc4::host
 		// (addColoredPlot: a circle on the plot, the recommended city sites, the city's worked
 		// plots) or bordered (fillAreaBorderPlot: the outline round a set of plots, a city's
 		// radius, a ranged unit's reach), and the signs and landmarks with their captions.
-		// The game core's plots are in its own coordinates (core: a mod's viewport moves
-		// them in the window). Any thread; version changes with them.
+		// The scripts' plots are the map's (core: a mod's viewport moves them in the window);
+		// the game core's, through these calls, are already the window's, as the original
+		// engine takes them (a mod with a viewport passes CvPlot::getViewportX/Y). Any thread;
+		// version changes with them.
 		struct PlotMark
 		{
 			int x = 0, y = 0;
@@ -112,12 +114,12 @@ namespace oc4::host
 		};
 		void addColoredPlot(int plotX, int plotY, const NiColorA& color, PlotStyles, PlotLandscapeLayers layer) override
 		{
-			mark({ plotX, plotY, color.r, color.g, color.b, color.a, int(layer), false });
+			mark({ plotX, plotY, color.r, color.g, color.b, color.a, int(layer), false, false });
 		}
 		void clearColoredPlots(PlotLandscapeLayers layer) override { clear(int(layer), false); }
 		void fillAreaBorderPlot(int plotX, int plotY, const NiColorA& color, AreaBorderLayers layer) override
 		{
-			mark({ plotX, plotY, color.r, color.g, color.b, color.a, int(layer), true });
+			mark({ plotX, plotY, color.r, color.g, color.b, color.a, int(layer), true, false });
 		}
 		void clearAreaBorderPlots(AreaBorderLayers layer) override { clear(int(layer), true); }
 		void updateFoundingBorder() override { foundingDirty = true; }
