@@ -1650,7 +1650,7 @@ namespace
 					for (int dy = -1; dy <= 1; ++dy)
 						for (int dx = -1; dx <= 1; ++dx)
 							if (const CvPlot* p = GC.getMap().plot(head->getX() + dx, head->getY() + dy))
-								engine.mark({ p->getX(), p->getY(), c.r, c.g, c.b, 0.9f, AREA_BORDER_LAYER_FOUNDING_BORDER, true, false });
+								engine.mark({ p->getX(), p->getY(), c.r, c.g, c.b, 0.9f, AREA_BORDER_LAYER_FOUNDING_BORDER, true, true }); // (map plots)
 				}
 			}
 			coloredFor = selected;
