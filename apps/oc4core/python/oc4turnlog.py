@@ -64,7 +64,8 @@ def refresh():
 	texts = _cpe.CyGameTextMgr()
 	messages = oc4host.turnlog_messages()
 	_state['messages'] = messages
-	for i, (turn, text, px, py, kind) in enumerate(messages):
+	for i, m in enumerate(messages):
+		turn, text = m[0], m[1]
 		date = texts.getDateStr(turn, False, game.getCalendar(), game.getStartYear(), game.getGameSpeedType())
 		screen.appendListBoxString('TurnLogList', u'<color=180,180,180,255>%s:</color> %s' % (date, text), _cpe.WidgetTypes.WIDGET_GENERAL, i, -1,
 			1 << 0)

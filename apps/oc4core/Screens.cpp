@@ -230,7 +230,9 @@ namespace oc4::host
 		host.def("ui_city_selected", [&ui](int owner, int id) { return ui.isCitySelected(cityOf(owner, id)); });
 		host.def("ui_look_at_city", [&ui](int id) { ui.lookAtCityOffset(id); });
 		// the turn log: the active player's messages the game core keeps, (turn, text, plot x, y,
-		// type), oldest first; a look at one's plot (the game core's coordinates)
+		// type, icon: a button's path or ''), oldest first; a look at one's plot. CvTalkingHeadMessage::getX/getY give the
+		// window's plot already (a mod's viewport, C2C's, translates the map plot it keeps; -1 off
+		// it), so it is not translated again: it was one viewport offset away, often in the black.
 		host.def("turnlog_messages", [] {
 			py::list out;
 			const PlayerTypes active = GC.getGame().getActivePlayer();
@@ -238,12 +240,11 @@ namespace oc4::host
 				return out;
 			for (const CvTalkingHeadMessage& m : CvPlayerAI::getPlayerNonInl(active).getGameMessages())
 				if (m.getDescription() && *m.getDescription())
-					out.append(py::make_tuple(m.getTurn(), wide(m.getDescription()), m.getX(), m.getY(), int(m.getMessageType())));
+					out.append(py::make_tuple(m.getTurn(), wide(m.getDescription()), m.getX(), m.getY(), int(m.getMessageType()), std::string(m.getIcon().c_str())));
 			return out;
 		});
 		host.def("turnlog_look", [&ui](int x, int y) {
-			const auto [vx, vy] = windowPlot({ x, y });
-			ui.lookAtX = vx, ui.lookAtY = vy;
+			ui.lookAtX = x, ui.lookAtY = y;
 		});
 		// CyEngine's marks on the map (the game core's coordinates): coloured plots, outlines,
 		// signs and landmarks
