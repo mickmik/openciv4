@@ -6047,7 +6047,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			overlay.art(c.capital ? "Art/Interface/CityBar/CityBar_Star.tga" : "Art/Interface/CityBar/CityBar_Circle.tga", X(-85), Y(16), X(-21), Y(-48),
 				c.sizeDot);
 			const float popSize = 21 * k;
-			overlay.text(std::to_wstring(c.population), X(-52.935f), Y(-16) - popSize * 0.62f, popSize, c.sizeText, 1, false, Overlay::Align::Center,
+			// (its figures' middle at the mark's, whatever the face)
+			overlay.text(std::to_wstring(c.population), X(-52.935f), Y(-16) - overlay.figureMiddle(popSize), popSize, c.sizeText, 1, false, Overlay::Align::Center,
 				false);
 
 			// The production symbol: what it builds, cut round, under its bevel.
