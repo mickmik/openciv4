@@ -36,6 +36,30 @@ _dropRects = {}         # where each pull down is: (file id, name) -> (x0, y0, x
 _editFocus = [None]     # the edit box typed into: (file id, name), or None
 
 
+# A mod may write a word on a button of the game's lists of buttons (what a unit to train costs,
+# in a mod that has its own rules): the badge(eWidgetType, iData1, iData2) of its module
+# OC4ModInterface, if it has one, gives the word for the button with that widget, or nothing.
+# An error in it is told once, and it is not asked again.
+_badge = [None]
+
+def _modBadge(widget, data1, data2):
+	if _badge[0] is None:
+		_badge[0] = False
+		try:
+			import OC4ModInterface
+			_badge[0] = getattr(OC4ModInterface, 'badge', False)
+		except ImportError:
+			pass
+	if not _badge[0]:
+		return None
+	try:
+		return _badge[0](widget, data1, data2)
+	except Exception:
+		import traceback
+		traceback.print_exc()
+		_badge[0] = False
+		return None
+
 def _changed():
 	_version[0] += 1
 
@@ -1686,6 +1710,15 @@ def _display_widget(s, w, ox, oy, clip, flow, out, cell=None):
 				continue
 			out.append((base + ((listId << 16) | index,), 'imagebutton', bx, by, bx + bw, by + bh, box, w.style, u'', b[5] if b[5] and b[5] != '-' else b[0],
 				'', 1, 0, False, b[5] is None and w.enabled, 0, None, b[1], b[2], b[3], b[4], w.z, w.seq, b[6]))
+			# (a mod's word on the button, at its foot: OC4ModInterface.badge)
+			word = _modBadge(b[1], b[2], b[3])
+			if word:
+				wide = min(bw - 4, _textWidth(_text(word)))
+				# (on the theme's veil for a text over a picture)
+				out.append((base + ((1 << 29) | (listId << 16) | index,), 'panel', bx + bw - 6 - wide, by + bh - 18, bx + bw - 1, by + bh - 1, box, 'PANEL_STYLE_HUD_HELP', u'', '', '', 1, 0,
+					False, True, 0, None, b[1], b[2], b[3], False, w.z, w.seq))
+				out.append((base + ((1 << 30) | (listId << 16) | index,), 'label', bx + bw - 3 - wide, by + bh - 17, bx + bw - 3, by + bh - 1, box, '', word, '', '', 1, _FONT_LEFT,
+					False, True, 0, None, b[1], b[2], b[3], False, w.z, w.seq))
 		return
 	if kind == 'table':
 		# (the theme's cell height, GFC_Control_Size_ListItem; taller for a table whose cells have pictures)
