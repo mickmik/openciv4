@@ -257,6 +257,14 @@ namespace oc4::render
 		std::pair<uint64_t, uint64_t> screenPixelsFor{ ~0ull, ~0ull };
 		int downX = 0, downY = 0;
 		bool downLeft = false;
+		unsigned pathPresses = 0; // (each press of the right button that shows the way: the host finds it again)
+		// A press is a click while the mouse stays this close (each way, in the interface's units)
+		// to where it went down: the map only slides past it, so a click that moves a little,
+		// a trackpad's most of all, still picks its plot (the original slides nothing on a left
+		// press, any click picks). On a button, a release a little further still on it clicks it.
+		static constexpr int kClickSlop = 6, kButtonSlop = 12;
+		bool dragged = false; // (the mouse went past kClickSlop since the press)
+		bool nearPress(int x, int y, int slop) const { return std::abs(x - downX) <= slop && std::abs(y - downY) <= slop; }
 		std::function<std::string(int, int)> plotHelp;
 		ButtonArt art;
 		Theme theme;
@@ -1345,8 +1353,12 @@ namespace oc4::render
 			mouseY = y;
 			popup.hover(x, y);
 			ui.hover(x, y);
+			if ((panning || orbiting || pathing) && !nearPress(x, y, kClickSlop))
+				dragged = true;
 			if (minimapDrag)
 				jumpFromMinimap(std::clamp(x, int(minimapRect[0]), int(minimapRect[2])), std::clamp(y, int(minimapRect[1]), int(minimapRect[3])));
+			else if (panning && !dragged)
+				; // (still a click: the map stays, the plot pressed stays under the mouse)
 			else if (panning)
 			{
 				if (const auto g = groundAt(x, y, anchor.z))
@@ -1376,6 +1388,7 @@ namespace oc4::render
 				downX = x;
 				downY = y;
 				downLeft = left;
+				dragged = false;
 			}
 			// On a popup: its buttons.
 			if (down && popup.contains(x, y))
@@ -1408,7 +1421,7 @@ namespace oc4::render
 			}
 			if (!down && std::exchange(downOnMessages, false))
 			{
-				if (downLeft && std::abs(x - downX) + std::abs(y - downY) < 5) // (button up messages do not say which)
+				if (downLeft && nearPress(x, y, kButtonSlop) && messageAt(x, y) == messageAt(downX, downY)) // (button up messages do not say which)
 					messageClick(x, y);
 				return;
 			}
@@ -1421,7 +1434,7 @@ namespace oc4::render
 			}
 			if (!down && std::exchange(downOnUi, false))
 			{
-				if (std::abs(x - downX) + std::abs(y - downY) < 5)
+				if (nearPress(x, y, kButtonSlop)) // (and on the widget pressed: UiLayer::release)
 					if (const auto click = ui.release(x, y, mods.shift, mods.ctrl, mods.alt))
 						uiClicks.push_back(*click);
 				return;
@@ -1434,13 +1447,13 @@ namespace oc4::render
 			}
 			if (!down && std::exchange(downOnActions, false))
 			{
-				if (const int a = actionAt(x, y); a >= 0 && std::abs(x - downX) + std::abs(y - downY) < 5)
+				if (const int a = actionAt(x, y); a >= 0 && a == actionAt(downX, downY) && nearPress(x, y, kButtonSlop))
 					actionClick = a;
 				return;
 			}
 			if (!down && std::exchange(downOnPopup, false))
 			{
-				if (downLeft && std::abs(x - downX) + std::abs(y - downY) < 5) // (button up messages do not say which)
+				if (downLeft && nearPress(x, y, kButtonSlop)) // (button up messages do not say which)
 					popup.click(x, y);
 				return;
 			}
@@ -1457,15 +1470,18 @@ namespace oc4::render
 				path = {};
 				return;
 			}
-			if (!down && playing && !popup.active() && std::abs(x - downX) + std::abs(y - downY) < 5 && !onMinimap(x, y))
+			if (!down && playing && !popup.active() && !dragged && nearPress(x, y, kClickSlop) && !onMinimap(x, y))
 			{
-				// A click, not a drag: the plot under it is the host's.
-				mouseX = x;
-				mouseY = y;
+				// A click, not a drag: the plot pressed is the host's (where it was aimed; the
+				// map has not moved under it).
+				mouseX = downX;
+				mouseY = downY;
 				// (a city's bar is over the figures: a click on it is on its city)
-				const auto figure = view->cityBarAt(float(x), float(y)) ? std::nullopt : figureUnder(x, y);
+				const auto figure = view->cityBarAt(float(downX), float(downY)) ? std::nullopt : figureUnder(downX, downY);
 				if (const auto p = figure ? *figure : hoveredPlot(); p.first >= 0)
 					clicks.push_back({ p.first, p.second, !downLeft, mods.shift, mods.ctrl, mods.alt, figure.has_value() });
+				mouseX = x;
+				mouseY = y;
 			}
 			if (down)
 			{
@@ -1483,7 +1499,10 @@ namespace oc4::render
 						anchor = *g;
 				}
 				else if (playing && !mods.ctrl)
+				{
 					pathing = true;
+					++pathPresses;
+				}
 				else
 					orbiting = true;
 			}
@@ -3174,6 +3193,7 @@ namespace oc4::render
 	}
 
 	void MapWindow::setPath(PathView path) { m->path = std::move(path); }
+	unsigned MapWindow::pathPresses() const { return m->pathPresses; }
 
 	void MapWindow::triggerEffect(const std::string& nif, int x, int y, float fx, float fy, float degrees, float scale)
 	{
@@ -3302,6 +3322,13 @@ namespace oc4::render
 		m->onButton(true, true, x, y);
 		m->onButton(false, false, x, y);
 	}
+
+	void MapWindow::mouseButton(bool left, bool down, int x, int y)
+	{
+		m->onMouseMove(x, y);
+		m->onButton(left && down, down, x, y);
+	}
+	size_t MapWindow::pathShownPlots() const { return m->pathing || m->goingTo ? m->path.points.size() : 0; }
 
 	std::optional<MapWindow::PlotClick> MapWindow::clickAt(int x, int y, bool right) const
 	{

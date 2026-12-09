@@ -845,7 +845,9 @@ namespace
 
 		std::vector<int> actionIds; // the action of each button the window shows
 		std::optional<std::pair<int, int>> pathShown; // where the way the window shows leads
-		std::pair<const void*, int> pathFrom{};        // (the unit it starts from and its plot: the gamepad's plot cursor shows it all the while)
+		// (what it was found for: the unit it starts from, its plot and moves left, the units selected
+		// with it, the right button's press; the gamepad's plot cursor shows it all the while)
+		std::tuple<const void*, int, int, size_t, unsigned> pathFrom{};
 		std::tuple<const void*, const void*, int, int> coloredFor{}; // what was selected when the plots were last coloured
 		uint64_t marksShown = ~0ull; // the marks the window has
 		uint64_t cameraShown = 0;     // the game's camera turn and tilt the window has (engine.cameraVersion)
@@ -1394,6 +1396,14 @@ namespace
 					clicks.push_back(click);
 					script.erase(0, close + 1);
 				}
+				else if (int px = 0, py = 0; script.size() > 3 && script.front() == '<' && (script[1] == 'L' || script[1] == 'R') && (script[2] == '+' || script[2] == '-') &&
+					script.find('>') != std::string::npos && std::sscanf(script.c_str() + 3, "%d,%d", &px, &py) == 2)
+				{
+					// "<L+x,y>", "<L-x,y>", "<R+x,y>", "<R-x,y>": the left or right button pressed or let go
+					// at that pixel, the mouse moved there first (a click that moves, a held right button).
+					window.mouseButton(script[1] == 'L', script[2] == '+', px, py);
+					script.erase(0, script.find('>') + 1);
+				}
 				else if (int px = 0, py = 0; script.front() == '<' && script.find('>') != std::string::npos && std::sscanf(script.c_str() + 1, "%d,%d", &px, &py) == 2)
 				{
 					// "<x,y>": a left click at that pixel of the window, on what is there (a popup, the
@@ -1504,6 +1514,8 @@ namespace
 				CvPlot* plot = GC.getMap().plot(click.x, click.y);
 				if (!plot)
 					continue;
+				if (log)
+					std::printf("  %s click on plot %d,%d\n", click.right ? "right" : "left", click.x, click.y);
 				changed = true;
 				// The gamepad's B pressed: out of an interface mode, else nothing selected any more.
 				if (click.clear)
@@ -1607,7 +1619,13 @@ namespace
 			// The right button held: the way the selected units would take there, as the original
 			// shows it (the game core's interface pathfinder, the turns each plot is reached in).
 			const CvUnit* pathHead = ui.getHeadSelectedUnit();
-			const std::pair<const void*, int> from{ pathHead, pathHead ? pathHead->getX() * 4096 + pathHead->getY() : -1 };
+			// (found again when any of it changes: a unit added to the selection may be slower, and a
+			// new press of the button wants the way its release took away, for the same plot too)
+			size_t selectedHash = 0;
+			for (CLLNode<IDInfo>* n = ui.headSelectionListNode(); n; n = ui.nextSelectionListNode(n))
+				selectedHash = selectedHash * 1000003u + size_t(n->m_data.eOwner) * 65599u + size_t(unsigned(n->m_data.iID));
+			const std::tuple<const void*, int, int, size_t, unsigned> from{ pathHead, pathHead ? pathHead->getX() * 4096 + pathHead->getY() : -1,
+				pathHead ? pathHead->getMoves() : 0, selectedHash, window.pathPresses() };
 			// The go-to modes (G, a worker's road to there: Alt+R, ...: those the XML marks bGotoPlot)
 			// show it for the plot under the mouse without the button, as the original does. (none in
 			// the WorldBuilder, where the right button takes away what is on a plot)
@@ -1621,7 +1639,11 @@ namespace
 				pathFrom = from;
 				ui.setGotoPlot(target ? GC.getMap().plot(target->first, target->second) : nullptr);
 				window.setPath(target ? findPath(ui, *target) : render::MapWindow::PathView{});
+				if (log && target)
+					std::printf("  way to %d,%d found (press %u)\n", target->first, target->second, window.pathPresses());
 			}
+			if (static size_t shownPlots = 0; log && window.pathShownPlots() != shownPlots)
+				std::printf("  way shown: %zu plots\n", shownPlots = window.pathShownPlots());
 			// The plots the game core colours for what is selected (the city's worked plots, the
 			// recommended city sites, a ranged unit's reach, ...), when it says they changed, as
 			// the original engine asks it for them (CvGame::updateColoredPlots).
@@ -1650,7 +1672,7 @@ namespace
 					for (int dy = -1; dy <= 1; ++dy)
 						for (int dx = -1; dx <= 1; ++dx)
 							if (const CvPlot* p = GC.getMap().plot(head->getX() + dx, head->getY() + dy))
-								engine.mark({ p->getX(), p->getY(), c.r, c.g, c.b, 0.9f, AREA_BORDER_LAYER_FOUNDING_BORDER, true, false });
+								engine.mark({ p->getX(), p->getY(), c.r, c.g, c.b, 0.9f, AREA_BORDER_LAYER_FOUNDING_BORDER, true, true }); // (map plots)
 				}
 			}
 			coloredFor = selected;
