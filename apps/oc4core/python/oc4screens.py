@@ -3087,11 +3087,23 @@ class CyDiplomacy(object):
 _cpe.CyDiplomacy = CyDiplomacy
 
 
+# Pictures the original program's own screens draw, where a mod's art defines leave them out
+# (Caveman2Cosmos's interface art has no DIPLOMACY_NEW_BACKGROUND): the base game's path.
+_ART_BASE = {'DIPLOMACY_NEW_BACKGROUND': 'Art/Interface/Screens/Diplomacy/DiplomacyScreenHACK02.dds'}
+_artPaths = {}
+
+
 def _art(name):
-	try:
-		return _str(_cpe.CyArtFileMgr().getInterfaceArtInfo(name).getPath())
-	except Exception:
-		return ''
+	"""An interface picture's path (looked up once: a mod's "not found" logged once, not at
+	every talk)."""
+	path = _artPaths.get(name)
+	if path is None:
+		try:
+			path = _str(_cpe.CyArtFileMgr().getInterfaceArtInfo(name).getPath())
+		except Exception:
+			path = ''
+		path = _artPaths[name] = path or _ART_BASE.get(name, '')
+	return path
 
 
 _diploOpen = set()  # the item lists the player opened in this talk ('their', 'our')
