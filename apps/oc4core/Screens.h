@@ -82,7 +82,7 @@ namespace oc4::host
 		// label). Its choice, once made, from takeMenuChoice; closeMenu takes it down.
 		bool startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
 			const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::pair<std::string, std::string>>& mods,
-			const std::string& message = {}, const std::string& page = {});
+			const std::string& message = {}, const std::string& page = {}, const std::string& modFolder = {});
 		std::optional<MenuChoice> takeMenuChoice();
 		// A multiplayer game's dialog over the game (python/oc4net.py): "gone" (the host's: these
 		// seats' players are gone; its choices "continue" and "quit"), "await" (another player's:

@@ -819,7 +819,7 @@ if _walls:
 
 	bool Screens::startMenu(int width, int height, const std::string& title, const std::vector<std::string>& mapScripts,
 		const std::vector<std::pair<std::filesystem::path, std::string>>& saveFolders, const std::vector<std::pair<std::string, std::string>>& mods,
-		const std::string& message, const std::string& page)
+		const std::string& message, const std::string& page, const std::string& modFolder)
 	{
 		try
 		{
@@ -832,7 +832,8 @@ if _walls:
 				folders.append(py::make_tuple(py::bytes(utf8Path(folder)), py::bytes(label)));
 			for (const auto& [folder, whyNot] : mods)
 				others.append(py::make_tuple(py::bytes(folder), py::bytes(whyNot)));
-			menu.attr("show")(py::bytes(title), maps, folders, py::bytes(message), py::bytes(page), others);
+			// (the mod played, as saved games name it: the load page lists its own)
+			menu.attr("show")(py::bytes(title), maps, folders, py::bytes(message), py::bytes(page), others, py::bytes(modFolder));
 			m_mainId = menu.attr("MENU").cast<int>();
 			m_active = m_menu = true;
 			m_laidOut = m_seenSize = { width, height };

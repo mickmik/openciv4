@@ -7,6 +7,7 @@
 ## the host reads what was chosen with takeChoice().
 
 import os
+import struct
 import time
 import CvPythonExtensions as _cpe
 import oc4screens
@@ -71,12 +72,15 @@ def _screen():
 	return oc4screens.CyGInterfaceScreen('OpenCiv4MainMenu', MENU)
 
 
-def show(title, maps, folders, message='', page='', mods=()):
+def show(title, maps, folders, message='', page='', mods=(), game=''):
 	"""The menu up, on its first page: maps are the map scripts' module names, folders
 	(folder, label) pairs where saved games are; with a message (a choice that could not be
 	played) on the page given ('new', 'custom', 'load' or 'multi'; else the load page), saying it.
-	The page 'wait' is a multiplayer game's waiting room (setWaiting)."""
+	The page 'wait' is a multiplayer game's waiting room (setWaiting). game is the mod played, as
+	saved games name it ("Mods\\Name\\"; nothing: the game without a mod): the saved games listed
+	are its own."""
 	_state['title'] = _u(title)
+	_state['game'] = game
 	if maps or page != 'wait': # (the waiting room keeps the menu's: the host changes the game there)
 		_state['maps'] = sorted([_u(m) for m in maps], key=lambda m: m.lower())
 	_state['folders'] = [(_u(f), _u(l)) for f, l in folders]
@@ -726,8 +730,41 @@ def _newPage(screen, W, H):
 	_button(screen, 'MenuBack', _t('TXT_KEY_MAIN_MENU_GO_BACK', u'Go Back'), x + 30, y + h - 64, 200)
 
 
+def _saveMod(path):
+	"""The mod a saved game is of, as the save names it at its start (after its version: "Mods\\Name\\",
+	nothing for the game without a mod); None when that cannot be read."""
+	try:
+		f = open(path, 'rb')
+		try:
+			head = f.read(8)
+			if len(head) < 8:
+				return None
+			size = struct.unpack('<ii', head)[1]
+			if size < 0 or size > 1024:
+				return None
+			name = f.read(size)
+			if len(name) != size:
+				return None
+		finally:
+			f.close()
+	except (IOError, OSError):
+		return None
+	return name
+
+
+def _sameMod(a, b):
+	"""Two mods' names as saved games have them: the same folder, whatever the case and the slashes."""
+	plain = lambda s: s.replace('/', '\\').strip('\\').lower()
+	return plain(a) == plain(b)
+
+
 def _saves():
+	"""The saved games of the game played (the mod's, or those of the game without a mod), the
+	latest first; _state['otherSaves']: how many of another are left out. One whose mod cannot be
+	read is listed."""
 	out = []
+	others = 0
+	game = _state.get('game', '')
 	for folder, label in _state['folders']:
 		try:
 			names = os.listdir(folder)
@@ -736,11 +773,16 @@ def _saves():
 		for n in names:
 			if n.lower().endswith('.civbeyondswordsave'):
 				p = os.path.join(folder, n)
+				mod = _saveMod(p)
+				if mod is not None and not _sameMod(mod, game):
+					others += 1
+					continue
 				try:
 					out.append((p, n[:-len('.CivBeyondSwordSave')], label, os.path.getmtime(p)))
 				except OSError:
 					pass
 	out.sort(key=lambda s: -s[3])
+	_state['otherSaves'] = others
 	return out
 
 
@@ -751,6 +793,14 @@ def _loadPage(screen, W, H):
 	screen.setLabel('MenuLoadHeader', 'Background', u'<font=3b>' + _t('TXT_KEY_MAIN_MENU_LOAD_GAME_TITLE', u'Load Game') + u'</font>',
 		1 << 2, W / 2, y + 18, 0, _cpe.FontTypes.TITLE_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	_state['saves'] = _saves()
+	# (those left out: said beside the title, so that none seems lost)
+	if _state.get('otherSaves'):
+		if _state.get('game'):
+			note = _own(u'%d saved games of another game not listed', u"%d parties d'un autre jeu non list\xe9es") % _state['otherSaves']
+		else:
+			note = _own(u'%d saved games of mods not listed', u'%d parties de mods non list\xe9es') % _state['otherSaves']
+		screen.setLabel('MenuLoadOthers', 'Background', u'<font=1><color=182,172,150>' + note + u'</color></font>', 1 << 1, x + w - 24, y + 24, 0,
+			_cpe.FontTypes.GAME_FONT, _cpe.WidgetTypes.WIDGET_GENERAL, -1, -1)
 	screen.addTableControlGFC('MenuSaves', 3, x + 24, y + 56, w - 48, h - 140, True, True, 24, 24, _cpe.TableStyles.TABLE_STYLE_STANDARD)
 	screen.setTableColumnHeader('MenuSaves', 0, _t('TXT_KEY_MAIN_MENU_LOADSAVE_FILE_NAME', u'Filename'), w - 48 - 160 - 190)
 	screen.setTableColumnHeader('MenuSaves', 1, u'', 160)
