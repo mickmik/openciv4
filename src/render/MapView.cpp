@@ -2849,8 +2849,11 @@ float4 PSWater(WaterOut i) : SV_Target
 		// A model of the snapshot standing at a point, animated when it has an idle animation.
 		// Draped: its heights over the terrain under each of its points, as roads are (a land
 		// resource: its fields would sink under the slope of a hill beside it). Not a model with
-		// skinned figures (cows, horses, deer): they stand upright.
-		void addDecor(int index, Vec3 at, float yaw, uint32_t h, int state = 0, bool draped = false)
+		// skinned figures (cows, horses, deer): they stand upright. On a water plot it stands on the
+		// water, at the level of the original's plot point there, not on the sea floor: the models
+		// of the sea (fishing boats, whales, fish, C2C's islands) are made with the water's surface
+		// at 0, and sank by the water's depth.
+		void addDecor(int index, Vec3 at, float yaw, uint32_t h, int state = 0, bool draped = false, bool onWater = false)
 		{
 			if (index < 0 || size_t(index) >= map.models.size())
 				return;
@@ -2861,7 +2864,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			if (std::ranges::any_of(lm->model.items, [](const scene::DrawItem& item) { return item.skinned; }))
 				draped = false;
 			const float groundZ = ground(at.x, at.y);
-			at.z = draped ? 4.0f : groundZ; // (draped: a little over it: low leaves, a wheat field's, are not lost in the terrain's bumps)
+			at.z = draped ? 4.0f : onWater ? std::max(groundZ, kWaterLevel) : groundZ; // (draped: a little over it: low leaves, a wheat field's, are not lost in the terrain's bumps)
 			const anim::Sequence* sequence = state >= 1 && state <= 3 && lm->states[state - 1] ? &*lm->states[state - 1] : nullptr;
 			if (draped && !lm->idle && !sequence)
 			{
@@ -2896,7 +2899,7 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		// What the plot LSystem lays out on a plot: models standing, and nodes of models (a
 		// farm's crops) laid on the ground, each over the one before it.
-		void addLayout(const std::vector<PlotPiece>& pieces, Vec3 center, uint32_t h, int state = 0)
+		void addLayout(const std::vector<PlotPiece>& pieces, Vec3 center, uint32_t h, int state = 0, bool onWater = false)
 		{
 			float lift = 0.5f;
 			for (const PlotPiece& piece : pieces)
@@ -2906,7 +2909,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					layoutCuts.push_back({ at, piece.cut * S() });
 				if (piece.node.empty())
 				{
-					addDecor(piece.model, at, piece.yaw, h++, state);
+					addDecor(piece.model, at, piece.yaw, h++, state, false, onWater);
 					continue;
 				}
 				if (piece.model < 0 || size_t(piece.model) >= map.models.size())
@@ -2925,7 +2928,8 @@ float4 PSWater(WaterOut i) : SV_Target
 				{
 					// (a house of a city file: stands on the ground, as the city's own houses)
 					const Vec3 middle = part->bounds.center();
-					decor.push_back(placeStatic(lm, placement({ at.x, at.y, ground(at.x, at.y) }, piece.yaw, art.scale),
+					const float z = onWater ? std::max(ground(at.x, at.y), kWaterLevel) : ground(at.x, at.y);
+					decor.push_back(placeStatic(lm, placement({ at.x, at.y, z }, piece.yaw, art.scale),
 						translation({ -middle.x, -middle.y, 0 }), &part->visible, &part->bounds));
 					continue;
 				}
@@ -3223,11 +3227,11 @@ float4 PSWater(WaterOut i) : SV_Target
 					if (p.route >= 0)
 						addRoute(x, y, p);
 					if (p.layout >= 0 && size_t(p.layout) < map.plotLayouts.size())
-						addLayout(map.plotLayouts[size_t(p.layout)], center, hash(x, y, 7), p.improvementState);
+						addLayout(map.plotLayouts[size_t(p.layout)], center, hash(x, y, 7), p.improvementState, p.water);
 					else if (p.improvement >= 0 && size_t(p.improvement) < map.improvements.size())
-						addDecor(map.improvements[size_t(p.improvement)], center, 0, hash(x, y, 7), p.improvementState);
+						addDecor(map.improvements[size_t(p.improvement)], center, 0, hash(x, y, 7), p.improvementState, false, p.water);
 					if (p.bonus >= 0 && size_t(p.bonus) < map.bonuses.size())
-						addDecor(map.bonuses[size_t(p.bonus)], center, 0, hash(x, y, 8), p.bonusState, !p.water);
+						addDecor(map.bonuses[size_t(p.bonus)], center, 0, hash(x, y, 8), p.bonusState, !p.water, p.water);
 				}
 			addBridges();
 		}
