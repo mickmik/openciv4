@@ -5,6 +5,7 @@
 // FreeType elsewhere (FontFreeType.cpp).
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <utility>
@@ -19,6 +20,10 @@ namespace oc4::render
 		~Fonts();
 		Fonts(const Fonts&) = delete;
 		Fonts& operator=(const Fonts&) = delete;
+
+		// A folder of fonts of the game's own (a mod's theme's), looked into before the system's.
+		// FreeType only: with DirectWrite the fonts are the system's.
+		void addFolder(const std::filesystem::path& folder);
 
 		// A face of the family (or a default one when it is missing); faces are numbered from 0.
 		int face(const std::wstring& family, bool bold, bool italic);

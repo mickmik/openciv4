@@ -194,6 +194,7 @@ namespace oc4::host
 		// one (looked for once), whose redraw() runs after each redraw of the main interface.
 		int m_modInterface = -1; // (-1 not looked for yet, 0 none, 1 there)
 		void redrawModInterface();
+		void updateModScreens();
 		std::chrono::steady_clock::time_point m_lastUpdate; // when the screens were last updated
 		std::chrono::steady_clock::time_point m_nextMainUpdate; // when the main interface's next update is due
 		bool m_diploActive = false;

@@ -97,6 +97,8 @@ namespace oc4::render
 			// The game's interface theme: the screens' and the popups' look, the text's face.
 			if (theme.load(assets.layerRoots(), themeName))
 			{
+				if (const std::filesystem::path fonts = theme.fonts(); !fonts.empty())
+					overlay->addFontFolder(fonts);
 				std::array<float, 5> sizes{};
 				for (int i = 0; i < 5; ++i)
 					sizes[size_t(i)] = theme.font(i).size;

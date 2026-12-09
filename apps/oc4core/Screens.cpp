@@ -886,6 +886,27 @@ if _walls:
 		}
 	}
 
+	// The same module may add to the game's other screens: its update(shown) runs four times a
+	// second, as the main interface's own update, with the screens that are up (their numbers,
+	// CvScreenEnums). What it adds to one of them it can add again after the screen's script has
+	// drawn it anew. An error in it is told once, and the module is not called again.
+	void Screens::updateModScreens()
+	{
+		if (m_modInterface <= 0)
+			return;
+		try
+		{
+			py::module_ mod = py::module_::import("OC4ModInterface");
+			if (py::hasattr(mod, "update"))
+				mod.attr("update")(py::module_::import("oc4screens").attr("shownScreens")());
+		}
+		catch (py::error_already_set& e)
+		{
+			printPythonError(e);
+			m_modInterface = 0;
+		}
+	}
+
 	namespace
 	{
 		NewGameSettings readNewGame(const py::dict& d); // (below)
@@ -1408,6 +1429,7 @@ if _walls:
 				CvWString timer;
 				CvGameTextMgr::GetInstance().getTurnTimerText(timer);
 				screens.attr("setTurnTimer")(m_mainId, wide(std::wstring(timer.GetCString())));
+				updateModScreens();
 			}
 			// The turn log, as the game core asks for it.
 			switch (ui.turnLogRequest.exchange(Interface::TurnLog::None))

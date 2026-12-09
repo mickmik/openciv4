@@ -3,6 +3,9 @@
 #include "render/Overlay.h"
 #include "core/FileUtil.h"
 
+#include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_surface.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -254,6 +257,46 @@ namespace oc4::render
 				}
 			}
 			return true;
+		}
+
+		// ---------------------------------------------------------------- PNG pictures
+
+		// A mod's own pictures may be PNG files (the game's are all TGA): told by their first bytes,
+		// whatever the name the theme gives them.
+		bool isPng(const std::vector<char>& data)
+		{
+			static constexpr unsigned char kSignature[] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+			return data.size() >= sizeof(kSignature) && std::memcmp(data.data(), kSignature, sizeof(kSignature)) == 0;
+		}
+
+		// A PNG into premultiplied BGRA top-down, as readTga gives a TGA.
+		bool readPng(const std::vector<char>& data, std::vector<uint8_t>& bgra, uint32_t& width, uint32_t& height)
+		{
+			SDL_IOStream* io = SDL_IOFromConstMem(data.data(), data.size());
+			SDL_Surface* read = io ? SDL_LoadPNG_IO(io, true) : nullptr;
+			SDL_Surface* s = read ? SDL_ConvertSurface(read, SDL_PIXELFORMAT_BGRA32) : nullptr;
+			if (read)
+				SDL_DestroySurface(read);
+			if (!s)
+				return false;
+			width = uint32_t(s->w);
+			height = uint32_t(s->h);
+			bgra.resize(size_t(width) * height * 4);
+			for (uint32_t y = 0; y < height; ++y)
+			{
+				const uint8_t* src = static_cast<const uint8_t*>(s->pixels) + size_t(y) * size_t(s->pitch);
+				uint8_t* dst = &bgra[size_t(y) * width * 4];
+				for (uint32_t x = 0; x < width; ++x, src += 4, dst += 4)
+				{
+					const uint32_t a = src[3];
+					dst[0] = uint8_t(src[0] * a / 255);
+					dst[1] = uint8_t(src[1] * a / 255);
+					dst[2] = uint8_t(src[2] * a / 255);
+					dst[3] = uint8_t(a);
+				}
+			}
+			SDL_DestroySurface(s);
+			return width > 0 && height > 0;
 		}
 
 		// The enums the scripts pass for styles, by their names, as the theme has them.
@@ -680,7 +723,7 @@ namespace oc4::render
 						continue;
 					const std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 					auto pic = std::make_unique<Picture>();
-					if (readTga(data, pic->bgra, pic->width, pic->height))
+					if (isPng(data) ? readPng(data, pic->bgra, pic->width, pic->height) : readTga(data, pic->bgra, pic->width, pic->height))
 						p = std::move(pic);
 					else
 						problem("theme picture " + path + " not readable");
@@ -921,6 +964,13 @@ namespace oc4::render
 	}
 
 	std::filesystem::path Theme::file() const { return m->base; }
+
+	std::filesystem::path Theme::fonts() const
+	{
+		std::error_code ec;
+		const fs::path folder = m->base / "Resource" / "Fonts";
+		return m->loaded && fs::is_directory(folder, ec) ? folder : fs::path();
+	}
 
 	bool Theme::loaded() const { return m->loaded; }
 	const std::vector<std::string>& Theme::problems() const { return m->problems; }
