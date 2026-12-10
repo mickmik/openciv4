@@ -31,7 +31,7 @@
 // opens it, Esc closes it), or with --own-interface the window's simple one.
 // --keys are typed in on your turns then (letters and Space as keys, '^', '@' and '+' before
 // one hold Ctrl, Alt and Shift, '>' ends the turn, '~' is Esc, "(x,y)" right clicks that plot,
-// "[x,y]" left clicks it, "%u", "%d", "%l", "%r", "%e", "%t" and "%b" type an arrow, Return, Tab or Backspace into the window ("^%l" with Ctrl held, as a game hotkey), "<x,y>" clicks that pixel of the window (a figure there: its unit), "#n" picks the n-th button of the popup up (OK if it has none), a
+// "[x,y]" left clicks it ("@(x,y)", "@[x,y]" with Alt held: all the plot's units), "%u", "%d", "%l", "%r", "%e", "%t" and "%b" type an arrow, Return, Tab or Backspace into the window ("^%l" with Ctrl held, as a game hotkey), "<x,y>" clicks that pixel of the window (a figure there: its unit), "#n" picks the n-th button of the popup up (OK if it has none), a
 // popup nothing answers gets its first, 'text' goes into its next edit box, "{Name}" or
 // "{Name/part}" clicks the interface's widget so named, "^{Name}" with Ctrl held, "?{Name}" rests
 // the mouse on it); with
@@ -1363,8 +1363,10 @@ namespace
 					// asked with the camera on the city, not on the next unit; nor while the option keeps
 					// the attacker; nor while a city's screen is up: the next unit would take the
 					// selection and close it, as when the turn's "what to build" popup is answered with
-					// Examine City. It comes once the screen is left, after the question the city asks again.)
-					if (ui.getCycleSelectionCounter() > 0 && !ui.isDiploOrPopupWaiting() && !keptAttacker && !ui.isCityScreenUp())
+					// Examine City. It comes once the screen is left, after the question the city asks again.
+					// Nor while a stack attack's battles play, after the fact: the camera stays on them.)
+					if (ui.getCycleSelectionCounter() > 0 && !ui.isDiploOrPopupWaiting() && !keptAttacker && !ui.isCityScreenUp() &&
+						!host::Entities::replaying())
 					{
 						ui.changeCycleSelectionCounter(-1);
 						if (ui.getCycleSelectionCounter() == 0)
@@ -1533,11 +1535,15 @@ namespace
 						script.erase(0, std::min(script.find_first_not_of("0123456789", 1), script.size()));
 					}
 				}
-				else if (const size_t close = script.find_first_of(")]"); (script.front() == '(' || script.front() == '[') && close != std::string::npos &&
-					std::sscanf(script.c_str() + 1, "%d,%d", &click.x, &click.y) == 2)
+				else if (const size_t close = script.find_first_of(")]"), held = script.front() == '@' && script.size() > 1 ? 1 : 0;
+						 (script[held] == '(' || script[held] == '[') && close != std::string::npos &&
+						 std::sscanf(script.c_str() + held + 1, "%d,%d", &click.x, &click.y) == 2)
 				{
-					click.right = script.front() == '(';
+					// ("@(x,y)", "@[x,y]": with Alt held, all the plot's units)
+					click.right = script[held] == '(';
+					click.alt = held == 1;
 					clicks.push_back(click);
+					click.alt = false;
 					script.erase(0, close + 1);
 				}
 				else if (int px = 0, py = 0; script.front() == '<' && script.find('>') != std::string::npos && std::sscanf(script.c_str() + 1, "%d,%d", &px, &py) == 2)

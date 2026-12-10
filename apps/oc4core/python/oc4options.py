@@ -48,7 +48,7 @@ _profile = {
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 2, 'uiScale': 0,
 	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 2, 'foam': 2, 'waves': 2,
 	'speakers': '', 'musicPath': '', 'voice': False,
-	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True,
+	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True, 'stackBattles': True,
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
 
@@ -101,7 +101,7 @@ def _load():
 					_profile['nosound'][parts[1]] = value == '1'
 				elif parts[0] in ('graphic', 'player'):
 					_profile[parts[0]][int(parts[1])] = value == '1'
-				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
+				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'stackBattles'):
 					_profile[parts[0]] = value == '1'
 				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 					_profile[parts[0]] = int(value)
@@ -125,7 +125,7 @@ def _save():
 	lines = []
 	for key in ('name', 'speakers', 'musicPath'):
 		lines.append('%s=%s' % (key, _profile[key]))
-	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech'):
+	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'stackBattles'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 		lines.append('%s=%d' % (key, _profile[key]))
@@ -180,6 +180,7 @@ def _applyGraphics():
 		oc4host.set_auto_end_turn(_profile['autoEndTurn'])
 		oc4host.set_edge_scroll(_profile['edgeScroll'])
 		oc4host.set_keep_attacker(_profile['keepAttacker'])
+		oc4host.set_stack_battles(_profile['stackBattles'])
 	except Exception:
 		pass
 	oc4screens.setWideTech(_profile['wideTech'])
@@ -306,6 +307,30 @@ def _keepAttackerOn():
 		return bool(oc4host.keep_attacker())
 	except Exception:
 		return _profile['keepAttacker']
+
+
+# A stack attack's battles shown (openciv4's own option, on by default: with Stack Attack the
+# original fights a group's battles at once and shows none of them): its check box under the
+# camera's.
+STACK_BATTLES_CHECKBOX = 'Oc4StackBattlesCheckBox'
+
+
+def handleStackBattlesClicked(args):
+	on = bool(args[0])
+	_profile['stackBattles'] = on
+	_save()
+	try:
+		oc4host.set_stack_battles(on)
+	except Exception:
+		pass
+	return 1
+
+
+def _stackBattlesOn():
+	try:
+		return bool(oc4host.stack_battles())
+	except Exception:
+		return _profile['stackBattles']
 
 
 # The effects' pull downs on the graphics tab: kept in the profile and taken at once.
@@ -611,6 +636,11 @@ class CyGTabCtrl(object):
 			self.setToolTip(KEEP_ATTACKER_CHECKBOX, u'After your unit attacks, the camera stays on it and it stays selected until you '
 				u'click or press a key, so you see how the battle ended. Off, as in the original game, the next unit that needs '
 				u'orders is selected and the camera goes to it as soon as the battle is over.')
+			self.attachCheckBox('GameVBox2', STACK_BATTLES_CHECKBOX, u'Show the battles of a stack attack', 'oc4options', 'handleStackBattlesClicked',
+				STACK_BATTLES_CHECKBOX, _stackBattlesOn())
+			self.setToolTip(STACK_BATTLES_CHECKBOX, u'With Stack Attack, a group fights all its battles at once. On, you then see '
+				u'them one after another, though they are already decided and the game has gone on. Off, as in the original '
+				u'game, none of them is shown.')
 			self.attachCheckBox('GameVBox2', WIDE_TECH_CHECKBOX, u'Technology advisor as wide as the window', 'oc4options', 'handleWideTechClicked',
 				WIDE_TECH_CHECKBOX, _profile['wideTech'])
 			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
