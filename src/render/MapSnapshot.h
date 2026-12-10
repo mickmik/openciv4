@@ -245,6 +245,7 @@ namespace oc4::render
 	{
 		uint64_t serial = 0;  // each battle its own
 		float elapsed = 0;    // seconds since it began, when captured
+		float speed = 1;      // how fast it plays (one played after the fact: faster)
 		int slices = 0;
 		int attackerX = 0, attackerY = 0, defenderX = 0, defenderY = 0;
 		std::vector<BattleRoundView> rounds;

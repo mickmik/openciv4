@@ -154,6 +154,12 @@ namespace oc4::host
 		};
 		std::unordered_map<uint64_t, KnownCity> m_cities;
 		size_t m_captures = 0;
+		// While a stack attack's battles play, after the fact (Entities::replayPlots): the game has
+		// gone on, and a city the last of them took is another's already, or gone. Until they are
+		// over a city of their plots stays as it was (by plot), and so do the borders (each
+		// plot's owner, as last captured before them).
+		std::unordered_map<int, render::CityView> m_heldCities;
+		std::vector<int16_t> m_heldOwners;
 		// The units walking, until their walk is over at the latest: one walking into a plot where
 		// another stands for the stack is drawn until then too.
 		std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> m_walking;

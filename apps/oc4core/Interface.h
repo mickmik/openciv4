@@ -420,6 +420,8 @@ namespace oc4::host
 			float alpha = 1;
 		};
 		std::vector<ShownMessage> shownMessages() const;
+		// (each frame: those a stack attack's battles held, shown once their battle has played)
+		void releaseHeldMessages();
 		std::vector<uint32_t> minimapTerrainColors;
 
 	private:
@@ -433,6 +435,16 @@ namespace oc4::host
 		};
 		mutable std::mutex m_shownMutex;
 		std::deque<Shown> m_shown;
+		// What the game tells of a stack attack's battle is told when the battle has played, after
+		// the fact (Entities::replaysOver): its text and its sound, kept until then.
+		struct Held
+		{
+			uint64_t after = 0;
+			std::wstring text;
+			int seconds = 0;
+			std::string sound;
+		};
+		std::deque<Held> m_held;
 		mutable std::vector<unsigned char> m_minimapBase;
 		bool selected(const CvUnit* pUnit) const;
 
@@ -528,9 +540,22 @@ namespace oc4::host
 			// A unit that cannot defend gives itself up (MISSION_SURRENDER: a worker or a settler alone,
 			// captured or killed): no rounds; the attacker steps up, it surrenders and fades out.
 			bool surrender = false;
+			float speed = 1; // how fast it plays (a stack attack's, played after the fact: faster)
 			std::chrono::steady_clock::time_point start;
 		};
 		static std::vector<Battle> battles(); // those still on (any thread)
+
+		// A unit's action the game shows (a mission's animation, AddMission: pillaging,
+		// bombarding, a ranged or an air strike, ...): the mission, the plot it aims at, the
+		// effect its entity event sets off there (CIV4EffectInfos type), since when, how long.
+		struct Action
+		{
+			IDInfo unit;
+			int mission = -1, targetX = -1, targetY = -1;
+			std::string effect;
+			float seconds = 1;
+			std::chrono::steady_clock::time_point start;
+		};
 
 		// A stack attack's battles. With the Stack Attack option the game resolves a group's battles
 		// at once and shows none (CvSelectionGroup::groupAttack's bQuick: no CvBattleDefinition
@@ -539,7 +564,9 @@ namespace oc4::host
 		// units' damage told it (NotifyEntity's MISSION_DAMAGE, a blow at a time), its two units kept
 		// as they were when it ended. The game is not held and is asked nothing more: it has gone
 		// on. Its rounds are laid out here, as CvUnit::planBattle lays a shown battle's out but
-		// without the game's random numbers, which a battle not shown never draws.
+		// without the game's random numbers, which a battle not shown never draws. They play faster
+		// than a battle shown, and a click on the map passes them; until they are over a city they
+		// took stays as it was, and what the game tells or asks of them waits.
 		struct Ghost
 		{
 			int x = 0, y = 0, owner = -1, shownOwner = -1, direction = 4;
@@ -550,18 +577,34 @@ namespace oc4::host
 			float health = 1; // before the battle
 			bool air = false, siegeTower = false;
 		};
+		// A group of planes strikes the same way (CvUnit::updateAirStrike's bQuick: no mission comes):
+		// each strike is flown after the fact too, by the plane itself, one after another.
 		struct Replay
 		{
 			Battle battle; // (its start: when it began to play)
 			Ghost unit[2]; // attacker, defender
 			bool started = false;
+			bool air = false; // a plane's strike: its action, no battle
+			Action strike;
+			int turn = -1, slice = -1; // the game's update it was fought in
 		};
 		void RemoveUnitFromBattle(CvUnit* pUnit) override;
-		// The one playing, the next begun when it is over (any thread); none: nullopt.
+		// The battle playing, the next begun when it is over (any thread); none, or a plane's
+		// strike (which actions() gives): nullopt.
 		static std::optional<Replay> replay();
 		// Whether one plays: the next unit that waits for orders is not chosen meanwhile, which
-		// would take the camera away from them, as a shown battle holds its group.
+		// would take the camera away from them, as a shown battle holds its group; nor does the game
+		// ask what comes of them (a city taken: keep it or raze it) or tell it (their messages).
 		static bool replaying();
+		// The player has seen enough: those playing and waiting are dropped.
+		static void skipReplays();
+		// The last one waiting (0: none), and whether it and those before it are over: what the
+		// game tells of a battle is shown when the battle has played.
+		static uint64_t lastReplay();
+		static bool replaysOver(uint64_t serial);
+		// The defenders' plots of those playing and waiting: a city taken there, and the borders,
+		// stay as they were until the battles are over.
+		static std::vector<std::pair<int, int>> replayPlots();
 		static void setStackBattles(bool on);
 		static bool stackBattles();
 
@@ -574,17 +617,6 @@ namespace oc4::host
 			std::chrono::steady_clock::time_point at;
 		};
 		static std::vector<Founding> foundings();
-		// A unit's action the game shows (a mission's animation, AddMission: pillaging,
-		// bombarding, a ranged or an air strike, ...): the mission, the plot it aims at, the
-		// effect its entity event sets off there (CIV4EffectInfos type), since when, how long.
-		struct Action
-		{
-			IDInfo unit;
-			int mission = -1, targetX = -1, targetY = -1;
-			std::string effect;
-			float seconds = 1;
-			std::chrono::steady_clock::time_point start;
-		};
 		static std::vector<Action> actions();
 		// While one is on the game is updated once a battle slice, as its animation goes:
 		// true while it is not yet time for the next update (false: go, counted).

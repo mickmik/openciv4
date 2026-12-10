@@ -1472,6 +1472,7 @@ namespace
 				changed = true;
 			}
 			auto clicks = window.takeClicks();
+			ui.releaseHeldMessages();
 			// (a scripted game answers what it does not expect with the popup's first button)
 			if (!script.empty() && script.front() != '#' && script.front() != '\'' && script.front() != '%' && ui.shownPopup() && Clock::now() - typed > std::chrono::milliseconds(1500))
 				script.insert(0, "#0");
@@ -1659,6 +1660,13 @@ namespace
 				if (!plot)
 					continue;
 				changed = true;
+				// (a stack attack's battles play, after the fact: a click on the map passes them, and
+				// does nothing else)
+				if (host::Entities::replaying())
+				{
+					host::Entities::skipReplays();
+					continue;
+				}
 				// The gamepad's B pressed: out of an interface mode, else nothing selected any more.
 				if (click.clear)
 				{
@@ -1768,7 +1776,10 @@ namespace
 			}
 			for (const auto& key : window.takeKeys())
 			{
-				if (player.isTurnActive() || utility.diplomacy().active())
+				// (Esc or the space bar passes a stack attack's battles, played after the fact)
+				if ((key.key == render::key::Escape || key.key == render::key::Space) && host::Entities::replaying() && !ui.shownPopup())
+					host::Entities::skipReplays();
+				else if (player.isTurnActive() || utility.diplomacy().active())
 					press(key);
 				// (the Pause key of a multiplayer game whenever, as the original's)
 				else if (key.key == render::key::Pause && host::Net::get().active())

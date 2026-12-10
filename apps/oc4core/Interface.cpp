@@ -219,9 +219,35 @@ namespace oc4::host
 				pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows));
 		if (ePlayer != GC.getGame().getActivePlayer())
 			return;
+		// (of a stack attack's battle, played after the fact: told when it has played)
+		if (const uint64_t after = Entities::lastReplay())
+		{
+			std::lock_guard lock(m_shownMutex);
+			m_held.push_back({ after, szString.c_str(), iLength, pszSound ? pszSound : "" });
+			return;
+		}
 		show(szString.c_str(), iLength);
 		if (sounds && pszSound && *pszSound)
 			sounds->play(pszSound);
+	}
+
+	void Interface::releaseHeldMessages()
+	{
+		std::vector<Held> due;
+		{
+			std::lock_guard lock(m_shownMutex);
+			while (!m_held.empty() && Entities::replaysOver(m_held.front().after))
+			{
+				due.push_back(std::move(m_held.front()));
+				m_held.pop_front();
+			}
+		}
+		for (const Held& h : due)
+		{
+			show(h.text, h.seconds);
+			if (sounds && !h.sound.empty())
+				sounds->play(h.sound.c_str());
+		}
 	}
 
 	void Interface::doPing(int iX, int iY, PlayerTypes ePlayer)
@@ -258,6 +284,7 @@ namespace oc4::host
 	{
 		std::lock_guard lock(m_shownMutex);
 		m_shown.clear();
+		m_held.clear();
 	}
 
 	void Interface::show(const std::wstring& text, int seconds)
@@ -632,11 +659,14 @@ namespace oc4::host
 			int began[2]{};              // damage before it ...
 			bool known[2]{};             // ... if it is known
 			int first[2]{ -1, -1 }, second[2]{ -1, -1 }; // damage after its first and second blows (-1: none)
+			std::vector<std::pair<int, int>> blows; // each blow in order: the side struck, its damage after it
 		};
 		std::optional<Fight> g_fight;
 		// Each unit's damage when it last told its entity so (the game's thread's own).
 		std::unordered_map<const CvUnit*, int> g_damageKnown;
 		std::atomic<bool> g_stackBattles{ true };
+
+		void noteAirStrike(const CvUnit& struck);
 
 		// (true: its damage changed, or was not known)
 		bool noteBlow(const CvUnit& unit)
@@ -647,6 +677,9 @@ namespace oc4::host
 			g_damageKnown[&unit] = damage;
 			const bool changed = !before || *before != damage;
 			const CvUnit* other = unit.getCombatUnit();
+			// (struck outside a battle: by a plane of a group, perhaps)
+			if (!other && damage > before.value_or(0))
+				noteAirStrike(unit);
 			if (!other || !changed)
 				return changed;
 			const int side = unit.isAttacking() ? 0 : other->isAttacking() ? 1 : -1;
@@ -670,6 +703,7 @@ namespace oc4::host
 				f.first[side] = damage;
 			else if (f.second[side] < 0)
 				f.second[side] = damage;
+			f.blows.push_back({ side, damage });
 			return changed;
 		}
 	}
@@ -715,7 +749,7 @@ namespace oc4::host
 
 		std::chrono::steady_clock::time_point battleEnd(const Entities::Battle& b)
 		{
-			return b.start + std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds * float(b.slices)) + 500);
+			return b.start + std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds * float(b.slices) / std::max(b.speed, 0.1f)) + 500);
 		}
 	}
 
@@ -723,6 +757,158 @@ namespace oc4::host
 	{
 		std::mutex g_actionMutex;
 		std::vector<Entities::Action> g_actions;
+
+		// A mission a unit acts out: how (render::UnitView::action), where, the effect its entity
+		// event sets off there, how long (its mission time, in the game's updates).
+		Entities::Action actionOf(MissionTypes m, const CvUnit& unit, const CvPlot* target, float missionTime)
+		{
+			Entities::Action a;
+			a.unit = unit.getIDInfo();
+			a.mission = m == MISSION_PILLAGE ? 1 : m == MISSION_CAPTURED ? 3 : 2;
+			a.targetX = target ? target->getX() : unit.getX();
+			a.targetY = target ? target->getY() : unit.getY();
+			if (const int event = GC.getMissionInfo(m).getEntityEvent(); event >= 0 && event < GC.getNumEntityEventInfos())
+				if (const EffectTypes e = GC.getEntityEventInfo(EntityEventTypes(event)).getEffectType(0); e >= 0 && e < GC.getNumEffectInfos())
+					a.effect = GC.getEffectInfo(e).getType();
+			a.seconds = std::clamp(missionTime * render::kBattleSliceSeconds, 0.6f, 6.0f);
+			if (unit.getDomainType() == DOMAIN_AIR)
+				a.seconds = std::max(a.seconds, 3.0f); // (flown there and back: render::MapView's flight)
+			a.start = std::chrono::steady_clock::now();
+			return a;
+		}
+	}
+
+	namespace
+	{
+		// A stack attack's battles and a group of planes' strikes, played after the fact.
+		std::mutex g_replayMutex;
+		std::deque<Entities::Replay> g_replays;
+		// The active player's planes whose strike of this turn is shown, or is to be played (their
+		// ids; the game's thread's own).
+		std::set<int> g_strikers;
+		int g_strikersTurn = -1;
+
+		std::chrono::steady_clock::time_point replayEnd(const Entities::Replay& r)
+		{
+			if (r.air)
+				return r.strike.start + std::chrono::milliseconds(int(1000 * r.strike.seconds) + 200);
+			return r.battle.start + std::chrono::milliseconds(int(1000 * render::kBattleSliceSeconds * float(r.battle.slices) / std::max(r.battle.speed, 0.1f)) + 250);
+		}
+
+		// The one playing: the first, begun when the one before it is over. (g_replayMutex held)
+		Entities::Replay* playingReplay()
+		{
+			const auto now = std::chrono::steady_clock::now();
+			while (!g_replays.empty() && g_replays.front().started && now > replayEnd(g_replays.front()))
+				g_replays.pop_front();
+			if (g_replays.empty())
+				return nullptr;
+			Entities::Replay& playing = g_replays.front();
+			if (!playing.started)
+			{
+				// (the game has gone on, and the player waits for them: faster than a battle shown,
+				// and faster still while others wait behind it)
+				const float speed = g_replays.size() > 1 ? 2.0f : 1.5f;
+				playing.started = true;
+				playing.battle.start = playing.strike.start = now;
+				playing.battle.speed = speed;
+				if (playing.air)
+					playing.strike.seconds = std::max(playing.strike.seconds / speed, 1.5f);
+			}
+			return &playing;
+		}
+
+		void strikersOfTurn()
+		{
+			if (const int turn = GC.getGame().getGameTurn(); g_strikersTurn != turn)
+				g_strikers.clear(), g_strikersTurn = turn;
+		}
+
+		// A plane's mission the game shows itself: not to be played again after the fact.
+		void airShown(const CvUnit& plane)
+		{
+			if (plane.getOwner() != GC.getGame().getActivePlayer())
+				return;
+			strikersOfTurn();
+			g_strikers.insert(plane.getID());
+			const IDInfo id = plane.getIDInfo();
+			const int turn = GC.getGame().getGameTurn(), slice = GC.getGame().getTurnSlice();
+			std::lock_guard lock(g_replayMutex);
+			const size_t dropped = std::erase_if(g_replays, [&](const Entities::Replay& r) {
+				return r.air && r.strike.unit.eOwner == id.eOwner && r.strike.unit.iID == id.iID && r.turn == turn && r.slice == slice;
+			});
+			if (dropped && std::getenv("OC4_PLAY_LOG"))
+				std::printf("  (the game shows unit %d's strike itself)\n", id.iID);
+		}
+
+		// A unit struck outside a battle. A group of planes strikes at once and unseen
+		// (CvUnit::updateAirStrike's bQuick: CvUnit::airStrike damages the plot's defender, and those
+		// round it, and no mission comes): the active player's plane that did it has moved, has
+		// attacked, and looks at that plot (its recon plot, which the strike sets; asked of the
+		// game's Python: the DLL does not export them), and has not been seen doing it this turn.
+		// Its strike is flown after the fact, as the game shows a single plane's. (Not a missile's,
+		// gone with its strike.)
+		void noteAirStrike(const CvUnit& struck)
+		{
+			if (!g_stackBattles)
+				return;
+			CvGame& game = GC.getGame();
+			const PlayerTypes active = game.getActivePlayer();
+			const CvPlot* at = struck.plot();
+			if (active == NO_PLAYER || !at || struck.getTeam() == game.getActiveTeam() || !at->isActiveVisible(false))
+				return;
+			const CvPlayer& me = CvPlayerAI::getPlayerNonInl(active);
+			if (me.isOption(PLAYEROPTION_QUICK_ATTACK))
+				return;
+			strikersOfTurn();
+			std::vector<const CvUnit*> moved;
+			int iter = 0;
+			for (const CvUnit* u = me.firstUnit(&iter); u; u = me.nextUnit(&iter))
+				if (u->getDomainType() == DOMAIN_AIR && u->hasMoved() && !u->isFighting() && !u->isSuicide() && !g_strikers.contains(u->getID()))
+					moved.push_back(u);
+			if (moved.empty())
+				return;
+			const CvUnit* striker = nullptr;
+			try
+			{
+				const py::object player = py::module_::import("CvPythonExtensions").attr("CyGlobalContext")().attr("getPlayer")(int(active));
+				for (const CvUnit* u : moved)
+				{
+					const py::object unit = player.attr("getUnit")(u->getID());
+					if (!unit.attr("isMadeAttack")().cast<bool>())
+						continue;
+					const py::object recon = unit.attr("getReconPlot")();
+					if (recon.is_none() || recon.attr("isNone")().cast<bool>())
+						continue;
+					if (recon.attr("getX")().cast<int>() == at->getX() && recon.attr("getY")().cast<int>() == at->getY())
+					{
+						striker = u;
+						break;
+					}
+				}
+			}
+			catch (py::error_already_set& e)
+			{
+				std::fprintf(stderr, "[oc4core] air strike: %s\n", e.what());
+				return;
+			}
+			if (!striker)
+				return;
+			g_strikers.insert(striker->getID());
+			Entities::Replay replay;
+			replay.air = true;
+			replay.turn = game.getGameTurn(), replay.slice = game.getTurnSlice();
+			replay.strike = actionOf(MISSION_AIRSTRIKE, *striker, at, float(GC.getMissionInfo(MISSION_AIRSTRIKE).getTime()));
+			{
+				std::lock_guard lock(g_battleMutex);
+				replay.battle.serial = ++g_battleSerial;
+			}
+			if (std::getenv("OC4_PLAY_LOG"))
+				std::printf("  stack air strike %llu: unit %d at %d,%d on %d,%d, %.2fs\n", static_cast<unsigned long long>(replay.battle.serial),
+					striker->getID(), striker->getX(), striker->getY(), at->getX(), at->getY(), replay.strike.seconds);
+			std::lock_guard lock(g_replayMutex);
+			g_replays.push_back(std::move(replay));
+		}
 	}
 
 	namespace
@@ -747,9 +933,17 @@ namespace oc4::host
 	std::vector<Entities::Action> Entities::actions()
 	{
 		const auto now = std::chrono::steady_clock::now();
-		std::lock_guard lock(g_actionMutex);
-		std::erase_if(g_actions, [&](const Action& a) { return std::chrono::duration<float>(now - a.start).count() > a.seconds + 1; });
-		return g_actions;
+		std::vector<Action> out;
+		{
+			std::lock_guard lock(g_actionMutex);
+			std::erase_if(g_actions, [&](const Action& a) { return std::chrono::duration<float>(now - a.start).count() > a.seconds + 1; });
+			out = g_actions;
+		}
+		// (and the strike of a group's plane, played after the fact)
+		std::lock_guard lock(g_replayMutex);
+		if (const Replay* playing = playingReplay(); playing && playing->air)
+			out.push_back(playing->strike);
+		return out;
 	}
 
 	void Entities::AddMission(const CvMissionDefinition* pDefinition)
@@ -786,19 +980,9 @@ namespace oc4::host
 			const CvUnit* unit = pDefinition->getUnit(BATTLE_UNIT_ATTACKER);
 			if (!unit)
 				return;
-			Action a;
-			a.unit = unit->getIDInfo();
-			a.mission = m == MISSION_PILLAGE ? 1 : m == MISSION_CAPTURED ? 3 : 2; // (the way it acts: render::UnitView::action)
-			const CvPlot* target = pDefinition->getPlot();
-			a.targetX = target ? target->getX() : unit->getX();
-			a.targetY = target ? target->getY() : unit->getY();
-			if (const int event = GC.getMissionInfo(m).getEntityEvent(); event >= 0 && event < GC.getNumEntityEventInfos())
-				if (const EffectTypes e = GC.getEntityEventInfo(EntityEventTypes(event)).getEffectType(0); e >= 0 && e < GC.getNumEffectInfos())
-					a.effect = GC.getEffectInfo(e).getType();
-			a.seconds = std::clamp(pDefinition->getMissionTime() * render::kBattleSliceSeconds, 0.6f, 6.0f);
+			Action a = actionOf(m, *unit, pDefinition->getPlot(), pDefinition->getMissionTime());
 			if (unit->getDomainType() == DOMAIN_AIR)
-				a.seconds = std::max(a.seconds, 3.0f); // (flown there and back: render::MapView's flight)
-			a.start = std::chrono::steady_clock::now();
+				airShown(*unit);
 			if (std::getenv("OC4_PLAY_LOG"))
 				std::printf("  action %d of unit %d: %.2fs at %d,%d%s%s\n", a.mission, a.unit.iID, a.seconds, a.targetX, a.targetY, a.effect.empty() ? "" : ", ", a.effect.c_str());
 			// (a plane intercepted: the interceptor shoots at it over the plot it flies to, a SAM its
@@ -859,9 +1043,6 @@ namespace oc4::host
 
 	namespace
 	{
-		std::mutex g_replayMutex;
-		std::deque<Entities::Replay> g_replays;
-
 		void forgetDamage(const CvUnit* unit)
 		{
 			g_damageKnown.erase(unit);
@@ -879,34 +1060,42 @@ namespace oc4::host
 			return std::max(1, (size * (most - damage) + most / (size * 2 + 1)) / most);
 		}
 
-		// A battle's rounds from the figures each side began and ended with, as CvUnit::planBattle
-		// lays them out: two rounds or more; the loser's last figure falls in the last, its others
-		// before it, the winner's before the last two, each in a round picked at random; a round
-		// kills no more than the smaller side has figures, nor more of a side than the other has
-		// left to do it; a round more after four lay-outs that do not hold. (The random numbers are
-		// this engine's, not the game's; and the units' own wave sizes, not exported, are left out.)
-		std::vector<Entities::Battle::Round> planRounds(const int began[2], const int ended[2], bool ranged, uint64_t seed)
+		// A battle's rounds, as CvUnit::planBattle lays them out, from the figures each side began
+		// with and those it loses to the first strikes' blows (or in the whole of it, when both
+		// sides are ranged: then every round is) and after them. The first strikes' rounds first, then
+		// two or more; the loser's last figure falls in the last, those lost at range in a ranged
+		// round and the others in a later one (the winner's before the last two), each picked at
+		// random; a round kills no more than the smaller side has figures, nor more of a side than
+		// the other has left to do it; a round more after four lay-outs that do not hold. (The
+		// random numbers are this engine's, not the game's; and the units' own wave sizes, not
+		// exported, are left out.)
+		std::vector<Entities::Battle::Round> planRounds(const int began[2], const int rangedKilled[2], const int meleeKilled[2], int strikeRounds,
+			bool bothRanged, uint64_t seed)
 		{
 			using Round = Entities::Battle::Round;
 			std::mt19937 random{ uint32_t(seed * 2654435761u + 12345u) };
 			const auto pick = [&](int below) { return below <= 1 ? 0 : int(random() % uint32_t(below)); };
+			// (CvUnit::increaseBattleRounds: a ranged round when both are ranged, else a melee one)
+			int ranged = strikeRounds + (bothRanged ? 1 : 0), melee = bothRanged ? 0 : 1;
 			std::vector<Round> rounds;
-			for (int count = 2, tries = 0; count <= 40; ++tries)
+			for (int tries = 4; ranged + melee < 40; ++tries)
 			{
-				if (tries == 4)
-					++count, tries = 0;
-				rounds.assign(size_t(count), {});
+				if (tries >= 4)
+					++(bothRanged ? ranged : melee), tries = 0;
+				rounds.assign(size_t(ranged + melee), {});
 				for (int side = 0; side < 2; ++side)
 				{
-					int kill = std::max(began[side] - ended[side], 0);
-					const bool loser = ended[side] == 0;
-					if (loser && kill > 0)
-						++rounds.back().killed[side], --kill;
-					for (; kill > 0; --kill)
-						++rounds[size_t(pick(count - (loser ? 1 : 2)))].killed[side];
+					int far = std::max(rangedKilled[side], 0), near = std::max(meleeKilled[side], 0);
+					const bool loser = far + near > 0 && began[side] - far - near <= 0;
+					if (loser)
+						++rounds.back().killed[side], near > 0 ? --near : --far;
+					for (; far > 0; --far)
+						++rounds[size_t(pick(ranged))].killed[side];
+					for (; near > 0; --near)
+						++rounds[size_t(std::min(ranged + pick(melee - (loser ? 1 : 2)), ranged + melee - 1))].killed[side];
 					int alive = began[side];
-					for (Round& r : rounds)
-						r.ranged = ranged, alive -= r.killed[side], r.alive[side] = alive;
+					for (size_t r = 0; r < rounds.size(); ++r)
+						rounds[r].ranged = int(r) < ranged, alive -= rounds[r].killed[side], rounds[r].alive[side] = alive;
 				}
 				const bool holds = std::ranges::all_of(rounds, [](const Round& r) {
 					const int wave = std::min(r.alive[0] + r.killed[0], r.alive[1] + r.killed[1]);
@@ -917,10 +1106,36 @@ namespace oc4::host
 			}
 			// (none holds: all in one round)
 			Round all;
-			all.ranged = ranged;
+			all.ranged = bothRanged;
 			for (int side = 0; side < 2; ++side)
-				all.killed[side] = std::max(began[side] - ended[side], 0), all.alive[side] = ended[side];
+			{
+				all.killed[side] = std::max(rangedKilled[side], 0) + std::max(meleeKilled[side], 0);
+				all.alive[side] = std::max(began[side] - all.killed[side], 0);
+			}
 			return { all };
+		}
+
+		// The most first strikes a unit can have over the other in their battle (CvUnit::setCombatUnit:
+		// its own and as many of its chances as the game drew, none against one immune to them; the
+		// other's own taken off). The number drawn is told nowhere, and none of this is exported:
+		// asked of the game's Python.
+		int firstStrikesOver(const CvUnit& unit, const CvUnit& other)
+		{
+			try
+			{
+				const py::object gc = py::module_::import("CvPythonExtensions").attr("CyGlobalContext")();
+				const auto of = [&](const CvUnit& u) { return gc.attr("getPlayer")(int(u.getOwner())).attr("getUnit")(u.getID()); };
+				const py::object mine = of(unit), theirs = of(other);
+				const int most = theirs.attr("immuneToFirstStrikes")().cast<bool>() ? 0
+					: mine.attr("firstStrikes")().cast<int>() + mine.attr("chanceFirstStrikes")().cast<int>();
+				const int least = mine.attr("immuneToFirstStrikes")().cast<bool>() ? 0 : theirs.attr("firstStrikes")().cast<int>();
+				return std::max(most - least, 0);
+			}
+			catch (py::error_already_set& e)
+			{
+				std::fprintf(stderr, "[oc4core] first strikes: %s\n", e.what());
+				return 0;
+			}
 		}
 
 		Entities::Ghost ghostOf(const CvUnit& unit, float health)
@@ -1000,7 +1215,35 @@ namespace oc4::host
 		}
 		else
 		{
-			b.rounds = planRounds(began, ended, attacker->isRanged() && defender->isRanged(), b.serial);
+			// The first strikes that hit (CvUnit::resolveCombat counts a ranged unit's: its blows
+			// while it has first strikes left, the other none; no blow tells so): the battle's
+			// first blows, all on the same side, as many as the striker can have had over it. With
+			// chances of first strikes, one that did not come through may be counted.
+			const bool bothRanged = attacker->isRanged() && defender->isRanged();
+			int struck = -1, lead = 0;
+			for (const auto& [side, damage] : fight.blows)
+			{
+				if (struck < 0)
+					struck = side;
+				if (side != struck)
+					break;
+				++lead;
+			}
+			const int strikes = lead > 0 && fight.unit[1 - struck]->isRanged() ? std::min(lead, firstStrikesOver(*fight.unit[1 - struck], *fight.unit[struck])) : 0;
+			// (the figures lost at range: to the first strikes; all of them, when both are ranged)
+			int rangedKilled[2]{}, meleeKilled[2]{};
+			for (int side = 0; side < 2; ++side)
+			{
+				const int lost = std::max(began[side] - ended[side], 0);
+				if (bothRanged)
+					rangedKilled[side] = lost;
+				else if (strikes > 0 && side == struck)
+					rangedKilled[side] = std::clamp(began[side] - figuresAlive(*fight.unit[side], fight.blows[size_t(strikes) - 1].second), 0, lost);
+				meleeKilled[side] = lost - rangedKilled[side];
+			}
+			if (strikes > 0)
+				b.firstStrikes[1 - struck] = strikes;
+			b.rounds = planRounds(began, rangedKilled, meleeKilled, strikes > 0 ? std::max(strikes, rangedKilled[struck] / strikes) : 0, bothRanged, b.serial);
 			// (CvUnit::planBattle's length: 4 updates to set up, 6 a round, 4 to end, 6 more with a
 			// siege tower or when a great general's unit falls)
 			const bool general = (attacker->getLeaderUnitType() != NO_UNIT && ended[0] == 0) || (defender->getLeaderUnitType() != NO_UNIT && ended[1] == 0);
@@ -1008,44 +1251,65 @@ namespace oc4::host
 		}
 		if (std::getenv("OC4_PLAY_LOG"))
 		{
-			std::printf("  stack battle %llu: unit %d at %d,%d on unit %d at %d,%d, figures %d>%d / %d>%d, %zu rounds, %d slices%s\n",
+			std::printf("  stack battle %llu: unit %d at %d,%d on unit %d at %d,%d, figures %d>%d / %d>%d, %zu rounds, %d slices, first strikes %d/%d%s\n",
 				static_cast<unsigned long long>(b.serial), b.attacker.iID, b.attackerX, b.attackerY, b.defender.iID, b.defenderX, b.defenderY,
-				began[0], ended[0], began[1], ended[1], b.rounds.size(), b.slices, b.surrender ? " (surrender)" : "");
+				began[0], ended[0], began[1], ended[1], b.rounds.size(), b.slices, b.firstStrikes[0], b.firstStrikes[1], b.surrender ? " (surrender)" : "");
 			for (const Battle::Round& r : b.rounds)
 				std::printf("    round%s: killed %d/%d, alive %d/%d\n", r.ranged ? " (ranged)" : "", r.killed[0], r.killed[1], r.alive[0], r.alive[1]);
+			// (its blows in order: A, the attacker struck; D, the defender)
+			std::string blows;
+			for (const auto& [side, damage] : fight.blows)
+				blows += side == 0 ? 'A' : 'D';
+			std::printf("    blows: %s\n", blows.c_str());
 		}
+		replay.turn = fight.turn, replay.slice = fight.slice;
 		std::lock_guard lock(g_replayMutex);
 		g_replays.push_back(std::move(replay));
-	}
-
-	namespace
-	{
-		// The one playing: the first, begun when the one before it is over. (g_replayMutex held)
-		Entities::Replay* playingReplay()
-		{
-			const auto now = std::chrono::steady_clock::now();
-			while (!g_replays.empty() && g_replays.front().started && now > battleEnd(g_replays.front().battle))
-				g_replays.pop_front();
-			if (g_replays.empty())
-				return nullptr;
-			Entities::Replay& playing = g_replays.front();
-			if (!playing.started)
-				playing.started = true, playing.battle.start = now;
-			return &playing;
-		}
 	}
 
 	std::optional<Entities::Replay> Entities::replay()
 	{
 		std::lock_guard lock(g_replayMutex);
 		const Replay* playing = playingReplay();
-		return playing ? std::optional<Replay>(*playing) : std::nullopt;
+		return playing && !playing->air ? std::optional<Replay>(*playing) : std::nullopt;
 	}
 
 	bool Entities::replaying()
 	{
 		std::lock_guard lock(g_replayMutex);
 		return playingReplay() != nullptr;
+	}
+
+	void Entities::skipReplays()
+	{
+		std::lock_guard lock(g_replayMutex);
+		if (std::getenv("OC4_PLAY_LOG") && !g_replays.empty())
+			std::printf("  stack battles skipped: %zu\n", g_replays.size());
+		g_replays.clear();
+	}
+
+	uint64_t Entities::lastReplay()
+	{
+		// (asked while the game fights them: none is begun for it)
+		std::lock_guard lock(g_replayMutex);
+		return g_replays.empty() ? 0 : g_replays.back().battle.serial;
+	}
+
+	bool Entities::replaysOver(uint64_t serial)
+	{
+		std::lock_guard lock(g_replayMutex);
+		return !playingReplay() || g_replays.front().battle.serial > serial;
+	}
+
+	std::vector<std::pair<int, int>> Entities::replayPlots()
+	{
+		std::vector<std::pair<int, int>> plots;
+		std::lock_guard lock(g_replayMutex);
+		if (playingReplay())
+			for (const Replay& r : g_replays)
+				if (!r.air && std::ranges::find(plots, std::pair{ r.battle.defenderX, r.battle.defenderY }) == plots.end())
+					plots.push_back({ r.battle.defenderX, r.battle.defenderY });
+		return plots;
 	}
 
 	std::vector<Entities::Battle> Entities::battles()
@@ -1441,6 +1705,10 @@ namespace oc4::host
 			return;
 		}
 		auto next = std::ranges::find_if(m_queued, [&](const Queued& q) { return q.player == active; });
+		// (a stack attack's battles play, after the fact: what the game asks after them, a city
+		// taken to keep or to raze, waits for their end, as it comes after a battle shown)
+		if (Entities::replaying() && (next == m_queued.end() || !isMenu(next->info)))
+			return;
 		if (next == m_queued.end())
 		{
 			// (the city screen holds the next city's question until it is left, as the original's)
