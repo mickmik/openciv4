@@ -350,6 +350,9 @@ namespace oc4::render
 		// Anti-aliasing as the options choose it: 0 none, 1 two samples a pixel, 2 four, 3 eight
 		// (as many as the GPU takes); the most it takes, in the same steps.
 		void setAntiAliasing(int level);
+		// The map's 3D at this percentage of the window's pixels (50 to 100), stretched to it; the
+		// interface stays sharp.
+		void setRenderScale(int percent);
 		// The effects the options choose, each on its own: 0 none, 1 light, 2 normal, 3 strong.
 		// In this order: the shadows from the ground's sun (how dark they are), their detail (0 a
 		// map of 1024 texels a side, 1 of 2048), the corners' shade, and the water's own look: its

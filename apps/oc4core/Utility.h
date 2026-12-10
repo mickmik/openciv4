@@ -249,6 +249,9 @@ namespace oc4::host
 		// Anti-aliasing (the profile's: 0 none, 1 two samples a pixel, 2 four, 3 eight).
 		int antiAliasing() const { return m_antiAliasing; }
 		void setAntiAliasing(int level) { m_antiAliasing = level; }
+		// The map's 3D drawn at this percentage of the window's pixels (the profile's: 50 to 100).
+		int renderScale() const { return m_renderScale; }
+		void setRenderScale(int percent) { m_renderScale = percent; }
 		// The effects (the profile's, as MapWindow::setEffects takes them).
 		const std::array<int, 6>& effects() const { return m_effects; }
 		void setEffect(int effect, int level)
@@ -449,6 +452,7 @@ namespace oc4::host
 		std::vector<char> m_profileOptions; // empty: XML defaults
 		int m_uiScale = 0, m_forcedUiScale = -1;
 		int m_antiAliasing = 0;
+		int m_renderScale = 100;
 		std::array<int, 6> m_effects{ 2, 1, 2, 2, 2, 2 };
 		bool m_wasdPan = false, m_forcedWasdPan = false;
 		bool m_autoEndTurn = false, m_forcedAutoEndTurn = false;

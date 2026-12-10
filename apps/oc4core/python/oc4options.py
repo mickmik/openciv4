@@ -53,6 +53,7 @@ _profile = {
 	'buildingRealValues': True, # (C2C+)
 	'budgetHistory': True, # (C2C+)
 	'budgetAlertDrop': 20, # (C2C+; 0 = no alert)
+	'renderScale': 100, # (the map's 3D at this % of the window's pixels, 50 to 100)
 	'subduedAnimalsFortify': False, # (C2C+)
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
@@ -117,6 +118,8 @@ def _load():
 					_profile[parts[0]] = value == '1'
 				elif parts[0] == 'budgetAlertDrop':
 					_profile[parts[0]] = max(0, int(value))
+				elif parts[0] == 'renderScale':
+					_profile[parts[0]] = max(50, min(100, int(value)))
 				elif parts[0] in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 					_profile[parts[0]] = int(value)
 					seen.add(parts[0])
@@ -156,6 +159,7 @@ def _save():
 	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	lines.append('budgetAlertDrop=%d' % _profile['budgetAlertDrop'])
+	lines.append('renderScale=%d' % _profile['renderScale'])
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
 		lines.append('%s=%d' % (key, _profile[key]))
 	lines.append('effectsVersion=%d' % _EFFECTS_VERSION)
@@ -204,6 +208,7 @@ def _applyGraphics():
 			oc4host.set_graphic_option(int(i), bool(on))
 		oc4host.set_ui_scale(_profile['uiScale'])
 		oc4host.set_antialiasing(_profile['antiAliasing'])
+		oc4host.set_render_scale(_profile['renderScale'])
 		for i, key in enumerate(_EFFECTS):
 			oc4host.set_effect(i, _profile[key])
 		oc4host.set_wasd_pan(_profile['wasdPan'])
