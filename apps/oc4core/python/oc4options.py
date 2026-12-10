@@ -422,11 +422,9 @@ C2C_PLUS_FORM = 'Oc4C2CPlusForm'
 
 
 # C2C+: the bottom bar gets two tabs, Unit (the selected unit's buttons) and Journal (the messages of the
-# last turns, each line taking the camera where it happened), and the journal shows when no unit is selected;
-# journalAtTurnStart: each turn starts on the Journal tab (C2C's CvMainInterface.py asks bottomBarTabs() and
-# journalAtTurnStart()).
+# last turns, each line taking the camera where it happened), and the journal shows when no unit is selected
+# (C2C's CvMainInterface.py asks bottomBarTabs()).
 BAR_TABS_CHECKBOX = 'Oc4BarTabsCheckBox'
-JOURNAL_START_CHECKBOX = 'Oc4JournalStartCheckBox'
 
 
 def handleBarTabsClicked(args):
@@ -435,18 +433,15 @@ def handleBarTabsClicked(args):
 	return 1
 
 
-def handleJournalStartClicked(args):
-	_profile['journalAtTurnStart'] = bool(args[0])
-	_save()
-	return 1
-
 
 def bottomBarTabs():
 	return bool(_profile['bottomBarTabs'])
 
 
 def journalAtTurnStart():
-	return bool(_profile['bottomBarTabs'] and _profile['journalAtTurnStart'])
+	"""(no longer an option: a unit selected always shows its buttons; kept for older interface scripts)"""
+	return False
+
 
 
 def _isC2C():
@@ -825,14 +820,9 @@ class CyGTabCtrl(object):
 			self.setToolTip(BAR_TABS_CHECKBOX, u'The bar at the bottom of the screen gets two tabs, by the end-turn button. Unit: '
 				u'the selected unit\'s promotions and actions, as in C2C. Journal: the messages of the last turns, newest first, '
 				u'with topics to sort them (Near me, War, Science...); click a message to move the camera to where it happened. '
-				u'With no unit selected the journal shows by itself, and selecting a unit goes back to Unit. While the Unit tab '
+				u'With no unit selected the journal shows by itself; a unit selected, by you or by the game (the next one waiting for orders), goes back to Unit. While the Unit tab '
 				u'is open, Journal shows how many of this turn\'s messages you have not seen. The messages no longer show at the '
 				u'top left of the map (their places still flash). Off, the bar and the messages are as in C2C.')
-			self.attachCheckBox(box.name, JOURNAL_START_CHECKBOX, u'Start each turn on the journal', 'oc4options', 'handleJournalStartClicked',
-				JOURNAL_START_CHECKBOX, _profile['journalAtTurnStart'])
-			self.setToolTip(JOURNAL_START_CHECKBOX, u'Each of your turns starts on the Journal tab, even when a unit waits for orders, '
-				u'so you read what happened first. Click Unit, or select another unit, for its buttons. Off, the journal shows by '
-				u'itself only when no unit is selected. Needs Bottom bar tabs.')
 			self.attachHSeparator(form.name, 'Oc4C2CPlusExitSeparator')
 			row = self._node('hbox', form.name, 'Oc4C2CPlusLowerHBox')
 			row.flags.add('LAYOUT_HCENTER')
