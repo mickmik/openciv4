@@ -632,7 +632,7 @@ namespace
 						x = y = -1;
 					// (the text in the message's flash colour, as the original: "built by the
 					// citizens" green, a unit lost red; white where it has none)
-					if (m.alpha > 0)
+					if (m.alpha > 0 && utility.messageLines())
 						lines.push_back({ host::gameMarkup(m.text.c_str()), m.alpha, colorOf(m.flash.color, { 1, 1, 1 }), x, y, m.pinned, m.id });
 					// (its place on the map, flashed in its colour as the original does)
 					if (x < 0 || y < 0)
