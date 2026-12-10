@@ -826,7 +826,8 @@ class CyGTabCtrl(object):
 				u'the selected unit\'s promotions and actions, as in C2C. Journal: the messages of the last turns, newest first, '
 				u'with topics to sort them (Near me, War, Science...); click a message to move the camera to where it happened. '
 				u'With no unit selected the journal shows by itself, and selecting a unit goes back to Unit. While the Unit tab '
-				u'is open, Journal shows how many of this turn\'s messages you have not seen. Off, the bar is as in C2C.')
+				u'is open, Journal shows how many of this turn\'s messages you have not seen. The messages no longer show at the '
+				u'top left of the map (their places still flash). Off, the bar and the messages are as in C2C.')
 			self.attachCheckBox(box.name, JOURNAL_START_CHECKBOX, u'Start each turn on the journal', 'oc4options', 'handleJournalStartClicked',
 				JOURNAL_START_CHECKBOX, _profile['journalAtTurnStart'])
 			self.setToolTip(JOURNAL_START_CHECKBOX, u'Each of your turns starts on the Journal tab, even when a unit waits for orders, '
