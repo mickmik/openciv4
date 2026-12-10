@@ -1312,6 +1312,28 @@ namespace oc4::host
 						s.greatWall.push_back({ p->getX(), p->getY(), side });
 			}
 		}
+		// A stack attack's battles play, after the fact: a city of theirs, and the borders, as they were.
+		const auto heldPlots = Entities::replayPlots();
+		if (heldPlots.empty() || (!m_heldOwners.empty() && m_heldOwners.size() != size_t(s.width) * size_t(s.height)))
+			m_heldOwners.clear(), m_heldCities.clear();
+		if (!heldPlots.empty())
+		{
+			if (m_heldOwners.empty() && s.plots.size() == size_t(s.width) * size_t(s.height))
+				for (const render::PlotView& p : s.plots)
+					m_heldOwners.push_back(p.owner);
+			for (const auto& [x, y] : heldPlots)
+			{
+				const CvPlot* at = map.plot(x, y);
+				const CvCity* there = at ? at->getPlotCity() : nullptr;
+				const uint64_t key = there ? uint64_t(uint32_t(there->getOwner())) << 32 | uint32_t(there->getID()) : ~uint64_t(0);
+				for (const auto& [was, known] : m_cities)
+					if (known.view.x == x && known.view.y == y && was != key)
+						m_heldCities.try_emplace(x + y * s.width, known.view);
+			}
+			std::erase_if(m_heldCities, [&](const auto& h) {
+				return std::ranges::none_of(heldPlots, [&](const auto& p) { return p.first + p.second * s.width == h.first; });
+			});
+		}
 		s.plots.assign(size_t(s.width) * size_t(s.height), {});
 		s.units.clear();
 		const auto now = std::chrono::steady_clock::now();
@@ -1329,6 +1351,7 @@ namespace oc4::host
 			render::BattleView& v = s.battles.emplace_back();
 			v.serial = b.serial;
 			v.elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - b.start).count();
+			v.speed = b.speed;
 			v.slices = b.slices;
 			v.collateral = b.collateral;
 			v.surrender = b.surrender;
@@ -1411,6 +1434,8 @@ namespace oc4::host
 				// (the improvement's KFM: On, a worked plot's (the mine's cart and smoke, ...); NotWorked)
 				v.improvementState = uint8_t(shown == NO_IMPROVEMENT ? 0 : worked ? 3 : 2);
 				v.owner = int16_t(everything || active == NO_TEAM ? plot->getOwner() : plot->getRevealedOwner(active, false));
+				if (!m_heldOwners.empty())
+					v.owner = m_heldOwners[size_t(plot->getX()) + size_t(plot->getY()) * size_t(s.width)];
 				v.bonus = int16_t(everything || active == NO_TEAM ? plot->getBonusType() : plot->getBonusType(active));
 				v.route = int16_t(everything || active == NO_TEAM ? plot->getRouteType() : plot->getRevealedRouteType(active, false));
 				// (a resource drawn improved when the improvement on it trades it: the mine on iron;
@@ -1580,6 +1605,10 @@ namespace oc4::host
 				}
 			}
 
+			// (a city a stack attack's battle took, while its battles play: as it was)
+			const auto heldCity = m_heldCities.find(plot->getX() + plot->getY() * s.width);
+			if (heldCity != m_heldCities.end())
+				s.cities.push_back(heldCity->second);
 			if (CvCity* city = plot->getPlotCity())
 			{
 				KnownCity& known = m_cities[uint64_t(uint32_t(city->getOwner())) << 32 | uint32_t(city->getID())];
@@ -1686,7 +1715,8 @@ namespace oc4::host
 						}
 					c.houseSet = c.owner >= 0 ? houseSet(player(c.owner).getCurrentEra(), city->getArtStyleType()) : -1;
 				}
-				s.cities.push_back(c);
+				if (heldCity == m_heldCities.end())
+					s.cities.push_back(c);
 			}
 		}
 		std::erase_if(m_cities, [&](const auto& known) { return known.second.seen != m_captures; });

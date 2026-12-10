@@ -4059,11 +4059,12 @@ float4 PSWater(WaterOut i) : SV_Target
 					battleStarts[b.serial] = battleClock - b.elapsed;
 					// Collateral damage: a blast round the defender for each other unit it hit,
 					// one after another as the rounds begin.
-					const float rounds = time - b.elapsed + float(kBattleSetupSlices) * kBattleSliceSeconds;
+					const float speed = std::max(b.speed, 0.1f);
+					const float rounds = time - b.elapsed + float(kBattleSetupSlices) * kBattleSliceSeconds / speed;
 					for (int k = 0; k < std::min(b.collateral, 6); ++k)
 					{
 						const float a = unitFloat(hash(b.defenderX, b.defenderY, int(b.serial) * 7 + k)) * 2 * std::numbers::pi_v<float>;
-						pendingEffects.push_back({ rounds + 0.3f * float(k), "EFFECT_EXPLOSION_DIRT", b.defenderX, b.defenderY, 0.5f + 0.28f * std::cos(a),
+						pendingEffects.push_back({ rounds + 0.3f * float(k) / speed, "EFFECT_EXPLOSION_DIRT", b.defenderX, b.defenderY, 0.5f + 0.28f * std::cos(a),
 							0.5f + 0.28f * std::sin(a) });
 					}
 				}
@@ -4714,7 +4715,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			const auto began = battleStarts.find(b.serial);
 			if (began == battleStarts.end() || (b.rounds.empty() && !b.surrender))
 				return p;
-			const float slice = kBattleSliceSeconds, t = battleClock - began->second, end = float(b.slices) * slice;
+			// (its own time: the view's clock at the speed it plays)
+			const float slice = kBattleSliceSeconds, t = (battleClock - began->second) * std::max(b.speed, 0.1f), end = float(b.slices) * slice;
 			if (t < 0)
 				return p;
 			// (past its end the battle stays until the game has ended it: its dead are not seen

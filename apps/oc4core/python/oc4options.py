@@ -638,9 +638,10 @@ class CyGTabCtrl(object):
 				u'orders is selected and the camera goes to it as soon as the battle is over.')
 			self.attachCheckBox('GameVBox2', STACK_BATTLES_CHECKBOX, u'Show the battles of a stack attack', 'oc4options', 'handleStackBattlesClicked',
 				STACK_BATTLES_CHECKBOX, _stackBattlesOn())
-			self.setToolTip(STACK_BATTLES_CHECKBOX, u'With Stack Attack, a group fights all its battles at once. On, you then see '
-				u'them one after another, though they are already decided and the game has gone on. Off, as in the original '
-				u'game, none of them is shown.')
+			self.setToolTip(STACK_BATTLES_CHECKBOX, u'With Stack Attack, a group fights all its battles at once, and so does a group '
+				u'of planes its strikes. On, you then see them one after another, a little faster than a single battle, though '
+				u'they are already decided; a click on the map, Esc or the space bar passes them. Off, as in the original game, '
+				u'none of them is shown.')
 			self.attachCheckBox('GameVBox2', WIDE_TECH_CHECKBOX, u'Technology advisor as wide as the window', 'oc4options', 'handleWideTechClicked',
 				WIDE_TECH_CHECKBOX, _profile['wideTech'])
 			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
