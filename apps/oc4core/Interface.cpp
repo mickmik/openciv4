@@ -341,7 +341,7 @@ namespace oc4::host
 		sounds->play(AudioScripts::Script3D, script, Sounds::Place{ float(pUnit->getX()) + 0.5f, float(pUnit->getY()) + 0.5f });
 	}
 
-	void Interface::insertIntoSelectionList(CvUnit* pUnit, bool bClear, bool bToggle, bool bGroup, bool bSound, bool /*bMinimalChange*/)
+	void Interface::insertIntoSelectionList(CvUnit* pUnit, bool bClear, bool bToggle, bool /*bGroup*/, bool bSound, bool /*bMinimalChange*/)
 	{
 		if (bSound && (bClear || m_selection.getLength() == 0)) // (once for a group, inserted unit by unit)
 			unitSound(pUnit, false);
@@ -363,15 +363,14 @@ namespace oc4::host
 			else if (bToggle)
 				removeFromSelectionList(u);
 		};
-		if (bGroup && pUnit->getGroup())
-		{
-			CvSelectionGroup* group = pUnit->getGroup();
-			for (CLLNode<IDInfo>* n = group->headUnitNode(); n; n = group->nextUnitNode(n))
-				if (CvUnit* u = unitOf(n->m_data))
-					insert(u);
-		}
-		else
-			insert(pUnit);
+		// One unit, whatever bGroup says: the game core inserts a group unit by unit itself
+		// (CvGame::selectUnit), and asks bGroup of single units (CvGame::selectGroup: a Ctrl
+		// click's units of one type, an Alt click's that can still move) to mean the selection
+		// stays one group, which it makes before an order (CvGame::selectionListGameNetMessage
+		// joins them when the list is not the head's group). Bringing the unit's whole group made
+		// a Shift click on a unit of the selected stack take the whole stack out, and a Ctrl click
+		// on a grouped stack select every type in it.
+		insert(pUnit);
 		m_lastSelected = pUnit;
 		selectionChanged();
 		if (changed)
