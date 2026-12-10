@@ -54,7 +54,8 @@ _profile = {
 	'budgetHistory': True, # (C2C+)
 	'budgetAlertDrop': 20, # (C2C+; 0 = no alert)
 	'subduedAnimalsFortify': False, # (C2C+)
-	'splitBottomBar': False, # (C2C+)
+	'bottomBarTabs': False, # (C2C+)
+	'journalAtTurnStart': False, # (C2C+)
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
 
@@ -114,7 +115,7 @@ def _load():
 					_profile['nosound'][parts[1]] = value == '1'
 				elif parts[0] in ('graphic', 'player'):
 					_profile[parts[0]][int(parts[1])] = value == '1'
-				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'splitBottomBar'):
+				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'bottomBarTabs', 'journalAtTurnStart'):
 					_profile[parts[0]] = value == '1'
 				elif parts[0] == 'budgetAlertDrop':
 					_profile[parts[0]] = max(0, int(value))
@@ -154,7 +155,7 @@ def _save():
 	lines = []
 	for key in ('name', 'speakers', 'musicPath'):
 		lines.append('%s=%s' % (key, _profile[key]))
-	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'splitBottomBar'):
+	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'bottomBarTabs', 'journalAtTurnStart'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	lines.append('budgetAlertDrop=%d' % _profile['budgetAlertDrop'])
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
@@ -420,19 +421,32 @@ def subduedAnimalsFortify():
 C2C_PLUS_FORM = 'Oc4C2CPlusForm'
 
 
-# C2C+: the bottom bar split in two, the unit's actions on the left and a journal of the messages on the
-# right, each line taking the camera where it happened (C2C's CvMainInterface.py asks splitBottomBar()).
-SPLIT_BAR_CHECKBOX = 'Oc4SplitBarCheckBox'
+# C2C+: the bottom bar gets two tabs, Unit (the selected unit's buttons) and Journal (the messages of the
+# last turns, each line taking the camera where it happened), and the journal shows when no unit is selected;
+# journalAtTurnStart: each turn starts on the Journal tab (C2C's CvMainInterface.py asks bottomBarTabs() and
+# journalAtTurnStart()).
+BAR_TABS_CHECKBOX = 'Oc4BarTabsCheckBox'
+JOURNAL_START_CHECKBOX = 'Oc4JournalStartCheckBox'
 
 
-def handleSplitBarClicked(args):
-	_profile['splitBottomBar'] = bool(args[0])
+def handleBarTabsClicked(args):
+	_profile['bottomBarTabs'] = bool(args[0])
 	_save()
 	return 1
 
 
-def splitBottomBar():
-	return bool(_profile['splitBottomBar'])
+def handleJournalStartClicked(args):
+	_profile['journalAtTurnStart'] = bool(args[0])
+	_save()
+	return 1
+
+
+def bottomBarTabs():
+	return bool(_profile['bottomBarTabs'])
+
+
+def journalAtTurnStart():
+	return bool(_profile['bottomBarTabs'] and _profile['journalAtTurnStart'])
 
 
 def _isC2C():
@@ -806,12 +820,18 @@ class CyGTabCtrl(object):
 				u'none of your other animals can do, awake or fortified: a building missing in one of your cities (a tale, '
 				u'a zoo, an enclosure...; military standards and mascots do not count), a heritage, or a herd it can found '
 				u'now. Wake it up as any unit. Off, as in C2C, every subdued animal waits for orders.')
-			self.attachCheckBox(box.name, SPLIT_BAR_CHECKBOX, u'Bottom bar split: unit actions and the message journal', 'oc4options', 'handleSplitBarClicked',
-				SPLIT_BAR_CHECKBOX, _profile['splitBottomBar'])
-			self.setToolTip(SPLIT_BAR_CHECKBOX, u'The bar at the bottom of the screen is split in two. On the left, the selected '
-				u'unit\'s promotions and actions (smaller buttons when they do not all fit). On the right, the journal: the '
-				u'messages of the last turns, newest first. Click a message to move the camera to where it happened. With no '
-				u'unit selected the journal fills the bar; with a city selected the bar is as in C2C. Off, it is always as in C2C.')
+			self.attachCheckBox(box.name, BAR_TABS_CHECKBOX, u'Bottom bar tabs: unit and journal', 'oc4options', 'handleBarTabsClicked',
+				BAR_TABS_CHECKBOX, _profile['bottomBarTabs'])
+			self.setToolTip(BAR_TABS_CHECKBOX, u'The bar at the bottom of the screen gets two tabs, by the end-turn button. Unit: '
+				u'the selected unit\'s promotions and actions, as in C2C. Journal: the messages of the last turns, newest first, '
+				u'with topics to sort them (Near me, War, Science...); click a message to move the camera to where it happened. '
+				u'With no unit selected the journal shows by itself, and selecting a unit goes back to Unit. While the Unit tab '
+				u'is open, Journal shows how many of this turn\'s messages you have not seen. Off, the bar is as in C2C.')
+			self.attachCheckBox(box.name, JOURNAL_START_CHECKBOX, u'Start each turn on the journal', 'oc4options', 'handleJournalStartClicked',
+				JOURNAL_START_CHECKBOX, _profile['journalAtTurnStart'])
+			self.setToolTip(JOURNAL_START_CHECKBOX, u'Each of your turns starts on the Journal tab, even when a unit waits for orders, '
+				u'so you read what happened first. Click Unit, or select another unit, for its buttons. Off, the journal shows by '
+				u'itself only when no unit is selected. Needs Bottom bar tabs.')
 			self.attachHSeparator(form.name, 'Oc4C2CPlusExitSeparator')
 			row = self._node('hbox', form.name, 'Oc4C2CPlusLowerHBox')
 			row.flags.add('LAYOUT_HCENTER')
