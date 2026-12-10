@@ -54,6 +54,8 @@ _profile = {
 	'budgetHistory': True, # (C2C+)
 	'budgetAlertDrop': 20, # (C2C+; 0 = no alert)
 	'subduedAnimalsFortify': False, # (C2C+)
+	'bottomBarTabs': False, # (C2C+)
+	'journalAtTurnStart': False, # (C2C+)
 	'language': -1, # the game's (the options' pull down), -1 the computer's
 }
 
@@ -113,7 +115,7 @@ def _load():
 					_profile['nosound'][parts[1]] = value == '1'
 				elif parts[0] in ('graphic', 'player'):
 					_profile[parts[0]][int(parts[1])] = value == '1'
-				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify'):
+				elif parts[0] in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'bottomBarTabs', 'journalAtTurnStart'):
 					_profile[parts[0]] = value == '1'
 				elif parts[0] == 'budgetAlertDrop':
 					_profile[parts[0]] = max(0, int(value))
@@ -153,7 +155,7 @@ def _save():
 	lines = []
 	for key in ('name', 'speakers', 'musicPath'):
 		lines.append('%s=%s' % (key, _profile[key]))
-	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify'):
+	for key in ('clock', 'hours24', 'voice', 'wasdPan', 'autoEndTurn', 'edgeScroll', 'keepAttacker', 'wideTech', 'cityStatsDetail', 'buildingRealValues', 'budgetHistory', 'subduedAnimalsFortify', 'bottomBarTabs', 'journalAtTurnStart'):
 		lines.append('%s=%d' % (key, 1 if _profile[key] else 0))
 	lines.append('budgetAlertDrop=%d' % _profile['budgetAlertDrop'])
 	for key in ('graphicsLevel', 'renderQuality', 'globeView', 'movieQuality', 'mainMenu', 'antiAliasing', 'uiScale', 'language') + _EFFECTS:
@@ -413,6 +415,33 @@ def handleSubduedFortifyClicked(args):
 
 def subduedAnimalsFortify():
 	return bool(_profile['subduedAnimalsFortify'])
+
+
+# C2C+: the options' own tab (after Other).
+C2C_PLUS_FORM = 'Oc4C2CPlusForm'
+
+
+# C2C+: the bottom bar gets two tabs, Unit (the selected unit's buttons) and Journal (the messages of the
+# last turns, each line taking the camera where it happened), and the journal shows when no unit is selected
+# (C2C's CvMainInterface.py asks bottomBarTabs()).
+BAR_TABS_CHECKBOX = 'Oc4BarTabsCheckBox'
+
+
+def handleBarTabsClicked(args):
+	_profile['bottomBarTabs'] = bool(args[0])
+	_save()
+	return 1
+
+
+
+def bottomBarTabs():
+	return bool(_profile['bottomBarTabs'])
+
+
+def journalAtTurnStart():
+	"""(no longer an option: a unit selected always shows its buttons; kept for older interface scripts)"""
+	return False
+
 
 
 def _isC2C():
@@ -700,6 +729,9 @@ class CyGTabCtrl(object):
 		self._nodes[n.id] = n
 		self._byName[n.name] = n
 		self._tabs.append((n, _text(szLabel)))
+		# (C2C+: its own tab, after the original's last one)
+		if str(szName) == 'OtherForm' and _isC2C():
+			self.attachTabItem(C2C_PLUS_FORM, u'C2C+')
 		_schedule()
 
 	def attachVBox(self, parent, name):
@@ -739,8 +771,14 @@ class CyGTabCtrl(object):
 				WIDE_TECH_CHECKBOX, _profile['wideTech'])
 			self.setToolTip(WIDE_TECH_CHECKBOX, u'The technology tree fills the width of the window, so more of it shows at once, '
 				u'and is a little higher, so that it needs no scroll bar at its side. Off, it is the original\'s 1024 x 768.')
-		if _isC2C():
-			box = self._node('vbox', 'OtherPanel', 'Oc4C2CPlusVBox')
+
+	def _c2cPlusOptions(self, module, function, exitText):
+		"""C2C+ (Caveman2Cosmos only, beyond the original): a tab of its own after Other, with the
+		original's Exit button at its foot (module, function: the Other tab's Exit)."""
+		if True:
+			form = self._node('vbox', C2C_PLUS_FORM, 'Oc4C2CPlusFormVBox')
+			box = self._node('vbox', form.name, 'Oc4C2CPlusVBox')
+			box.flags.add('LAYOUT_SIZE_VEXPANDING')
 			self._node('label', box.name, 'Oc4C2CPlusLabel').text = u'C2C+'
 			self.attachCheckBox(box.name, CITY_STATS_CHECKBOX, u'City stats in colour, with their effects under them', 'oc4options', 'handleCityStatsClicked',
 				CITY_STATS_CHECKBOX, _profile['cityStatsDetail'])
@@ -777,6 +815,18 @@ class CyGTabCtrl(object):
 				u'none of your other animals can do, awake or fortified: a building missing in one of your cities (a tale, '
 				u'a zoo, an enclosure...; military standards and mascots do not count), a heritage, or a herd it can found '
 				u'now. Wake it up as any unit. Off, as in C2C, every subdued animal waits for orders.')
+			self.attachCheckBox(box.name, BAR_TABS_CHECKBOX, u'Bottom bar tabs: unit and journal', 'oc4options', 'handleBarTabsClicked',
+				BAR_TABS_CHECKBOX, _profile['bottomBarTabs'])
+			self.setToolTip(BAR_TABS_CHECKBOX, u'The bar at the bottom of the screen gets two tabs, by the end-turn button. Unit: '
+				u'the selected unit\'s promotions and actions, as in C2C. Journal: the messages of the last turns, newest first, '
+				u'with topics to sort them (Near me, War, Science...); click a message to move the camera to where it happened. '
+				u'With no unit selected the journal shows by itself; a unit selected, by you or by the game (the next one waiting for orders), goes back to Unit. While the Unit tab '
+				u'is open, Journal shows how many of this turn\'s messages you have not seen. The messages no longer show at the '
+				u'top left of the map (their places still flash). Off, the bar and the messages are as in C2C.')
+			self.attachHSeparator(form.name, 'Oc4C2CPlusExitSeparator')
+			row = self._node('hbox', form.name, 'Oc4C2CPlusLowerHBox')
+			row.flags.add('LAYOUT_HCENTER')
+			self.attachButton(row.name, 'Oc4C2CPlusExitButton', exitText, module, function, 'Oc4C2CPlusExitButton')
 	def attachPanel(self, parent, name): self._node('panel', parent, name)
 	def attachScrollPanel(self, parent, name): self._node('vbox', parent, name)
 	def attachSpacer(self, parent): self._node('spacer', parent, '')
@@ -810,6 +860,8 @@ class CyGTabCtrl(object):
 		n = self._node('button', parent, name)
 		n.text = _text(text)
 		self._callback(n, module, function, arg)
+		if str(name) == 'OtherOptionsExitButton' and _isC2C() and C2C_PLUS_FORM in self._byName:
+			self._c2cPlusOptions(module, function, text)
 
 	def attachEdit(self, parent, name, text, module, function, arg):
 		n = self._node('edit', parent, name)

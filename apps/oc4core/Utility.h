@@ -278,6 +278,11 @@ namespace oc4::host
 		// player clicks or types (OpenCiv4's option, off: the original selects the next unit).
 		bool keepAttacker() const { return m_keepAttacker; }
 		void setKeepAttacker(bool on) { m_keepAttacker = on; }
+		// The game's messages as lines of text at the top of the map (the original's); off while a mod's
+		// interface shows them in a journal of its own (C2C+'s bottom bar tabs). Their flashes on the
+		// map stay.
+		bool messageLines() const { return m_messageLines; }
+		void setMessageLines(bool on) { m_messageLines = on; }
 		void resetGraphicOptions()
 		{
 			for (auto& o : m_graphicOptions)
@@ -454,6 +459,7 @@ namespace oc4::host
 		bool m_autoEndTurn = false, m_forcedAutoEndTurn = false;
 		render::EdgeScrollOption m_edgeScroll;
 		bool m_keepAttacker = false;
+		bool m_messageLines = true;
 		std::array<std::atomic<int8_t>, 64> m_graphicOptions{}; // 0 the XML's default, 1 off, 2 on (set by the window's thread, read by the game's)
 		AudioScripts m_audio{ m_assets };
 		Sounds m_sounds{ m_assets, m_audio };
