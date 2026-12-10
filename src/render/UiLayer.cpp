@@ -436,6 +436,12 @@ namespace oc4::render
 						o.rect(x0, y0, x1, y1, it.hasColor ? it.color : kPanel, 0.8f * alpha, 4);
 					o.frame(x0, y0, x1, y1, kEdge, 0.45f * alpha, 4, 1);
 				}
+				// Its title (addPanel / attachPanel's), as the original's GFC panel draws it through its
+				// border: at the top, in the middle (the theme's Title_Pos CENTER), in the title font, in
+				// the band the layout leaves above what the panel holds. (Unseen before: the Civilopedia's
+				// Requires / Special Abilities / History, the Victory screen's, BUG's advisor column groups.)
+				if (!it.text.empty())
+					o.richText(widen(it.text), (x0 + x1) / 2, y0 + 2, m_sizes[3], true, kText, alpha, Overlay::Align::Center);
 				break;
 			case Kind::Image:
 			case Kind::Graphic:
