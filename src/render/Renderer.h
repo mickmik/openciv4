@@ -315,6 +315,11 @@ float distanceFog(float3 p)
 		void setSamples(uint32_t samples);
 		uint32_t samples() const { return m_samples; }
 		uint32_t maxSamples() const { return m_maxSamples; } // (the most the GPU takes, up to 8)
+		// The frame's 3D drawn at this share of the window's pixels (0.5 to 1), then stretched to
+		// the window before the overlay, which keeps its own sharp pixels: fewer pixels for the
+		// GPU on a large screen. Between frames.
+		void setSceneScale(float scale);
+		float sceneScale() const { return m_sceneScale; }
 		// Shadows: what stands on the map (not laid on it, not blended) casts a shadow from the
 		// ground's sun on the ground and on itself, from a map of this many texels a side (0:
 		// none). Each frame draws the shadows of the previous frame's models: a frame late for
@@ -486,6 +491,10 @@ float distanceFog(float3 p)
 		SDL_GPUTextureFormat m_depthFormat = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
 		std::shared_ptr<GpuImage> m_color, m_depth;
 		std::shared_ptr<GpuImage> m_msColor, m_msDepth; // (anti-aliased: the frame's 3D)
+		std::shared_ptr<GpuImage> m_sceneColor, m_sceneDepth; // (the frame's 3D at m_sceneScale < 1)
+		float m_sceneScale = 1;
+		uint32_t m_sceneWidth = 0, m_sceneHeight = 0;
+		void resolveScene();
 		uint32_t m_samples = 1, m_maxSamples = 1;
 		bool m_resolved = false; // (the frame's 3D is in m_color: what follows is drawn there)
 		std::shared_ptr<GpuImage> m_shadow;

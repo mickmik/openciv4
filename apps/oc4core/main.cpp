@@ -805,6 +805,7 @@ namespace
 		window.setEdgeScroll(utility.edgeScroll());
 		window.setUiScale(utility.uiScale());
 		window.setAntiAliasing(utility.antiAliasing());
+		window.setRenderScale(utility.renderScale());
 		window.setEffects(utility.effects());
 		if (!opt.ownInterface && !screens.start(int(window.width()), int(window.height())))
 			std::printf("  the game's interface did not start: the host's own\n");
@@ -2175,6 +2176,7 @@ namespace
 		window.setAutoEndTurn(utility.autoEndTurn());
 		window.setUiScale(utility.uiScale());
 		window.setAntiAliasing(utility.antiAliasing());
+		window.setRenderScale(utility.renderScale());
 		window.setEffects(utility.effects());
 		if (!screens.startMenu(int(window.width()), int(window.height()), title, mapScripts, saveFolders, mods, message, opt.menuPage))
 			throw std::runtime_error("the main menu did not start");

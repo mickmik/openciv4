@@ -618,6 +618,31 @@ float4 PSOverlay(Out p) : SV_Target
 		m_depth = std::make_shared<GpuImage>(m_device, depth);
 		m_msColor.reset();
 		m_msDepth.reset();
+		m_sceneColor.reset();
+		m_sceneDepth.reset();
+		// (the 3D at a smaller size: its own picture and depth, stretched onto the window's)
+		m_sceneWidth = std::max(1u, uint32_t(std::lround(float(m_width) * m_sceneScale)));
+		m_sceneHeight = std::max(1u, uint32_t(std::lround(float(m_height) * m_sceneScale)));
+		if (m_sceneWidth >= m_width || m_sceneHeight >= m_height)
+			m_sceneWidth = m_width, m_sceneHeight = m_height;
+		else
+		{
+			ci.width = m_sceneWidth;
+			ci.height = m_sceneHeight;
+			ci.format = colorFormat();
+			ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+			SDL_GPUTexture* sceneColor = SDL_CreateGPUTexture(m_device, &ci);
+			if (!sceneColor)
+				fail("SDL_CreateGPUTexture(scene color)");
+			m_sceneColor = std::make_shared<GpuImage>(m_device, sceneColor);
+			m_sceneColor->width = m_sceneWidth, m_sceneColor->height = m_sceneHeight;
+			ci.format = m_depthFormat;
+			ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+			SDL_GPUTexture* sceneDepth = SDL_CreateGPUTexture(m_device, &ci);
+			if (!sceneDepth)
+				fail("SDL_CreateGPUTexture(scene depth)");
+			m_sceneDepth = std::make_shared<GpuImage>(m_device, sceneDepth);
+		}
 		if (m_samples > 1)
 		{
 			ci.sample_count = SDL_GPUSampleCount(std::countr_zero(m_samples));
@@ -640,8 +665,40 @@ float4 PSOverlay(Out p) : SV_Target
 	Renderer::Target Renderer::mainTarget() const
 	{
 		if (m_msColor && !m_resolved)
-			return { m_msColor->texture, m_msDepth->texture, m_width, m_height, m_color->texture, m_samples };
+			return { m_msColor->texture, m_msDepth->texture, m_sceneWidth, m_sceneHeight, (m_sceneColor ? m_sceneColor : m_color)->texture, m_samples };
+		if (m_sceneColor && !m_resolved)
+			return { m_sceneColor->texture, m_sceneDepth->texture, m_sceneWidth, m_sceneHeight };
 		return { m_color->texture, m_depth->texture, m_width, m_height };
+	}
+
+	// The frame's 3D done: on the window's picture, which what follows draws on (the overlay, the
+	// views' return); drawn smaller, stretched onto it first. (none drawn: cleared there instead)
+	void Renderer::resolveScene()
+	{
+		endPass();
+		if (m_sceneColor && !m_clearColor)
+		{
+			SDL_GPUBlitInfo blit{};
+			blit.source = { m_sceneColor->texture, 0, 0, 0, 0, m_sceneWidth, m_sceneHeight };
+			blit.destination = { m_color->texture, 0, 0, 0, 0, m_width, m_height };
+			blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+			blit.filter = SDL_GPU_FILTER_LINEAR;
+			SDL_BlitGPUTexture(commands(), &blit);
+		}
+		m_resolved = true;
+		m_target = mainTarget();
+	}
+
+	void Renderer::setSceneScale(float scale)
+	{
+		scale = std::clamp(scale, 0.5f, 1.0f);
+		if (scale == m_sceneScale)
+			return;
+		endPass();
+		m_sceneScale = scale;
+		createTargets();
+		if (m_inView)
+			m_target = {};
 	}
 
 	void Renderer::resize(uint32_t width, uint32_t height)
@@ -1654,13 +1711,9 @@ float4 PSOverlay(Out p) : SV_Target
 		}
 		m_particleDraws.clear();
 		if (!m_inView && !m_resolved)
-		{
 			// The frame's 3D done: resolved into the picture, which what follows draws on (the
 			// overlay, the views' return). A target never begun is cleared there instead.
-			endPass();
-			m_resolved = true;
-			m_target = mainTarget();
-		}
+			resolveScene();
 	}
 
 	void Renderer::beginView(OffscreenTarget& t, uint32_t width, uint32_t height, std::span<const float, 16> viewProj, Vec3 eye, const ViewLight& light,
@@ -1749,10 +1802,7 @@ float4 PSOverlay(Out p) : SV_Target
 			m_overlayVb = createBuffer(SDL_GPU_BUFFERUSAGE_VERTEX, nullptr, std::max(bytes * 2, 256u * 1024));
 		upload(m_overlayVb->buffer, 0, vertices.data(), bytes);
 		if (!m_resolved && !m_inView)
-		{
-			m_resolved = true; // (an overlay without the frame's 3D: on the picture all the same)
-			m_target = mainTarget();
-		}
+			resolveScene(); // (an overlay without the frame's 3D: on the picture all the same)
 		pass();
 		PipelineKey key;
 		key.kind = 1;
