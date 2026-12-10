@@ -1325,8 +1325,7 @@ namespace oc4::host
 		const auto battles = Entities::battles();
 		s.battles.clear();
 		std::unordered_map<int, std::pair<IDInfo, std::pair<int, bool>>> fighting; // plot: unit, (battle, attacking)
-		for (const Entities::Battle& b : battles)
-		{
+		const auto battleView = [&](const Entities::Battle& b) {
 			render::BattleView& v = s.battles.emplace_back();
 			v.serial = b.serial;
 			v.elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - b.start).count();
@@ -1337,10 +1336,50 @@ namespace oc4::host
 			v.attackerX = b.attackerX, v.attackerY = b.attackerY, v.defenderX = b.defenderX, v.defenderY = b.defenderY;
 			for (const auto& r : b.rounds)
 				v.rounds.push_back({ r.ranged, { r.killed[0], r.killed[1] }, { r.alive[0], r.alive[1] } });
-			const int index = int(s.battles.size()) - 1;
+			return int(s.battles.size()) - 1;
+		};
+		for (const Entities::Battle& b : battles)
+		{
+			const int index = battleView(b);
 			fighting[b.attackerX + b.attackerY * s.width] = { b.attacker, { index, true } };
 			fighting[b.defenderX + b.defenderY * s.width] = { b.defender, { index, false } };
 		}
+		// A stack attack's battle played after the fact (Entities::replay): the game has fought it
+		// out, so its two plots show its units as they were, kept, and not what the game has there
+		// now (the loser gone, the winner moved in), until the last of them is over.
+		const std::optional<Entities::Replay> replay = Entities::replay();
+		const int replayBattle = replay ? battleView(replay->battle) : -1;
+		const auto replayed = [&](int x, int y) {
+			return replay && ((x == replay->battle.attackerX && y == replay->battle.attackerY) || (x == replay->battle.defenderX && y == replay->battle.defenderY));
+		};
+		// A figure of a unit: its model, and what its art says of how it fights and moves.
+		const auto addFigure = [&](render::UnitView& u, const CvArtInfoUnit* info) {
+			u.models.push_back(modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
+				info->getShadowScale()));
+			s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
+			render::ModelArt& art = s.models[size_t(u.models.back())];
+			art.battleDistance = info->getBattleDistance();
+			art.smoothMove = info->getSmoothMove();
+			// (no rate given: FLT_MAX, at once)
+			art.turnRate = info->getAngleInterpRate() < 1e6f ? std::max(info->getAngleInterpRate(), 0.0f) : 0.0f;
+			art.bankRate = info->getBankRate();
+			// (no trail: a width of -1)
+			if (const char* trail = info->getTrailTexture(); trail && *trail && info->getTrailWidth() > 0)
+				art.trail = { trail, info->getTrailWidth(), info->getTrailLength(), info->getTrailTaper(), info->getTrailFadeStarTime(),
+					info->getTrailFadeFalloff() };
+		};
+		// (the great general's figure: its era's warlord, as CvUnitInfo::getArtInfo picks the
+		// early, middle or late art; the tags are not exported, BtS names them)
+		const auto warlord = [&](int era) {
+			const int eras = GC.getNumEraInfos();
+			const char* tag = era > eras / 2 ? "ART_DEF_UNIT_WARLORD_MODERN" : era > eras / 4 ? "ART_DEF_UNIT_WARLORD_MEDIEVAL" : "ART_DEF_UNIT_WARLORD_ANCIENT";
+			const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo(tag);
+			return info ? modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(), info->getShadowScale()) : -1;
+		};
+		const auto siegeTower = [&] {
+			const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo("ART_DEF_UNIT_SIEGE_TOWER");
+			return info ? modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(), info->getShadowScale()) : -1;
+		};
 		++m_captures;
 		size_t cityIndex = 0;
 		for (int i = 0; i < map.numPlots(); ++i)
@@ -1390,7 +1429,7 @@ namespace oc4::host
 			if (v.revealed)
 				shownYields(*plot, i, everything, active, v.yields);
 
-			if (const int count = plot->getNumUnits(); count > 0)
+			if (const int count = plot->getNumUnits(); count > 0 && !replayed(plot->getX(), plot->getY()))
 			{
 				// (the units the active team cannot see, spies and submarines of others, are not there for it)
 				const auto seen = [&](const CvUnit* unit) { return unit && (active == NO_TEAM || !unit->isInvisible(active, false)); };
@@ -1526,35 +1565,11 @@ namespace oc4::host
 						art.push_back(k % definitions);
 					for (const int d : art)
 						if (const CvArtInfoUnit* info = shown->getArtInfo(d, era))
-						{
-							u.models.push_back(modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
-								info->getShadowScale()));
-							s.models[size_t(u.models.back())].ranged = info->getActAsRanged();
-							render::ModelArt& art = s.models[size_t(u.models.back())];
-							art.battleDistance = info->getBattleDistance();
-							art.smoothMove = info->getSmoothMove();
-							// (no rate given: FLT_MAX, at once)
-							art.turnRate = info->getAngleInterpRate() < 1e6f ? std::max(info->getAngleInterpRate(), 0.0f) : 0.0f;
-							art.bankRate = info->getBankRate();
-							// (no trail: a width of -1)
-							if (const char* trail = info->getTrailTexture(); trail && *trail && info->getTrailWidth() > 0)
-								art.trail = { trail, info->getTrailWidth(), info->getTrailLength(), info->getTrailTaper(), info->getTrailFadeStarTime(),
-									info->getTrailFadeFalloff() };
-						}
-					// (the great general's figure: its era's warlord, as CvUnitInfo::getArtInfo picks the
-					// early, middle or late art; the tags are not exported, BtS names them)
+							addFigure(u, info);
 					if (shown->getLeaderUnitType() != NO_UNIT)
-					{
-						const int eras = GC.getNumEraInfos();
-						const char* tag = era > eras / 2 ? "ART_DEF_UNIT_WARLORD_MODERN" : era > eras / 4 ? "ART_DEF_UNIT_WARLORD_MEDIEVAL" : "ART_DEF_UNIT_WARLORD_ANCIENT";
-						if (const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo(tag))
-							u.leader = modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
-								info->getShadowScale());
-					}
+						u.leader = warlord(int(era));
 					if (u.battle >= 0 && u.attacking && Entities::siegeTower(*shown))
-						if (const CvArtInfoUnit* info = ARTFILEMGR.getUnitArtInfo("ART_DEF_UNIT_SIEGE_TOWER"))
-							u.siegeTower = modelIndex(info, info->getNIF(), info->getKFM(), info->getScale(), info->getShadowNIF(), info->getShadowAttachNode(),
-								info->getShadowScale());
+						u.siegeTower = siegeTower();
 					// (one on its way into a stack has no flag, no ring of its own: the stack's)
 					if (passing)
 					{
@@ -1675,6 +1690,27 @@ namespace oc4::host
 			}
 		}
 		std::erase_if(m_cities, [&](const auto& known) { return known.second.seen != m_captures; });
+		// The units of a stack attack's battle played after the fact, as they were.
+		for (int side = 0; replay && side < 2; ++side)
+		{
+			const Entities::Ghost& g = replay->unit[side];
+			render::UnitView& u = s.units.emplace_back();
+			// (ids of their own: the game's units may be shown elsewhere meanwhile)
+			u.id = -2 - int(replay->battle.serial % 1000000) * 2 - side;
+			u.x = g.x, u.y = g.y, u.owner = g.owner, u.shownOwner = g.shownOwner, u.direction = g.direction;
+			u.air = g.air;
+			u.health = g.health;
+			u.button = g.button;
+			u.battle = replayBattle, u.attacking = side == 0;
+			if (const auto f = m_formationOfUnit.find(g.type); f != m_formationOfUnit.end())
+				u.formation = f->second;
+			for (const CvArtInfoUnit* info : g.figures)
+				addFigure(u, info);
+			if (g.leaderEra >= 0)
+				u.leader = warlord(g.leaderEra);
+			if (side == 0 && g.siegeTower)
+				u.siegeTower = siegeTower();
+		}
 		// The settlers that just founded a city: gone from the game, they found it on the map.
 		for (const Entities::Founding& f : Entities::foundings())
 		{

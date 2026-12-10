@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -530,6 +531,39 @@ namespace oc4::host
 			std::chrono::steady_clock::time_point start;
 		};
 		static std::vector<Battle> battles(); // those still on (any thread)
+
+		// A stack attack's battles. With the Stack Attack option the game resolves a group's battles
+		// at once and shows none (CvSelectionGroup::groupAttack's bQuick: no CvBattleDefinition
+		// comes, and the loser is gone before the next frame). OpenCiv4's option (Show the battles of
+		// a stack attack) plays them all the same, after the fact and one after another: each as its
+		// units' damage told it (NotifyEntity's MISSION_DAMAGE, a blow at a time), its two units kept
+		// as they were when it ended. The game is not held and is asked nothing more: it has gone
+		// on. Its rounds are laid out here, as CvUnit::planBattle lays a shown battle's out but
+		// without the game's random numbers, which a battle not shown never draws.
+		struct Ghost
+		{
+			int x = 0, y = 0, owner = -1, shownOwner = -1, direction = 4;
+			std::string type; // its unit type (its formation)
+			std::vector<const CvArtInfoUnit*> figures;
+			int leaderEra = -1; // a great general leads it: its owner's era (the warlord's art)
+			std::string button;
+			float health = 1; // before the battle
+			bool air = false, siegeTower = false;
+		};
+		struct Replay
+		{
+			Battle battle; // (its start: when it began to play)
+			Ghost unit[2]; // attacker, defender
+			bool started = false;
+		};
+		void RemoveUnitFromBattle(CvUnit* pUnit) override;
+		// The one playing, the next begun when it is over (any thread); none: nullopt.
+		static std::optional<Replay> replay();
+		// Whether one plays: the next unit that waits for orders is not chosen meanwhile, which
+		// would take the camera away from them, as a shown battle holds its group.
+		static bool replaying();
+		static void setStackBattles(bool on);
+		static bool stackBattles();
 
 		// A settler that founded a city where the active player sees (MISSION_FOUND; the game
 		// removes it right after): its figures, kept a few seconds to play their founding.

@@ -21,8 +21,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <set>
 
 #include <pybind11/pybind11.h>
@@ -427,9 +430,15 @@ namespace oc4::host
 		}
 	}
 
+	namespace
+	{
+		void forgetDamage(const CvUnit* unit); // (below, with the battles)
+	}
+
 	void Entities::destroyEntity(CvEntity*& pEntity, bool)
 	{
 		s_missions.erase(pEntity);
+		forgetDamage(reinterpret_cast<const CvUnit*>(pEntity));
 		{
 			std::lock_guard lock(g_movementMutex);
 			if (const auto* unit = reinterpret_cast<const CvUnit*>(pEntity))
@@ -589,12 +598,89 @@ namespace oc4::host
 		return g_siegeTowers.contains({ unit.getOwner(), unit.getID() });
 	}
 
+	namespace
+	{
+		// A unit's figures as the capture lays a formation out: each art as often as the unit requires
+		// it, the rest round its arts (one figure only: the single unit graphics option's).
+		std::vector<const CvArtInfoUnit*> figuresOf(const CvUnit& unit, bool single)
+		{
+			const EraTypes era = CvPlayerAI::getPlayerNonInl(unit.getOwner()).getCurrentEra();
+			const int figures = single ? 1 : std::clamp(unit.getGroupSize(), 1, 12), definitions = unit.getGroupDefinitions();
+			std::vector<int> art;
+			for (int d = 0; d < definitions; ++d)
+				for (int r = 0; r < unit.getUnitGroupRequired(d) && int(art.size()) < figures; ++r)
+					art.push_back(d);
+			for (int k = int(art.size()); definitions > 0 && k < figures; ++k)
+				art.push_back(k % definitions);
+			std::vector<const CvArtInfoUnit*> out;
+			for (const int d : art)
+				if (const CvArtInfoUnit* info = unit.getArtInfo(d, era))
+					out.push_back(info);
+			return out;
+		}
+	}
+
+	namespace
+	{
+		// A battle as its blows tell it. CvUnit::resolveCombat fights a battle out at once, shown or
+		// not, and each blow changes a unit's damage, which tells its entity (CvUnit::setDamage's
+		// MISSION_DAMAGE): the two units, and the damage each had before it and after its first blows.
+		struct Fight
+		{
+			const CvUnit* unit[2]{};     // attacker, defender
+			int turn = -1, slice = -1;   // the game's update it is fought in
+			int began[2]{};              // damage before it ...
+			bool known[2]{};             // ... if it is known
+			int first[2]{ -1, -1 }, second[2]{ -1, -1 }; // damage after its first and second blows (-1: none)
+		};
+		std::optional<Fight> g_fight;
+		// Each unit's damage when it last told its entity so (the game's thread's own).
+		std::unordered_map<const CvUnit*, int> g_damageKnown;
+		std::atomic<bool> g_stackBattles{ true };
+
+		// (true: its damage changed, or was not known)
+		bool noteBlow(const CvUnit& unit)
+		{
+			const int damage = unit.getDamage();
+			const auto known = g_damageKnown.find(&unit);
+			const std::optional<int> before = known != g_damageKnown.end() ? std::optional<int>(known->second) : std::nullopt;
+			g_damageKnown[&unit] = damage;
+			const bool changed = !before || *before != damage;
+			const CvUnit* other = unit.getCombatUnit();
+			if (!other || !changed)
+				return changed;
+			const int side = unit.isAttacking() ? 0 : other->isAttacking() ? 1 : -1;
+			if (side < 0)
+				return changed;
+			const CvUnit* const pair[2] = { side == 0 ? &unit : other, side == 0 ? other : &unit };
+			const int turn = GC.getGame().getGameTurn(), slice = GC.getGame().getTurnSlice();
+			if (!g_fight || g_fight->unit[0] != pair[0] || g_fight->unit[1] != pair[1] || g_fight->turn != turn || g_fight->slice != slice)
+			{
+				Fight f;
+				f.unit[0] = pair[0], f.unit[1] = pair[1];
+				f.turn = turn, f.slice = slice;
+				// (the other has not been struck yet: its damage is the one it came with)
+				f.began[1 - side] = other->getDamage(), f.known[1 - side] = true;
+				if (before)
+					f.began[side] = *before, f.known[side] = true;
+				g_fight = f;
+			}
+			Fight& f = *g_fight;
+			if (f.first[side] < 0)
+				f.first[side] = damage;
+			else if (f.second[side] < 0)
+				f.second[side] = damage;
+			return changed;
+		}
+	}
+
 	void Entities::NotifyEntity(CvUnitEntity* pEntity, MissionTypes eMission)
 	{
 		if (!pEntity)
 			return;
 		s_missions[pEntity] = eMission;
-		if (eMission == MISSION_DAMAGE)
+		// (a battle's end tells both its units' entities once more, their damage the same: not a blow)
+		if (eMission == MISSION_DAMAGE && noteBlow(*reinterpret_cast<const CvUnit*>(pEntity)))
 		{
 			std::lock_guard lock(g_damageMutex);
 			g_damaged[reinterpret_cast<const CvUnit*>(pEntity)] = std::chrono::steady_clock::now();
@@ -605,17 +691,7 @@ namespace oc4::host
 			const CvUnit& unit = *reinterpret_cast<const CvUnit*>(pEntity);
 			Founding f;
 			f.x = unit.getX(), f.y = unit.getY(), f.owner = unit.getOwner(), f.direction = int(unit.getFacingDirection(false));
-			const EraTypes era = CvPlayerAI::getPlayerNonInl(unit.getOwner()).getCurrentEra();
-			const int figures = std::clamp(unit.getGroupSize(), 1, 12), definitions = unit.getGroupDefinitions();
-			std::vector<int> art;
-			for (int d = 0; d < definitions; ++d)
-				for (int r = 0; r < unit.getUnitGroupRequired(d) && int(art.size()) < figures; ++r)
-					art.push_back(d);
-			for (int k = int(art.size()); definitions > 0 && k < figures; ++k)
-				art.push_back(k % definitions);
-			for (const int d : art)
-				if (const CvArtInfoUnit* info = unit.getArtInfo(d, era))
-					f.figures.push_back(info);
+			f.figures = figuresOf(unit, false);
 			f.at = std::chrono::steady_clock::now();
 			std::lock_guard lock(g_foundingMutex);
 			g_foundings.push_back(std::move(f));
@@ -647,6 +723,25 @@ namespace oc4::host
 	{
 		std::mutex g_actionMutex;
 		std::vector<Entities::Action> g_actions;
+	}
+
+	namespace
+	{
+		// The other units on a defender's plot its attacker's collateral damage hit
+		// (CvUnit::collateralCombat damaged them just now: each told its entity so).
+		int collateralAt(const CvUnit& defender)
+		{
+			int hit = 0;
+			const auto now = std::chrono::steady_clock::now();
+			std::lock_guard lock(g_damageMutex);
+			if (const CvPlot* at = defender.plot())
+				for (int i = 0; i < at->getNumUnits(); ++i)
+					if (const CvUnit* u = at->getUnitByIndex(i); u && u != &defender)
+						if (const auto it = g_damaged.find(u); it != g_damaged.end() && now - it->second < std::chrono::milliseconds(50))
+							++hit;
+			g_damaged.clear();
+			return hit;
+		}
 	}
 
 	std::vector<Entities::Action> Entities::actions()
@@ -732,17 +827,7 @@ namespace oc4::host
 		Battle b;
 		b.attacker = attacker->getIDInfo(), b.defender = defender->getIDInfo();
 		b.attackerX = attacker->getX(), b.attackerY = attacker->getY(), b.defenderX = defender->getX(), b.defenderY = defender->getY();
-		// (CvUnit::collateralCombat damaged others there just now: each told its entity so)
-		if (const CvPlot* at = defender->plot())
-		{
-			const auto now = std::chrono::steady_clock::now();
-			std::lock_guard lock(g_damageMutex);
-			for (int i = 0; i < at->getNumUnits(); ++i)
-				if (const CvUnit* u = at->getUnitByIndex(i); u && u != defender)
-					if (const auto it = g_damaged.find(u); it != g_damaged.end() && now - it->second < std::chrono::milliseconds(50))
-						++b.collateral;
-			g_damaged.clear();
-		}
+		b.collateral = collateralAt(*defender);
 		for (int i = 0; i < def.getNumBattleRounds(); ++i)
 		{
 			const CvBattleRound& r = def.getBattleRound(i);
@@ -770,6 +855,197 @@ namespace oc4::host
 		if (std::getenv("OC4_PLAY_LOG"))
 			for (const Battle::Round& r : g_battles.back().rounds)
 				std::printf("    round%s: killed %d/%d, alive %d/%d\n", r.ranged ? " (ranged)" : "", r.killed[0], r.killed[1], r.alive[0], r.alive[1]);
+	}
+
+	namespace
+	{
+		std::mutex g_replayMutex;
+		std::deque<Entities::Replay> g_replays;
+
+		void forgetDamage(const CvUnit* unit)
+		{
+			g_damageKnown.erase(unit);
+			if (g_fight && (g_fight->unit[0] == unit || g_fight->unit[1] == unit))
+				g_fight.reset();
+		}
+
+		// The figures a unit shows with this damage (CvUnit::getSubUnitsAlive(int), which the DLL
+		// does not export: only the one of its damage now).
+		int figuresAlive(const CvUnit& unit, int damage)
+		{
+			const int most = unit.maxHitPoints(), size = std::max(unit.getGroupSize(), 1);
+			if (most <= 0 || damage >= most)
+				return 0;
+			return std::max(1, (size * (most - damage) + most / (size * 2 + 1)) / most);
+		}
+
+		// A battle's rounds from the figures each side began and ended with, as CvUnit::planBattle
+		// lays them out: two rounds or more; the loser's last figure falls in the last, its others
+		// before it, the winner's before the last two, each in a round picked at random; a round
+		// kills no more than the smaller side has figures, nor more of a side than the other has
+		// left to do it; a round more after four lay-outs that do not hold. (The random numbers are
+		// this engine's, not the game's; and the units' own wave sizes, not exported, are left out.)
+		std::vector<Entities::Battle::Round> planRounds(const int began[2], const int ended[2], bool ranged, uint64_t seed)
+		{
+			using Round = Entities::Battle::Round;
+			std::mt19937 random{ uint32_t(seed * 2654435761u + 12345u) };
+			const auto pick = [&](int below) { return below <= 1 ? 0 : int(random() % uint32_t(below)); };
+			std::vector<Round> rounds;
+			for (int count = 2, tries = 0; count <= 40; ++tries)
+			{
+				if (tries == 4)
+					++count, tries = 0;
+				rounds.assign(size_t(count), {});
+				for (int side = 0; side < 2; ++side)
+				{
+					int kill = std::max(began[side] - ended[side], 0);
+					const bool loser = ended[side] == 0;
+					if (loser && kill > 0)
+						++rounds.back().killed[side], --kill;
+					for (; kill > 0; --kill)
+						++rounds[size_t(pick(count - (loser ? 1 : 2)))].killed[side];
+					int alive = began[side];
+					for (Round& r : rounds)
+						r.ranged = ranged, alive -= r.killed[side], r.alive[side] = alive;
+				}
+				const bool holds = std::ranges::all_of(rounds, [](const Round& r) {
+					const int wave = std::min(r.alive[0] + r.killed[0], r.alive[1] + r.killed[1]);
+					return r.killed[0] + r.killed[1] <= wave && r.killed[0] <= r.alive[1] && r.killed[1] <= r.alive[0];
+				});
+				if (holds)
+					return rounds;
+			}
+			// (none holds: all in one round)
+			Round all;
+			all.ranged = ranged;
+			for (int side = 0; side < 2; ++side)
+				all.killed[side] = std::max(began[side] - ended[side], 0), all.alive[side] = ended[side];
+			return { all };
+		}
+
+		Entities::Ghost ghostOf(const CvUnit& unit, float health)
+		{
+			Entities::Ghost g;
+			g.x = unit.getX(), g.y = unit.getY();
+			g.owner = unit.getOwner(), g.shownOwner = unit.getVisualOwner(GC.getGame().getActiveTeam());
+			g.direction = int(unit.getFacingDirection(false));
+			if (const char* type = GC.getUnitInfo(unit.getUnitType()).getType())
+				g.type = type;
+			g.figures = figuresOf(unit, gDLL->getGraphicOption(GRAPHICOPTION_SINGLE_UNIT_GRAPHICS));
+			if (unit.getLeaderUnitType() != NO_UNIT)
+				g.leaderEra = int(CvPlayerAI::getPlayerNonInl(unit.getOwner()).getCurrentEra());
+			if (const char* button = unit.getButton())
+				g.button = button;
+			g.health = health;
+			g.air = unit.getDomainType() == DOMAIN_AIR;
+			g.siegeTower = Entities::siegeTower(unit);
+			return g;
+		}
+	}
+
+	void Entities::setStackBattles(bool on) { g_stackBattles = on; }
+	bool Entities::stackBattles() { return g_stackBattles; }
+
+	void Entities::RemoveUnitFromBattle(CvUnit* pUnit)
+	{
+		// The game ends a battle: its attacker's first. One fought out in this very update was not
+		// shown (a shown one ends updates later, when its timer has run out): a stack attack's.
+		if (!pUnit || !g_fight || g_fight->unit[0] != pUnit)
+			return;
+		const Fight fight = *g_fight;
+		g_fight.reset();
+		const CvUnit* const attacker = fight.unit[0];
+		const CvUnit* const defender = fight.unit[1];
+		if (!g_stackBattles || fight.turn != GC.getGame().getGameTurn() || fight.slice != GC.getGame().getTurnSlice() || attacker->getCombatUnit() != defender)
+			return;
+		// Those the game would have shown but for the stack (CvUnit::isCombatVisible: a human's attack
+		// without Quick Combat (Offense), an attack on a human without Quick Combat (Defense); a unit
+		// type's own bQuickCombat is not exported, and no unit of the game has it), where the active
+		// player sees them.
+		const CvPlot* at = defender->plot();
+		if (!at || !attacker->plot() || !at->isActiveVisible(false) || attacker->getDomainType() == DOMAIN_AIR)
+			return;
+		const CvPlayer& mine = CvPlayerAI::getPlayerNonInl(attacker->getOwner());
+		const CvPlayer& theirs = CvPlayerAI::getPlayerNonInl(defender->getOwner());
+		if (mine.isHuman() ? mine.isOption(PLAYEROPTION_QUICK_ATTACK) : !theirs.isHuman() || theirs.isOption(PLAYEROPTION_QUICK_DEFENSE))
+			return;
+		Replay replay;
+		Battle& b = replay.battle;
+		b.attacker = attacker->getIDInfo(), b.defender = defender->getIDInfo();
+		b.attackerX = attacker->getX(), b.attackerY = attacker->getY(), b.defenderX = defender->getX(), b.defenderY = defender->getY();
+		b.collateral = collateralAt(*defender);
+		int began[2]{}, ended[2]{};
+		for (int side = 0; side < 2; ++side)
+		{
+			const CvUnit& unit = *fight.unit[side];
+			// (its damage before: as last told; else its first blow less one blow, each blow of a
+			// battle the same; else none, or all but a point if that one blow killed it)
+			int before = fight.began[side];
+			if (!fight.known[side])
+				before = fight.second[side] >= 0 ? std::max(fight.first[side] - (fight.second[side] - fight.first[side]), 0)
+					: fight.first[side] >= unit.maxHitPoints() ? unit.maxHitPoints() - 1 : 0;
+			began[side] = figuresAlive(unit, before), ended[side] = figuresAlive(unit, unit.getDamage());
+			began[side] = std::max(began[side], std::max(ended[side], 1));
+			replay.unit[side] = ghostOf(unit, unit.maxHitPoints() > 0 ? 1 - float(before) / float(unit.maxHitPoints()) : 1.0f);
+		}
+		{
+			std::lock_guard lock(g_battleMutex);
+			b.serial = ++g_battleSerial;
+		}
+		if (!defender->canFight())
+		{
+			// (one that cannot fight gives itself up, as MISSION_SURRENDER shows it)
+			b.surrender = true;
+			b.slices = std::max(1, GC.getMissionInfo(MISSION_SURRENDER).getTime());
+		}
+		else
+		{
+			b.rounds = planRounds(began, ended, attacker->isRanged() && defender->isRanged(), b.serial);
+			// (CvUnit::planBattle's length: 4 updates to set up, 6 a round, 4 to end, 6 more with a
+			// siege tower or when a great general's unit falls)
+			const bool general = (attacker->getLeaderUnitType() != NO_UNIT && ended[0] == 0) || (defender->getLeaderUnitType() != NO_UNIT && ended[1] == 0);
+			b.slices = 8 + 6 * int(b.rounds.size()) + (general || replay.unit[0].siegeTower ? 6 : 0);
+		}
+		if (std::getenv("OC4_PLAY_LOG"))
+		{
+			std::printf("  stack battle %llu: unit %d at %d,%d on unit %d at %d,%d, figures %d>%d / %d>%d, %zu rounds, %d slices%s\n",
+				static_cast<unsigned long long>(b.serial), b.attacker.iID, b.attackerX, b.attackerY, b.defender.iID, b.defenderX, b.defenderY,
+				began[0], ended[0], began[1], ended[1], b.rounds.size(), b.slices, b.surrender ? " (surrender)" : "");
+			for (const Battle::Round& r : b.rounds)
+				std::printf("    round%s: killed %d/%d, alive %d/%d\n", r.ranged ? " (ranged)" : "", r.killed[0], r.killed[1], r.alive[0], r.alive[1]);
+		}
+		std::lock_guard lock(g_replayMutex);
+		g_replays.push_back(std::move(replay));
+	}
+
+	namespace
+	{
+		// The one playing: the first, begun when the one before it is over. (g_replayMutex held)
+		Entities::Replay* playingReplay()
+		{
+			const auto now = std::chrono::steady_clock::now();
+			while (!g_replays.empty() && g_replays.front().started && now > battleEnd(g_replays.front().battle))
+				g_replays.pop_front();
+			if (g_replays.empty())
+				return nullptr;
+			Entities::Replay& playing = g_replays.front();
+			if (!playing.started)
+				playing.started = true, playing.battle.start = now;
+			return &playing;
+		}
+	}
+
+	std::optional<Entities::Replay> Entities::replay()
+	{
+		std::lock_guard lock(g_replayMutex);
+		const Replay* playing = playingReplay();
+		return playing ? std::optional<Replay>(*playing) : std::nullopt;
+	}
+
+	bool Entities::replaying()
+	{
+		std::lock_guard lock(g_replayMutex);
+		return playingReplay() != nullptr;
 	}
 
 	std::vector<Entities::Battle> Entities::battles()
