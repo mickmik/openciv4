@@ -944,7 +944,12 @@ class CyGInterfaceScreen(object):
 		return w
 
 	def setLabel(self, szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont=1, eType=-1, iData1=-1, iData2=-1):
-		self._label('label', szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, eType, iData1, iData2, 'abs')
+		w = self._label('label', szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, eType, iData1, iData2, 'abs')
+		# (C2C's "Waiting for player N...", set as each AI's turn starts: in a talk it stays hidden
+		# under the frame, as the original's opaque frame covers it; see diploShow)
+		if w.shown and _str(szName) == 'WaitingForPlayer' and oc4host.diplo_who() >= 0:
+			w.shown = False
+			_changed()
 
 	def setLabelAt(self, szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont=1, eType=-1, iData1=-1, iData2=-1):
 		self._label('label', szName, szAttachTo, szText, uiFlags, fX, fY, fZ, eFont, eType, iData1, iData2, 'rel')
@@ -3254,8 +3259,11 @@ def _diploList(screen, name, header, items, theirs, offered, x, y, w, h, root=No
 	header strips): a player's items, a tree under "Tradeable Items" (open or closed), or an
 	offer. An item its owner will not give is red (its help says why)."""
 	WidgetTypes = _cpe.WidgetTypes
-	screen.addPanel(name + 'Panel', u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
-	screen.setStyle(name + 'Panel', 'Panel_Dip_Bottom_Style' if offered else 'Panel_Dip_Top_Style')
+	# (twice: through one of the theme's see-through panels the interface's scores, tabs and unit
+	# buttons show, mixed with the items)
+	for panel in (name + 'Back', name + 'Panel'):
+		screen.addPanel(panel, u'', u'', True, False, x, y, w, h, _cpe.PanelStyles.PANEL_STYLE_MAIN)
+		screen.setStyle(panel, 'Panel_Dip_Bottom_Style' if offered else 'Panel_Dip_Top_Style')
 	screen.addPanel(name + 'Header', u'', u'', True, False, x, y, w, 24, _cpe.PanelStyles.PANEL_STYLE_MAIN)
 	screen.setStyle(name + 'Header', 'Panel_Dip_SidesHeaderBottom_Style' if offered else 'Panel_Dip_SidesHeaderTop_Style')
 	screen.setLabel(name + 'Title', 'Background', u'<font=2b>' + _text(header) + u'</font>', _FONT_CENTER, x + w / 2, y + 4, -0.1,
@@ -3342,6 +3350,18 @@ def diploShow():
 		mood = int(them.AI_getAttitude(me))
 	except Exception:
 		mood = -1
+	# (the main interface's "Waiting for player N..." label of the AI's turn must not stay behind the speech)
+	try:
+		import CvScreenEnums
+		CyGInterfaceScreen('MainInterface', CvScreenEnums.MAIN_INTERFACE).hide('WaitingForPlayer')
+	except Exception:
+		pass
+	# (a backing under the frame's lower half, the theme's diplomacy panel twice, one still lets the
+	# unit buttons show: the bottom bar's texts and buttons, the journal, must not show through what
+	# the leader says and the answers)
+	for back in ('DiploBack', 'DiploBack2'):
+		screen.addPanel(back, u'', u'', True, False, cx + 4, fy(_FRAME_SPEECH[0]) - 6, CW - 8, fy(_FRAME_BOTTOM) - fy(_FRAME_SPEECH[0]) + 2, PanelStyles.PANEL_STYLE_MAIN)
+		screen.setStyle(back, 'Panel_Dip_Bottom_Style')
 	screen.addLeaderheadGFC('DiploLeader', them.getLeaderType(), mood, wx0, wy0, wx1 - wx0, wy1 - wy0, WidgetTypes.WIDGET_LEADERHEAD, who, me)
 	screen.addDDSGFC('DiploFrame', _art('DIPLOMACY_NEW_BACKGROUND'), fx(0), fy(0), int(_FRAME_W * sx), int(_FRAME_H * sy),
 		WidgetTypes.WIDGET_GENERAL, -1, -1)
@@ -3363,11 +3383,14 @@ def diploShow():
 		WidgetTypes.WIDGET_GENERAL, -1, -1, _FONT_LEFT)
 
 	# the answers, one under the other in the middle (gold under the mouse); they scroll when many
-	ay0, ay1 = fy(_FRAME_ANSWERS[0]) + 8, fy(_FRAME_ANSWERS[1])
+	ay0, ay1 = fy(_FRAME_ANSWERS[0]) + 2, fy(_FRAME_ANSWERS[1])
 	screen.addScrollPanel('DiploAnswers', u'', cx + 8, ay0, CW - 16, ay1 - ay0, PanelStyles.PANEL_STYLE_EMPTY)
 	answers = []
-	step = 31
-	for i, (comment, data1, data2, answer) in enumerate(oc4host.diplo_user()):
+	# (the rows close up so that the usual four or five all show without a scroll: the last one, the
+	# farewell, must not hide below the box; fewer than 24 pixels a row and it scrolls)
+	asked = oc4host.diplo_user()
+	step = max(24, min(31, (ay1 - ay0) // max(1, len(asked))))
+	for i, (comment, data1, data2, answer) in enumerate(asked):
 		text = u'<font=3>' + answer + u'</font>'
 		width = _textWidth(text, 3)
 		screen.setTextAt('DiploAnswer%d' % i, 'DiploAnswers', text, _FONT_LEFT, max(0, (CW - 16 - width) / 2), i * step, -0.1, FontTypes.GAME_FONT,
