@@ -214,7 +214,8 @@ namespace oc4::render
 		// heals; 5 a plane intercepted on its way: it flies there and back, hit, and strikes nothing;
 		// 6 a plane intercepting another: it flies out to meet it and back, dropping nothing;
 		// 4 intercepting a plane from the ground: its anti-air strike, at the plane over the
-		// plot it aims at), seconds since it began, as captured, how long it lasts, the plot it aims at
+		// plot it aims at; 7 a nuke striking its plot: it dives on it, and its effect is set off
+		// there; 8 a nuke shot down: it dives, and is hit on its way, its effect the defence's), seconds since it began, as captured, how long it lasts, the plot it aims at
 		// and the effect there (a CIV4EffectInfos type; none: empty).
 		int action = -1;
 		float actionSince = 0, actionLength = 0;

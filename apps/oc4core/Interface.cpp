@@ -540,6 +540,9 @@ namespace oc4::host
 	{
 		std::mutex g_foundingMutex;
 		std::vector<Entities::Founding> g_foundings;
+		std::mutex g_launchMutex;
+		std::vector<Entities::Launch> g_launches;
+		uint64_t g_launchSerial = 0;
 	}
 
 	namespace
@@ -738,6 +741,14 @@ namespace oc4::host
 		std::lock_guard lock(g_foundingMutex);
 		std::erase_if(g_foundings, [&](const Founding& f) { return now - f.at > std::chrono::seconds(6); });
 		return g_foundings;
+	}
+
+	std::vector<Entities::Launch> Entities::launches()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		std::lock_guard lock(g_launchMutex);
+		std::erase_if(g_launches, [&](const Launch& l) { return now - l.at > std::chrono::duration<float>(l.seconds); });
+		return g_launches;
 	}
 
 	namespace
@@ -971,11 +982,38 @@ namespace oc4::host
 				std::printf("  surrender %llu: %d slices\n", static_cast<unsigned long long>(g_battleSerial), g_battles.back().slices);
 			return;
 		}
+		if (pDefinition->getMissionType() == MISSION_NUKE)
+		{
+			// (CvUnit::nuke: the game kills the nuke right after, so its figures are kept; shot
+			// down, its defender is the nuke itself)
+			const CvUnit* unit = pDefinition->getUnit(BATTLE_UNIT_ATTACKER);
+			const CvPlot* target = pDefinition->getPlot();
+			if (!unit || !target)
+				return;
+			Launch l;
+			l.x = unit->getX(), l.y = unit->getY();
+			l.owner = unit->getOwner(), l.shownOwner = unit->getVisualOwner(GC.getGame().getActiveTeam());
+			l.direction = int(unit->getFacingDirection(false));
+			l.targetX = target->getX(), l.targetY = target->getY();
+			l.intercepted = pDefinition->getUnit(BATTLE_UNIT_DEFENDER) != nullptr;
+			if (const char* type = GC.getUnitInfo(unit->getUnitType()).getType())
+				l.type = type;
+			l.figures = figuresOf(*unit, false);
+			// (MISSION_NUKE's iTime, 40 of the game's updates: 10 s)
+			l.seconds = std::max(pDefinition->getMissionTime(), 1.0f) * render::kBattleSliceSeconds;
+			l.at = std::chrono::steady_clock::now();
+			std::lock_guard lock(g_launchMutex);
+			l.serial = ++g_launchSerial;
+			if (std::getenv("OC4_PLAY_LOG"))
+				std::printf("  nuke launched from %d,%d at %d,%d%s: %.1fs\n", l.x, l.y, l.targetX, l.targetY, l.intercepted ? ", shot down" : "", l.seconds);
+			g_launches.push_back(std::move(l));
+			return;
+		}
 		if (const MissionTypes m = pDefinition->getMissionType(); m != MISSION_BEGIN_COMBAT)
 		{
 			// (the missions the units act out)
 			if (m != MISSION_PILLAGE && m != MISSION_BOMBARD && m != MISSION_RANGE_ATTACK && m != MISSION_AIRSTRIKE && m != MISSION_AIRBOMB &&
-				m != MISSION_PARADROP && m != MISSION_RECON && m != MISSION_NUKE && m != MISSION_CAPTURED)
+				m != MISSION_PARADROP && m != MISSION_RECON && m != MISSION_CAPTURED)
 				return;
 			const CvUnit* unit = pDefinition->getUnit(BATTLE_UNIT_ATTACKER);
 			if (!unit)
