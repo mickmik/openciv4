@@ -4364,6 +4364,15 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		float flagZoom() const { return fader(map.flagScale, 1); }
 
+		// The units' flags (their medallions and health with them) are up from the camera's
+		// nearest step, where BtS drops them, out to where its map turns to the globe
+		// (CIV4DetailManager's DF_GLOBE_TERRAIN starts at 6000; FLAG_SCALE still grows to 5000).
+		bool flagsUp() const
+		{
+			const float distance = renderer.camera().distance;
+			return distance > map.cameraMinDistance + 0.5f && distance < 6000 && !renderer.globe();
+		}
+
 		// A CIV4DetailManager fader at the camera's distance: between its keys, the nearest
 		// one's beyond them.
 		float fader(const std::vector<std::pair<float, float>>& keys, float none) const
@@ -4500,8 +4509,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		void drawFlags(const Frustum& frustum)
 		{
 			flagDraws.clear();
-			// BtS drops the flags at its last zoom step, where the camera reaches its minimum.
-			if (renderer.camera().distance <= map.cameraMinDistance + 0.5f || renderer.camera().distance >= 22 * S())
+			if (!flagsUp())
 				return;
 			for (const UnitView& u : map.units)
 			{
@@ -5930,8 +5938,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			m->drawTrails(frustum, m->figureZoom());
 			if (options.flags)
 				m->drawFlags(frustum);
-			if (options.flags && options.healthBars && m->renderer.camera().distance > m->map.cameraMinDistance + 0.5f &&
-				m->renderer.camera().distance < 22 * m->S())
+			if (options.flags && options.healthBars && m->flagsUp())
 				m->drawHealthBars(frustum);
 		}
 		m->drawBursts(frustum);
@@ -6004,7 +6011,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			return x > -50 && x < W + 50 && y > -50 && y < H + 50;
 		};
 		// The units' flags: the visible owner's decal and colours, health, and stack count.
-		if (options.flags && options.units && distance < 22 && m->renderer.camera().distance > m->map.cameraMinDistance + 0.5f)
+		if (options.flags && options.units && m->flagsUp())
 			for (const UnitView& u : m->map.units)
 			{
 				const int plot = u.x + u.y * m->map.width;
