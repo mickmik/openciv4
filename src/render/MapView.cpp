@@ -846,6 +846,7 @@ float4 PSWater(WaterOut i) : SV_Target
 		std::shared_ptr<GpuImage> flagDecal; // runtime colours; outlives the GPU model's texture references
 		std::unique_ptr<GpuModel> gpu;
 		std::optional<anim::Sequence> idle, run; // event codes 1000, 1010
+		std::optional<anim::Sequence> runDie; // 1012: killed on its way (a nuke shot down)
 		// A flag's medallions (Medallions.kfm): medallion n (1..7) in state s (0 off, 1 can move,
 		// 2 cannot move, 3 "fortify": white, 4 has moved but can go on) at event code 10 n + s.
 		std::map<uint32_t, anim::Sequence> medallions;
@@ -2266,7 +2267,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			try
 			{
 				const nif::KfmFile file = nif::parseKfm(assets.read(*loc));
-				std::vector<std::pair<uint32_t, std::optional<anim::Sequence>*>> wanted{ { idleCode, &lm.idle }, { 1010u, &lm.run }, { 1020u, &lm.fortify[0] },
+				std::vector<std::pair<uint32_t, std::optional<anim::Sequence>*>> wanted{ { idleCode, &lm.idle }, { 1010u, &lm.run }, { 1012u, &lm.runDie }, { 1020u, &lm.fortify[0] },
 					{ 1021u, &lm.fortified[0] }, { 1030u, &lm.fortify[1] }, { 1031u, &lm.fortified[1] } };
 				for (uint32_t set = 0; set < 3; ++set)
 					for (uint32_t kind = 0; kind < 2; ++kind)
@@ -4273,10 +4274,21 @@ float4 PSWater(WaterOut i) : SV_Target
 						inst.action = u.action, inst.actionStart = time - u.actionSince, inst.actionLength = u.actionLength;
 						inst.actionX = u.actionX, inst.actionY = u.actionY;
 						// (its effect at the plot it aims at: once; a plane's when it is there)
-						const uint64_t once = key * 1000003u + uint64_t(std::lround(inst.actionStart * 10));
+						// (a nuke's: its own unit, kept the while, captured again and again)
+						const bool nuke = u.action == 7 || u.action == 8;
+						const uint64_t once = key * 1000003u + (nuke ? 0 : uint64_t(std::lround(inst.actionStart * 10)));
 						if (i == 0 && !u.actionEffect.empty() && actionsShown.insert(once).second)
 						{
-							if (u.air && (u.actionX != u.x || u.actionY != u.y))
+							if (u.action == 7) // (as it strikes the ground)
+								pendingEffects.push_back({ inst.actionStart + kDive, u.actionEffect, u.actionX, u.actionY });
+							else if (u.action == 8)
+							{
+								// (the defence's laser as it comes, the nuke's fireball where it is hit)
+								pendingEffects.push_back({ inst.actionStart + kShotDown - 0.15f, u.actionEffect, u.actionX, u.actionY });
+								pendingEffects.push_back({ inst.actionStart + kShotDown, "EFFECT_ICBM_FIREBALL_SMALL", u.actionX, u.actionY, 0.5f, 0.5f,
+									diveHeight(kShotDown) });
+							}
+							else if (u.air && (u.actionX != u.x || u.actionY != u.y))
 								pendingEffects.push_back({ inst.actionStart + kFlightOut + strikeTime(*lm) / 2, u.actionEffect, u.actionX, u.actionY });
 							else
 								triggerEffectByType(u.actionEffect, u.actionX, u.actionY);
@@ -4515,7 +4527,8 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : map.units)
 			{
 				const int plot = u.x + u.y * map.width;
-				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size() || u.passing)
+				// (a nuke launched has none: it is no longer the game's)
+				if ((fog && !map.plots[size_t(plot)].visible) || u.shownOwner < 0 || size_t(u.shownOwner) >= map.players.size() || u.passing || u.action == 7 || u.action == 8)
 					continue;
 				// (a unit fighting has no flag, nor its health light, while its battle is shown: the
 				// original's, attacker and defender, Combat Zoom on or off; seen in Wine)
@@ -4936,6 +4949,17 @@ float4 PSWater(WaterOut i) : SV_Target
 			const float t = time - inst.actionStart;
 			if (t < 0 || t > inst.actionLength)
 				return { nullptr, 0.0f };
+			// (a nuke: diving nose first, its engine lit (its run); then striking, gone in it, or
+			// shot down, broken up in its death on its way)
+			if (inst.action == 7 || inst.action == 8)
+			{
+				const LoadedModel& lm = *inst.model;
+				const float end = inst.action == 7 ? kDive : kShotDown;
+				if (t < end)
+					return lm.run && lm.run->duration() > 0 ? std::pair{ &*lm.run, std::fmod(t, lm.run->duration()) } : std::pair{ nullptr, 0.0f };
+				const anim::Sequence* c = inst.action == 7 ? strikeClip(lm) : lm.runDie ? &*lm.runDie : nullptr;
+				return c ? std::pair{ c, std::min(t - end, c->duration()) } : std::pair{ nullptr, 0.0f };
+			}
 			// (a plane strikes over its plot, once, after it flew there; it flies back as it does)
 			if (inst.air && inst.actionX >= 0)
 			{
@@ -4999,6 +5023,15 @@ float4 PSWater(WaterOut i) : SV_Target
 		// A plane's mission: it flies there (kFlightOut seconds), strikes over the plot (its
 		// strike clip, as long as that is), flies back; how high it flies.
 		static constexpr float kFlightOut = 0.8f, kFlightHeight = 0.35f;
+		// A nuke (actions 7 and 8): as its art has it (its run nose down, its strike gone in it, its
+		// run's death broken up), it dives on its plot from so many plots up in so many seconds;
+		// shot down so far into its dive. How high it is then, in plots.
+		static constexpr float kDive = 1.5f, kDiveHeight = 3, kShotDown = 0.6f * kDive;
+		static float diveHeight(float t)
+		{
+			const float f = std::clamp(t / kDive, 0.0f, 1.0f);
+			return kDiveHeight * (1 - f * f);
+		}
 		static const anim::Sequence* strikeClip(const LoadedModel& lm)
 		{
 			for (int kind : { 1, 0 })
@@ -5016,6 +5049,13 @@ float4 PSWater(WaterOut i) : SV_Target
 		// heads; its height over the ground.
 		bool flight(const Instance& inst, Vec3& at, float& yaw, float& height) const
 		{
+			if (inst.action == 7 || inst.action == 8)
+			{
+				// (a nuke: down on its plot from the sky, faster and faster; shot down, where it is hit)
+				const float t = std::max(time - inst.actionStart, 0.0f);
+				height = diveHeight(inst.action == 8 ? std::min(t, kShotDown) : t) * S();
+				return true;
+			}
 			if (!inst.air || inst.action < 0 || inst.actionX < 0)
 				return false;
 			const float t = time - inst.actionStart, over = strikeTime(*inst.model), total = 2 * kFlightOut + over;
@@ -5049,18 +5089,19 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::string type;
 			int x, y;
 			float fx = 0.5f, fy = 0.5f; // where in the plot
+			float lift = 0; // how high over it, in plots
 		};
 		std::vector<PendingEffect> pendingEffects;
 
 		// An effect by its type (CIV4EffectInfos) at the middle of a plot.
 		std::unordered_set<uint64_t> actionsShown;
-		void triggerEffectByType(const std::string& type, int x, int y, float fx = 0.5f, float fy = 0.5f)
+		void triggerEffectByType(const std::string& type, int x, int y, float fx = 0.5f, float fy = 0.5f, float lift = 0)
 		{
 			const auto art = std::ranges::find_if(map.effects, [&](const auto& a) { return _stricmp(a.type.c_str(), type.c_str()) == 0; });
 			if (art == map.effects.end())
 				return;
 			const float wx = (float(x) + fx) * S(), wy = (float(y) + fy) * S();
-			addBurst(model(art->nif, ""), placement({ wx, wy, ground(wx, wy) }, 0, art->scale > 0 ? art->scale : 1));
+			addBurst(model(art->nif, ""), placement({ wx, wy, ground(wx, wy) + lift * S() }, 0, art->scale > 0 ? art->scale : 1));
 		}
 
 		// A worker's figure at work: its work's beginning once, then the work again and again,
@@ -5558,6 +5599,10 @@ float4 PSWater(WaterOut i) : SV_Target
 				const BattlePose battle = inst.figure ? battlePose(inst) : BattlePose{};
 				if (battle.gone || (inst.role == 2 && !battle.fighting))
 					continue;
+				// (a nuke: gone in its strike, or once broken up)
+				if ((inst.action == 7 || inst.action == 8) &&
+					time - inst.actionStart > (inst.action == 7 ? kDive + strikeTime(*inst.model) : kShotDown + (inst.model->runDie ? inst.model->runDie->duration() : 0)))
+					continue;
 				// (a settler founding a city: until its founding is done; without one, gone)
 				if (inst.foundAt >= 0 && (!inst.model->found || time - inst.foundAt > inst.model->found->duration()))
 					continue;
@@ -5879,7 +5924,7 @@ float4 PSWater(WaterOut i) : SV_Target
 				return true;
 			});
 			for (const auto& e : due)
-				m->triggerEffectByType(e.type, e.x, e.y, e.fx, e.fy);
+				m->triggerEffectByType(e.type, e.x, e.y, e.fx, e.fy, e.lift);
 		}
 		if (m->ring.ok)
 			m->ring.player.update(dt);
@@ -6017,7 +6062,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			for (const UnitView& u : m->map.units)
 			{
 				const int plot = u.x + u.y * m->map.width;
-				if (u.passing || (options.fog && !m->map.plots[size_t(plot)].visible))
+				if (u.passing || u.action == 7 || u.action == 8 || (options.fog && !m->map.plots[size_t(plot)].visible))
 					continue;
 				// (a stack fighting shows no flag, nor a ring, while the battle is on: the original's)
 				if (u.battle >= 0)

@@ -617,6 +617,20 @@ namespace oc4::host
 			std::chrono::steady_clock::time_point at;
 		};
 		static std::vector<Founding> foundings();
+		// A nuke launched at a plot the active player sees (MISSION_NUKE; the game removes it right
+		// after, shot down or not): its figures, kept while it lifts off and strikes.
+		struct Launch
+		{
+			int x = 0, y = 0, owner = -1, shownOwner = -1, direction = 4;
+			int targetX = 0, targetY = 0;
+			bool intercepted = false; // (shot down over its target: CvUnit::nuke's mission with a defender)
+			std::string type; // its unit type (its formation)
+			std::vector<const CvArtInfoUnit*> figures;
+			float seconds = 0; // the mission's time
+			uint64_t serial = 0;
+			std::chrono::steady_clock::time_point at;
+		};
+		static std::vector<Launch> launches();
 		static std::vector<Action> actions();
 		// While one is on the game is updated once a battle slice, as its animation goes:
 		// true while it is not yet time for the next update (false: go, counted).

@@ -1741,6 +1741,23 @@ namespace oc4::host
 			if (side == 0 && g.siegeTower)
 				u.siegeTower = siegeTower();
 		}
+		// The nukes just launched: gone from the game, they dive on the plot they strike, as
+		// their art has it (nose first); shot down, the defence's laser there instead.
+		for (const Entities::Launch& l : Entities::launches())
+		{
+			render::UnitView& u = s.units.emplace_back();
+			u.id = -3000000 - int(l.serial % 1000000);
+			u.x = l.targetX, u.y = l.targetY, u.owner = l.owner, u.shownOwner = l.shownOwner, u.direction = l.direction;
+			u.action = l.intercepted ? 8 : 7;
+			u.actionSince = std::chrono::duration<float>(std::chrono::steady_clock::now() - l.at).count();
+			u.actionLength = l.seconds;
+			u.actionX = l.targetX, u.actionY = l.targetY;
+			u.actionEffect = l.intercepted ? "EFFECT_ICBM_SW_LASER" : "EFFECT_ICBM_NUCLEAR_EXPLOSION";
+			if (const auto f = m_formationOfUnit.find(l.type); f != m_formationOfUnit.end())
+				u.formation = f->second;
+			for (const CvArtInfoUnit* info : l.figures)
+				addFigure(u, info);
+		}
 		// The settlers that just founded a city: gone from the game, they found it on the map.
 		for (const Entities::Founding& f : Entities::foundings())
 		{
