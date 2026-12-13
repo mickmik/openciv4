@@ -318,7 +318,7 @@ namespace oc4::render
 		// map of 1024 texels a side, 1 of 2048), the corners' shade, and the water's own look: its
 		// colour by how far the land is, its foam, its waves and what they reflect. All none: the
 		// original's look.
-		void setEffects(const std::array<int, 6>& levels);
+		void setEffects(const std::array<int, 7>& levels);
 		int maxAntiAliasing() const;
 		void setWorldBuilder(bool on);
 

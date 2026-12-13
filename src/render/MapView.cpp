@@ -83,7 +83,7 @@ Texture2DArray decals : register(t2, space2);    // features painted on the grou
 Texture2DArray details : register(t3, space2);   // the terrains' detail textures (grey around one half)
 Texture2D cells : register(t4, space2);          // 16-bit unorm, two texels a tile: its layers lowest first (atlas slice | rotation << 14), 0xFFFF none
 Texture2D borders : register(t5, space2);        // the culture borders' tiles, four texels a plot corner: owner + 1, cell, slice of borderArt, quarter turns (clockwise)
-Texture2DArray borderArt : register(t6, space2); // the original's border tiles (noriverborder.dds, the rivers' BorderFiles...): their alpha
+Texture2DArray borderArt : register(t6, space2); // the original's border tiles (noriverborder.dds, the rivers' BorderFiles...): their alpha, and the two-colour stripe inside their line
 SamplerState atlasSampler : register(s1, space2);
 SamplerState borderArtSampler : register(s6, space2);
 SamplerState decalSampler : register(s2, space2);
@@ -242,6 +242,7 @@ float4 cultureBorder(float2 p)
 	c.y = wrapY ? w.y : clamp(c.y, 0, corners.y - 1);
 	float best = 0;
 	uint owner = 0;
+	float3 bestUV = 0;
 	[unroll] for (int s = 0; s < 4; ++s)
 	{
 		uint4 t = uint4(round(borders.Load(int3(c.x * 4 + s, c.y, 0)) * 255.0));
@@ -256,13 +257,26 @@ float4 cultureBorder(float2 p)
 		{
 			best = a;
 			owner = t.r;
+			bestUV = float3(uv, t.b);
 		}
 	}
 	if (owner == 0)
 		return 0;
-	float3 oc = playerColors[min(owner - 1, 255)].rgb;
+	float4 pc = playerColors[min(owner - 1, 255)];
+	float3 oc = pc.rgb;
 	// (the line, the tiles' opaque middle, a shade darker, as measured before)
 	float stroke = smoothstep(0.6, 0.95, best);
+	// Two colours, as Civilization VI draws its borders: right inside the line, a thin stripe of
+	// the owner's second colour (w: its 8-bit red, green and blue, packed, at least 1; 0 none),
+	// where the tile's art has it (its second channel, worked out from the art's line when it
+	// is loaded: as wide at sea, where the glow is wide, as on land).
+	uint packed = uint(pc.w);
+	if (packed != 0)
+	{
+		float stripe = borderArt.SampleLevel(borderArtSampler, bestUV, 0).g * (1 - stroke);
+		float3 sc = float3((packed >> 16) & 255, (packed >> 8) & 255, packed & 255) / 255.0;
+		return float4(lerp(oc * lerp(1, 0.85, stroke), sc, stripe), lerp(best * lerp(1, 0.95, stroke), 0.9, stripe));
+	}
 	return float4(oc * lerp(1, 0.85, stroke), best * lerp(1, 0.95, stroke));
 }
 
@@ -2713,8 +2727,38 @@ float4 PSWater(WaterOut i) : SV_Target
 			updateCells(data);
 		}
 
+		// A border tile's alpha, and beside it (RG) the stripe of the two-colour borders: the
+		// texels within kStripe plots of the tile's line (its opaque middle) on its inner side
+		// (where the art glows: outside the line it is clear), not across a cell's edge, soft
+		// over its last texel.
+		static std::vector<uint8_t> borderStripe(const std::vector<uint8_t>& alpha)
+		{
+			constexpr int kCell = kBorderArtSize / 4;
+			constexpr float kStripe = 0.035f * kCell;
+			constexpr int kReach = int(kStripe) + 1;
+			const auto line = [&](int x, int y) { return alpha[size_t(y) * kBorderArtSize + size_t(x)] >= 230; };
+			std::vector<uint8_t> rg(alpha.size() * 2, 0);
+			for (int y = 0; y < kBorderArtSize; ++y)
+				for (int x = 0; x < kBorderArtSize; ++x)
+				{
+					const uint8_t a = alpha[size_t(y) * kBorderArtSize + size_t(x)];
+					rg[(size_t(y) * kBorderArtSize + size_t(x)) * 2] = a;
+					if (a < 64 || a >= 230)
+						continue;
+					const int cx = x / kCell * kCell, cy = y / kCell * kCell;
+					float nearest = kReach + 1.0f;
+					for (int v = std::max(cy, y - kReach); v <= std::min(cy + kCell - 1, y + kReach); ++v)
+						for (int u = std::max(cx, x - kReach); u <= std::min(cx + kCell - 1, x + kReach); ++u)
+							if (line(u, v))
+								nearest = std::min(nearest, std::hypot(float(u - x), float(v - y)));
+					rg[(size_t(y) * kBorderArtSize + size_t(x)) * 2 + 1] = uint8_t(std::lround(255 * std::clamp(kStripe + 0.5f - nearest, 0.0f, 1.0f)));
+				}
+			return rg;
+		}
+
 		// The culture borders' tiles, the original's (CIV4RiverModelInfos' BorderFile and the two
-		// without a river), a slice each of borderArtTex: their alpha (they are white).
+		// without a river), a slice each of borderArtTex: their alpha (they are white), and the
+		// stripe of the two-colour borders (borderStripe).
 		void buildBorderArt()
 		{
 			std::vector<std::string> files{ "Art/Terrain/Routes/Rivers/NoRiverBorder.dds", "Art/Terrain/Routes/Rivers/NoRiverCurvedBorder.dds" };
@@ -2753,10 +2797,10 @@ float4 PSWater(WaterOut i) : SV_Target
 					}
 				else
 					problem(std::format("{}: not found", f));
-				slices.push_back(std::move(alpha));
+				slices.push_back(borderStripe(alpha));
 			}
 			const std::vector<std::span<const uint8_t>> subresources(slices.begin(), slices.end());
-			borderArtTex = renderer.createTexture(kBorderArtSize, kBorderArtSize, uint32_t(slices.size()), 1, TextureFormat::R8, subresources);
+			borderArtTex = renderer.createTexture(kBorderArtSize, kBorderArtSize, uint32_t(slices.size()), 1, TextureFormat::RG8, subresources);
 		}
 
 		// The culture borders, as the original draws them: at every plot corner, for each owner
@@ -4527,7 +4571,10 @@ float4 PSWater(WaterOut i) : SV_Target
 				tc.playerColors[i][0] = c.r;
 				tc.playerColors[i][1] = c.g;
 				tc.playerColors[i][2] = c.b;
-				tc.playerColors[i][3] = 1;
+				// (the second colour of the borders' band, packed as 24 bits: a float holds them exactly)
+				const Color& d = map.players[i].secondary;
+				const auto byte = [](float v) { return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
+				tc.playerColors[i][3] = renderer.twoColorBorders() ? float(std::max(1u, (byte(d.r) << 16) | (byte(d.g) << 8) | byte(d.b))) : 0;
 			}
 			return tc;
 		}
