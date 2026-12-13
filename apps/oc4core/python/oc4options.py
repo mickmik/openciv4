@@ -46,7 +46,7 @@ _profile = {
 	'player': {},
 	'clock': False, 'hours24': False,
 	'graphicsLevel': 0, 'renderQuality': 0, 'globeView': 0, 'movieQuality': 0, 'mainMenu': 0, 'antiAliasing': 2, 'uiScale': 0,
-	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 2, 'foam': 2, 'waves': 2,
+	'shadows': 2, 'shadowDetail': 1, 'corners': 2, 'waterColour': 2, 'foam': 2, 'waves': 2, 'borders': 1,
 	'speakers': '', 'musicPath': '', 'voice': False,
 	'wasdPan': False, 'autoEndTurn': False, 'edgeScroll': True, 'keepAttacker': False, 'wideTech': True, 'stackBattles': True,
 	'language': -1, # the game's (the options' pull down), -1 the computer's
@@ -58,10 +58,10 @@ _LANGUAGES = ('en', 'fr', 'de', 'it', 'es')
 # The effects, each chosen on its own on the graphics tab, where the original has its one render
 # quality: the profile's keys in the host's order (set_effect), their levels as they start, and
 # what the tab shows for each (English, French): its label and its levels' names.
-_EFFECTS = ('shadows', 'shadowDetail', 'corners', 'waterColour', 'foam', 'waves')
-_EFFECT_DEFAULTS = (2, 1, 2, 2, 2, 2)
+_EFFECTS = ('shadows', 'shadowDetail', 'corners', 'waterColour', 'foam', 'waves', 'borders')
+_EFFECT_DEFAULTS = (2, 1, 2, 2, 2, 2, 1)
 # (what the one render quality gave: high, medium, low)
-_EFFECTS_BY_QUALITY = ((2, 1, 2, 2, 2, 2), (2, 0, 0, 2, 2, 2), (0, 0, 0, 0, 0, 0))
+_EFFECTS_BY_QUALITY = ((2, 1, 2, 2, 2, 2, 1), (2, 0, 0, 2, 2, 2, 1), (0, 0, 0, 0, 0, 0, 1))
 _EFFECT_TEXTS = (
 	((u'Shadows', u'None', u'Light', u'Normal', u'Strong'), (u'Ombres port\xe9es', u'Aucune', u'L\xe9g\xe8res', u'Normales', u'Fortes')),
 	((u'Shadow detail', u'Normal', u'High'), (u'Finesse des ombres', u'Normale', u'Haute')),
@@ -69,6 +69,8 @@ _EFFECT_TEXTS = (
 	((u'Water colour', u'Original', u'Light', u'Normal', u'Strong'), (u"Couleur de l'eau", u"D'origine", u'L\xe9g\xe8re', u'Normale', u'Forte')),
 	((u'Foam', u'None', u'Light', u'Normal', u'Strong'), (u'\xc9cume', u'Aucune', u'L\xe9g\xe8re', u'Normale', u'Forte')),
 	((u'Waves and reflections', u'None', u'Light', u'Normal', u'Strong'), (u'Vagues et reflets', u'Aucuns', u'L\xe9gers', u'Normaux', u'Forts')),
+	# (two colours: a band of the owner's second colour inside the line, as Civilization VI draws them)
+	((u'Borders', u'Original', u'Two colours'), (u'Fronti\xe8res', u"D'origine", u'Deux couleurs')),
 )
 
 

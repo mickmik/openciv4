@@ -254,7 +254,7 @@ namespace oc4::host
 		int antiAliasing() const { return m_antiAliasing; }
 		void setAntiAliasing(int level) { m_antiAliasing = level; }
 		// The effects (the profile's, as MapWindow::setEffects takes them).
-		const std::array<int, 6>& effects() const { return m_effects; }
+		const std::array<int, 7>& effects() const { return m_effects; }
 		void setEffect(int effect, int level)
 		{
 			if (effect >= 0 && size_t(effect) < m_effects.size())
@@ -472,7 +472,7 @@ namespace oc4::host
 		std::vector<char> m_profileOptions; // empty: XML defaults
 		int m_uiScale = 0, m_forcedUiScale = -1;
 		int m_antiAliasing = 0;
-		std::array<int, 6> m_effects{ 2, 1, 2, 2, 2, 2 };
+		std::array<int, 7> m_effects{ 2, 1, 2, 2, 2, 2, 1 };
 		bool m_wasdPan = false, m_forcedWasdPan = false;
 		bool m_autoEndTurn = false, m_forcedAutoEndTurn = false;
 		render::EdgeScrollOption m_edgeScroll;

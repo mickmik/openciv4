@@ -25,6 +25,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <chrono>
@@ -108,6 +110,77 @@ namespace oc4::host
 				return static_cast<int>(state % static_cast<unsigned long long>(n));
 			}
 		};
+
+		// A player colour's primary as CIE L*a*b* (sRGB, D65): the distance between two of them
+		// (CIE76) is how unlike they look.
+		std::array<double, 3> colorLab(PlayerColorTypes color)
+		{
+			const NiColorA& c = GC.getColorInfo(static_cast<ColorTypes>(GC.getPlayerColorInfo(color).getColorTypePrimary())).getColor();
+			const auto linear = [](double u) { return u <= 0.04045 ? u / 12.92 : std::pow((u + 0.055) / 1.055, 2.4); };
+			const double r = linear(c.r), g = linear(c.g), b = linear(c.b);
+			const double x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, y = 0.2126 * r + 0.7152 * g + 0.0722 * b,
+						 z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+			const auto f = [](double t) { return t > 0.008856 ? std::cbrt(t) : 7.787 * t + 16.0 / 116.0; };
+			return { 116 * f(y) - 16, 500 * (f(x) - f(y)), 200 * (f(y) - f(z)) };
+		}
+
+		double colorDistance(PlayerColorTypes a, PlayerColorTypes b)
+		{
+			const auto p = colorLab(a), q = colorLab(b);
+			return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+		}
+
+		// Two civilizations' own colours can look alike (Russia's dark red and Japan's red, the
+		// Holy Roman Empire's lemon and the Incas' gold): their borders, names and the score
+		// graph's lines are then told apart only with care. As Civilization VI does, a player
+		// whose colour is too close to one kept before it (the human's is always kept, then the
+		// slots' order) takes the game's colour farthest from all those in the game. Deterministic,
+		// without the setup's random: the same game the same colours, on every machine.
+		void distinctColors(CvInitCore& ic)
+		{
+			constexpr double kTooClose = 40; // CIE76: Mali's olive and the Incas' gold are 36 apart
+			std::vector<PlayerColorTypes> kept;
+			std::vector<PlayerTypes> again;
+			const auto nearest = [&](PlayerColorTypes c) {
+				double d = 1e9;
+				for (PlayerColorTypes k : kept)
+					d = std::min(d, colorDistance(c, k));
+				return d;
+			};
+			std::vector<PlayerTypes> order;
+			order.push_back(ic.getActivePlayer());
+			order.push_back(barbarianPlayer());
+			for (int p = 0; p < maxPlayers(); ++p)
+				if (static_cast<PlayerTypes>(p) != ic.getActivePlayer() && static_cast<PlayerTypes>(p) != barbarianPlayer())
+					order.push_back(static_cast<PlayerTypes>(p));
+			for (PlayerTypes p : order)
+			{
+				if (ic.getSlotStatus(p) != SS_TAKEN && ic.getSlotStatus(p) != SS_COMPUTER)
+					continue;
+				const PlayerColorTypes c = ic.getColor(p);
+				if (c == NO_PLAYERCOLOR)
+					continue;
+				// (the barbarians keep theirs, and count as the others do)
+				if (p == barbarianPlayer() || nearest(c) >= kTooClose)
+					kept.push_back(c);
+				else
+					again.push_back(p);
+			}
+			for (PlayerTypes p : again)
+			{
+				const PlayerColorTypes own = ic.getColor(p);
+				PlayerColorTypes best = own;
+				double bestDistance = nearest(own);
+				for (int c = 0; c < GC.getNumPlayerColorInfos(); ++c)
+					if (const double d = nearest(static_cast<PlayerColorTypes>(c)); d > bestDistance)
+					{
+						best = static_cast<PlayerColorTypes>(c);
+						bestDistance = d;
+					}
+				ic.setColor(p, best);
+				kept.push_back(best);
+			}
+		}
 	}
 
 	void GameSession::initEngine()
@@ -328,6 +401,7 @@ namespace oc4::host
 		ic.setColor(barbarianPlayer(), static_cast<PlayerColorTypes>(GC.getCivilizationInfo(barbCiv).getDefaultPlayerColor()));
 
 		ic.setActivePlayer(static_cast<PlayerTypes>(0));
+		distinctColors(ic);
 	}
 
 	namespace py = pybind11;

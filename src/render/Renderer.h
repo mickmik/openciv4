@@ -342,6 +342,9 @@ float distanceFog(float3 p)
 		// the original's flat water (in the shadows of what stands on it, when there are shadows).
 		void setWaterLook(float colour, float foam, float waves) { m_waterLook = { colour, foam, waves }; }
 		const std::array<float, 3>& waterLook() const { return m_waterLook; }
+		// The culture borders with a band of the owner's second colour inside the line (else the original's one colour).
+		void setTwoColorBorders(bool on) { m_twoColorBorders = on; }
+		bool twoColorBorders() const { return m_twoColorBorders; }
 
 		// decalOverride replaces the model's decal maps (runtime civilization flags); its owner
 		// must keep the image alive while the uploaded model is used.
@@ -501,6 +504,7 @@ float distanceFog(float3 p)
 		bool m_shadowPass = false; // (drawing into it)
 		float m_shadowStrength = 0.42f, m_occlusionStrength = 0.55f;
 		std::array<float, 3> m_waterLook{};
+		bool m_twoColorBorders = true;
 		float m_shadowProj[16]{};  // (row-major, as m_viewProj)
 		std::shared_ptr<GpuImage> m_heightMap; // (the occlusion's)
 		uint32_t m_heightMapSize = 0;
