@@ -65,8 +65,19 @@ namespace oc4::host
 	{
 		// (shown at the next frame when nothing else is up; a talk waits in the player's queue, as
 		// the original keeps it, saved with the game)
-		if (params && p != NO_PLAYER)
-			playerOf(p).addDiplomacy(params);
+		if (!params || p == NO_PLAYER)
+			return;
+		// (over the network, another human's talk comes up on that player's machine, as the
+		// original's: kept here it would wait in that player's queue, saved with the game, and come
+		// up for whoever loads the host's save, every talk since the game began)
+		if (p != GC.getGame().getActivePlayer() && GC.getGame().isNetworkMultiPlayer())
+		{
+			if (std::getenv("OC4_PLAY_LOG"))
+				std::printf("  talk of player %d with player %d: on that player's machine\n", int(params->getWhoTalkingTo()), int(p));
+			delete params;
+			return;
+		}
+		playerOf(p).addDiplomacy(params);
 	}
 
 	void Diplomacy::ask(CvDiploParameters* params, PlayerTypes p)

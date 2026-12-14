@@ -18,6 +18,8 @@
 #include "CvMap.h"
 #include "CvMapGenerator.h"
 #include "CvPlayerAI.h"
+#include "CvDiploParameters.h"
+#include "CvPopupInfo.h"
 #include "CvTeamAI.h"
 
 #include <pybind11/pybind11.h>
@@ -730,8 +732,11 @@ namespace oc4::host
 			size_t dropped = 0;
 			while (CvPopupInfo* info = player(humans[h]).popFrontPopup())
 				delete info, ++dropped;
+			// (and the leaders' talks with them, the same)
+			while (CvDiploParameters* talk = player(humans[h]).popFrontDiplomacy())
+				delete talk, ++dropped;
 			if (dropped)
-				std::printf("  multiplayer: %zu popups of player %d left from the host's game\n", dropped, humans[h]);
+				std::printf("  multiplayer: %zu popups and talks of player %d left from the host's game\n", dropped, humans[h]);
 		}
 		GC.getGame().setActivePlayer(static_cast<PlayerTypes>(seat));
 		m_utility.setProfileOptionsFromPlayer(static_cast<PlayerTypes>(seat));
