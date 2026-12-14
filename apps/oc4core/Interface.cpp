@@ -1560,6 +1560,16 @@ namespace oc4::host
 		if (!pInfo)
 			return;
 		const PlayerTypes player = ePlayer == NO_PLAYER ? GC.getGame().getActivePlayer() : ePlayer;
+		// Over the network each game shows its own player's popups only, as the original's: another
+		// human's come up on that player's machine. (Kept here, they piled up in that player's list,
+		// which the saves keep: who loaded the host's save got every one since the game began.)
+		if (player != GC.getGame().getActivePlayer() && GC.getGame().isNetworkMultiPlayer())
+		{
+			if (std::getenv("OC4_PLAY_LOG"))
+				std::printf("  popup %d for player %d: shown on that player's machine\n", int(pInfo->getButtonPopupType()), int(player));
+			delete pInfo;
+			return;
+		}
 		if (std::getenv("OC4_PLAY_LOG"))
 			std::printf("  popup %d queued for player %d\n", int(pInfo->getButtonPopupType()), int(player));
 		// The player's list is what a save keeps of the popups not yet shown.

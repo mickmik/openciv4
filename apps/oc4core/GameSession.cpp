@@ -723,6 +723,16 @@ namespace oc4::host
 				ic.setSlotStatus(static_cast<PlayerTypes>(p), SS_COMPUTER);
 			player(p).updateHuman();
 		}
+		// (a save made before each game kept only its own player's popups holds, for the other
+		// humans, every popup the host's game had for them since the game began: none of theirs)
+		for (size_t h = 1; h < humans.size(); ++h)
+		{
+			size_t dropped = 0;
+			while (CvPopupInfo* info = player(humans[h]).popFrontPopup())
+				delete info, ++dropped;
+			if (dropped)
+				std::printf("  multiplayer: %zu popups of player %d left from the host's game\n", dropped, humans[h]);
+		}
 		GC.getGame().setActivePlayer(static_cast<PlayerTypes>(seat));
 		m_utility.setProfileOptionsFromPlayer(static_cast<PlayerTypes>(seat));
 		// (the mods' scripts draw from Python's random module too: the same numbers in every game)
