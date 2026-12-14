@@ -13,6 +13,7 @@
 #include "CvSelectionGroup.h"
 #include "CvTalkingHeadMessage.h"
 #include "CvUnit.h"
+#include "Net.h"
 
 #include "render/MapSnapshot.h"
 
@@ -818,8 +819,8 @@ namespace oc4::host
 			if (!playing.started)
 			{
 				// (the game has gone on, and the player waits for them: faster than a battle shown,
-				// and faster still while others wait behind it)
-				const float speed = g_replays.size() > 1 ? 2.0f : 1.5f;
+				// and faster still while others wait behind it; a battle the game shows, at its pace)
+				const float speed = g_replays.size() > 1 ? 2.0f : playing.shown ? 1.0f : 1.5f;
 				playing.started = true;
 				playing.battle.start = playing.strike.start = now;
 				playing.battle.speed = speed;
@@ -957,6 +958,11 @@ namespace oc4::host
 		return out;
 	}
 
+	namespace
+	{
+		Entities::Ghost ghostOf(const CvUnit& unit, float health);
+	}
+
 	void Entities::AddMission(const CvMissionDefinition* pDefinition)
 	{
 		if (!pDefinition)
@@ -1067,6 +1073,32 @@ namespace oc4::host
 		// Utility::getSecsPerTurn's 1 second a turn)
 		b.slices = std::max(1, int(std::lround(def.getMissionTime() / 1.0f)));
 		b.start = std::chrono::steady_clock::now();
+		// A multiplayer game is not held for it: every player's game runs the host's frames
+		// together, and one held would hold them all (a click's order coming back seconds later).
+		// It plays as a stack attack's does, its two units kept as they were before it.
+		if (Net::get().active())
+		{
+			Replay replay;
+			replay.shown = true;
+			for (int side = 0; side < BATTLE_UNIT_COUNT; ++side)
+			{
+				const CvUnit& unit = side == BATTLE_UNIT_ATTACKER ? *attacker : *defender;
+				const int most = unit.maxHitPoints();
+				const int before = def.getDamage(BattleUnitTypes(side), BATTLE_TIME_BEGIN);
+				replay.unit[side] = ghostOf(unit, most > 0 ? 1 - float(std::clamp(before, 0, most)) / float(most) : 1.0f);
+			}
+			{
+				std::lock_guard lock(g_battleMutex);
+				b.serial = ++g_battleSerial;
+			}
+			if (std::getenv("OC4_PLAY_LOG"))
+				std::printf("  battle %llu (played beside the game): %zu rounds, %d slices\n", static_cast<unsigned long long>(b.serial), b.rounds.size(), b.slices);
+			replay.battle = std::move(b);
+			replay.turn = GC.getGame().getGameTurn(), replay.slice = GC.getGame().getTurnSlice();
+			std::lock_guard lock(g_replayMutex);
+			g_replays.push_back(std::move(replay));
+			return;
+		}
 		std::lock_guard lock(g_battleMutex);
 		b.serial = ++g_battleSerial;
 		g_battles.push_back(std::move(b));
@@ -1316,6 +1348,13 @@ namespace oc4::host
 	{
 		std::lock_guard lock(g_replayMutex);
 		return playingReplay() != nullptr;
+	}
+
+	bool Entities::replayingAfterTheFact()
+	{
+		std::lock_guard lock(g_replayMutex);
+		const Replay* playing = playingReplay();
+		return playing && !playing->shown;
 	}
 
 	void Entities::skipReplays()

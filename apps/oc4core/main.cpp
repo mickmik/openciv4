@@ -1364,9 +1364,10 @@ namespace
 					// the attacker; nor while a city's screen is up: the next unit would take the
 					// selection and close it, as when the turn's "what to build" popup is answered with
 					// Examine City. It comes once the screen is left, after the question the city asks again.
-					// Nor while a stack attack's battles play, after the fact: the camera stays on them.)
+					// Nor while a stack attack's battles play, after the fact: the camera stays on them.
+					// A battle the game shows, in a multiplayer game, holds it no more than one shown.)
 					if (ui.getCycleSelectionCounter() > 0 && !ui.isDiploOrPopupWaiting() && !keptAttacker && !ui.isCityScreenUp() &&
-						!host::Entities::replaying())
+						!host::Entities::replayingAfterTheFact())
 					{
 						ui.changeCycleSelectionCounter(-1);
 						if (ui.getCycleSelectionCounter() == 0)
@@ -1661,8 +1662,9 @@ namespace
 					continue;
 				changed = true;
 				// (a stack attack's battles play, after the fact: a click on the map passes them, and
-				// does nothing else)
-				if (host::Entities::replaying())
+				// does nothing else; not a battle the game shows, in a multiplayer game: the click
+				// does what it does while one is shown)
+				if (host::Entities::replayingAfterTheFact())
 				{
 					host::Entities::skipReplays();
 					continue;

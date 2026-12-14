@@ -585,6 +585,9 @@ namespace oc4::host
 			Ghost unit[2]; // attacker, defender
 			bool started = false;
 			bool air = false; // a plane's strike: its action, no battle
+			// A battle the game shows, in a multiplayer game: played the same way, beside the game
+			// and at its own pace, the game not held for it (every player's game would wait).
+			bool shown = false;
 			Action strike;
 			int turn = -1, slice = -1; // the game's update it was fought in
 		};
@@ -596,6 +599,9 @@ namespace oc4::host
 		// would take the camera away from them, as a shown battle holds its group; nor does the game
 		// ask what comes of them (a city taken: keep it or raze it) or tell it (their messages).
 		static bool replaying();
+		// Whether one played after the fact plays (a stack attack's, a plane's strike): not a battle
+		// the game shows, during which the player plays on as while the game shows one.
+		static bool replayingAfterTheFact();
 		// The player has seen enough: those playing and waiting are dropped.
 		static void skipReplays();
 		// The last one waiting (0: none), and whether it and those before it are over: what the
