@@ -48,6 +48,25 @@ update() {
 }
 update "$@"
 
+# What the game writes, when it has no terminal to show it in (started from its icon): into a
+# journal beside its saves, so that a crash leaves its reason somewhere (the engine writes it, with
+# the calls that led to it, on its error output). The journals of the 4 starts before are kept
+# (journal.1.txt the last one). The engine's later copies write into the same.
+if [ ! -t 2 ]; then
+	logs="${OC4_DOCUMENTS:-$HOME/Documents}/My Games/openciv4"
+	if mkdir -p "$logs" 2>/dev/null; then
+		for n in 3 2 1; do
+			[ -f "$logs/journal.$n.txt" ] && mv -f "$logs/journal.$n.txt" "$logs/journal.$((n + 1)).txt"
+		done
+		[ -f "$logs/journal.txt" ] && mv -f "$logs/journal.txt" "$logs/journal.1.txt"
+		# (a redirection that fails would end this script: the file is tried first)
+		if touch "$logs/journal.txt" 2>/dev/null && [ -w "$logs/journal.txt" ]; then
+			exec >"$logs/journal.txt" 2>&1
+			echo "OpenCiv4 $(cat "$here/usr/share/openciv4/version" 2>/dev/null), started $(date '+%Y-%m-%d %H:%M:%S')"
+		fi
+	fi
+fi
+
 is_root() { [ -n "$1" ] && [ -d "$1/Assets" ] && [ -d "$1/Beyond the Sword" ]; }
 
 # Where it may be: the variables, then each Steam (native, Flatpak, Snap) and the libraries its
