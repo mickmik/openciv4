@@ -9,6 +9,7 @@
 #include "CvPlayerAI.h"
 #include "CvPlot.h"
 #include "CvPopupInfo.h"
+#include "CvDiploParameters.h"
 #include "CvPopupReturn.h"
 #include "CvSelectionGroup.h"
 #include "CvTalkingHeadMessage.h"
@@ -135,6 +136,8 @@ namespace oc4::host
 		// (the active player's own contact: at once; another's waits in the player's queue)
 		if (pDiploParams && ePlayer != NO_PLAYER && diplomacyAsked && ePlayer == GC.getGame().getActivePlayer())
 			diplomacyAsked(pDiploParams, ePlayer);
+		else if (pDiploParams && ePlayer != NO_PLAYER && ePlayer != GC.getGame().getActivePlayer() && GC.getGame().isNetworkMultiPlayer())
+			delete pDiploParams; // (over the network: on that player's machine, as Diplomacy::begin)
 		else if (pDiploParams && ePlayer != NO_PLAYER)
 			CvPlayerAI::getPlayerNonInl(ePlayer).addDiplomacy(pDiploParams);
 	}
