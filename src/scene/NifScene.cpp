@@ -572,7 +572,10 @@ namespace oc4::scene
 					item.bindBounds.add(p);
 				}
 				if (treeText(geom))
+				{
 					item.trees = treePositions(item.vertices);
+					item.material.trees = true;
+				}
 				m_model.items.push_back(std::move(item));
 			}
 

@@ -38,6 +38,7 @@ namespace oc4::render
 		// (kShoreRange in the shader, of a plot), and how much bluer than red the ground is there.
 		constexpr int kShoreTexels = 24;
 		constexpr float kShoreBlue = -0.08f;
+		constexpr float kTreeSway = 0.03f;  // how far a forest's tree leans at most, for each unit of its height
 		constexpr float kDuelReach = 0.15f; // (plots: how near a fighting figure comes to its foe, hand to hand)
 		constexpr int kSub = 8;          // terrain quads per plot side
 		constexpr size_t kMaxPlayers = 256;
@@ -5938,6 +5939,9 @@ float4 PSWater(WaterOut i) : SV_Target
 		m->matchSamples();
 		m->frozen = options.frozen;
 		m->showEffects = options.effects;
+		// (measured on the original: every forest and jungle sways, with a period of 2 pi seconds;
+		// still with the game's option "Animations Frozen")
+		m->renderer.setTreeSway(m->frozen ? 0.0f : kTreeSway, m->time);
 		if (m->fog != options.fog)
 		{
 			m->fog = options.fog;

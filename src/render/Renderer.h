@@ -124,8 +124,8 @@ namespace oc4::render
 cbuffer Frame : register(b0, UNIFORMS)
 {
 	float4x4 viewProj;
-	float3 lightDir;     float pad0;
-	float3 lightColor;   float pad1;
+	float3 lightDir;     float treeSway; // how far the forests' trees lean at most, for each unit of height (0: still)
+	float3 lightColor;   float treeTime; // where in their sway they are, in radians
 	float3 ambientLight; float pad2;
 	float3 eyePos;       float fogDistance; // the distance fog: the camera's distance from what it looks at (0: none)
 	float4 groundGrid;   // terrain heights: 1 / cell size, columns, rows, wrap width (0: none)
@@ -395,6 +395,8 @@ float distanceFog(float3 p)
 		// BGRA8, alpha forced to 255.
 		std::vector<uint8_t> readback(uint32_t& width, uint32_t& height);
 
+		// The forests' trees sway: at most this far for each unit of height, at this time (seconds).
+		void setTreeSway(float sway, float time);
 		// The terrain's heights (R32Float, sample (i, j) at (i, j) * cellSize) for models drawn on the ground.
 		void setGround(const GpuImage* heights, float cellSize, uint32_t columns, uint32_t rows, float wrapWidth);
 		// The fog of war over the models, as the terrain shows it: the plots (RGBA16, bit 2 of
@@ -547,6 +549,7 @@ float distanceFog(float3 p)
 		bool m_viewOnNothing = false; // ... a view on nothing: what is not blended covers it (alpha 1)
 		bool m_viewAlphaTwice = false; // ... its blended items' alpha counted twice (beginView)
 		bool m_unitLight = false;     // setUnitLight
+		float m_treeSway = 0, m_treeTime = 0; // setTreeSway
 		Vec3 m_viewEye;
 
 		// Blended items of the current frame, drawn by endFrame.
