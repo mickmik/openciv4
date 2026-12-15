@@ -126,6 +126,8 @@ namespace oc4::scene
 
 		// A forest piece's trees not drawn (DrawItem::trees): tree i by bit i - 1.
 		uint32_t treesCut = 0;
+		// A forest piece: its trees sway, each by its number (the red of its vertices' colour).
+		bool trees = false;
 	};
 
 	struct Node

@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <numbers>
 #include <stdexcept>
 
 using namespace DirectX;
@@ -74,7 +75,7 @@ cbuffer Object : register(b1, UNIFORMS)
 	float4 world[3];    // rigid items: 3x4 rows, p' = (dot(row0,p), dot(row1,p), dot(row2,p))
 	float4 baseUv[2];   // 2x3 rows: uv' = (dot(row0.xyz, (u,v,1)), dot(row1.xyz, (u,v,1)))
 	float4 decalUv[2];
-	uint flags;         // bit0 base map, bit1 alpha test, bits2-3 vertex color mode, bit4 lit, bit5 decal, bit6 team colour base, bit7 skinned, bit8 on the ground, bit11 a leader's shading, bit12 flag, bit13 alpha twice, bit14 the units' light, bit15 fixed lights, bit16 a mech unit's colour (its alpha: the player's)
+	uint flags;         // bit0 base map, bit1 alpha test, bits2-3 vertex color mode, bit4 lit, bit5 decal, bit6 team colour base, bit7 skinned, bit8 on the ground, bit11 a leader's shading, bit12 flag, bit13 alpha twice, bit14 the units' light, bit15 fixed lights, bit16 a mech unit's colour (its alpha: the player's), bit17 a forest piece
 	uint alphaFunc;
 	float alphaRef;
 	uint treesCut;      // a forest piece (its vertices' red: the tree, 1-based): trees 1..32 by bit not drawn
@@ -188,6 +189,10 @@ PSIn VSMain(VSIn i)
 	}
 	if (flags & 256) // laid on the terrain (roads): heights are over it
 		p.z += groundAt(p.xy);
+	// A forest's trees lean west and east with time as the original's: the foot still, the top the
+	// most, each a radian after the one numbered before it.
+	if (flags & 131072)
+		p.x += treeSway * (p.z - world[2].w) * sin(treeTime + round(i.col.r * 255));
 	PSIn o;
 	o.flat = p.xy;
 	p = globeBend(p);
@@ -372,9 +377,9 @@ float4 PSOverlay(Out p) : SV_Target
 		{
 			XMFLOAT4X4 viewProj;
 			XMFLOAT3 lightDir;
-			float pad0;
+			float treeSway;
 			XMFLOAT3 lightColor;
-			float pad1;
+			float treeTime;
 			XMFLOAT3 ambientLight;
 			float pad2;
 			XMFLOAT3 eyePos;
@@ -759,6 +764,8 @@ float4 PSOverlay(Out p) : SV_Target
 			FrameConstants fc{};
 			fc.viewProj = viewProj;
 			fc.eyePos = { from.x, from.y, from.z };
+			fc.treeSway = m_treeSway;
+			fc.treeTime = m_treeTime;
 			fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
 			std::memcpy(m_frame, &fc, sizeof(fc));
 			m_target = {};
@@ -1414,7 +1421,7 @@ float4 PSOverlay(Out p) : SV_Target
 		oc.flags = (mesh.texture ? 1u : 0u) | (m.alphaTest ? 2u : 0u) | (clothFlag ? 0u : (m.vertexColorMode & 3u) << 2) | (m.lightingMode && !clothFlag ? 16u : 0u) |
 			(mesh.decal ? 32u : 0u) | (m.baseIsTeamColor ? 64u : 0u) | (mesh.skinned ? 128u : 0u) | (onGround ? 256u : 0u) |
 			(m_inView && m_viewOnNothing && !m.alphaBlend ? 1024u : 0u) | (mesh.leader[0] ? 2048u : 0u) | (unitLight ? 16384u : 0u) | (clothFlag ? 4096u : 0u) | (alphaTwice ? 8192u : 0u) |
-			(m_fixedLit && !mesh.leader[0] ? 32768u : 0u) | (m.mechTeamColor && mesh.texture ? 65536u : 0u);
+			(m_fixedLit && !mesh.leader[0] ? 32768u : 0u) | (m.mechTeamColor && mesh.texture ? 65536u : 0u) | (m.trees ? 131072u : 0u);
 		oc.alphaFunc = static_cast<uint32_t>(m.alphaFunc);
 		oc.alphaRef = m.alphaRef;
 		oc.treesCut = m.treesCut;
@@ -1477,6 +1484,8 @@ float4 PSOverlay(Out p) : SV_Target
 		writeUnitLight(fc);
 		fc.eyePos = { eye.x, eye.y, eye.z };
 		fc.fogDistance = camera.distance;
+		fc.treeSway = m_treeSway;
+		fc.treeTime = m_treeTime;
 		fc.globe = { m_globe[0], m_globe[1], m_globe[2], m_globe[3] };
 		fc.groundGrid = m_ground ? XMFLOAT4{ 1.0f / m_groundCell, float(m_groundColumns), float(m_groundRows), m_groundWrap } : XMFLOAT4{ 0, 0, 0, 0 };
 		fc.fogGrid = m_fog ? XMFLOAT4{ m_fogPlot, float(m_fogColumns), float(m_fogRows), float(m_fogWrap) } : XMFLOAT4{ 0, 0, 0, 0 };
@@ -1496,6 +1505,13 @@ float4 PSOverlay(Out p) : SV_Target
 		std::memcpy(m_frame, &fc, sizeof(fc));
 		if (m_pass)
 			pushFrameConstants();
+	}
+
+	void Renderer::setTreeSway(float sway, float time)
+	{
+		m_treeSway = sway;
+		m_treeTime = std::fmod(time, 2 * std::numbers::pi_v<float>);
+		uploadFrameConstants();
 	}
 
 	void Renderer::setFog(const GpuImage* plots, float plotSize, uint32_t columns, uint32_t rows, bool wrapX, bool wrapY)

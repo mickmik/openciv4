@@ -8,9 +8,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -74,121 +74,132 @@ struct VSMain_in
 vertex VSMain_out VSMain(VSMain_in in [[stage_in]], constant Frame& _46 [[buffer(0)]], constant Object& _229 [[buffer(1)]], constant Bones& _267 [[buffer(2)]], texture2d<float> groundHeights [[texture(0)]], sampler groundSampler [[sampler(0)]])
 {
     VSMain_out out = {};
-    uint4 _974 = in.i_boneIdx;
-    float4 _975 = in.i_boneW;
-    float3 _1001;
-    float3 _1014;
+    uint4 _1029 = in.i_boneIdx;
+    float4 _1030 = in.i_boneW;
+    float3 _1062;
+    float3 _1077;
     if ((_229.flags & 128u) != 0u)
     {
-        float3 _1002;
-        float3 _1015;
-        _1015 = float3(0.0);
-        _1002 = float3(0.0);
-        for (int _1000 = 0; _1000 < 4; )
+        float3 _1063;
+        float3 _1078;
+        _1078 = float3(0.0);
+        _1063 = float3(0.0);
+        for (int _1061 = 0; _1061 < 4; )
         {
-            uint _571 = _974[_1000] * 3u;
-            float4 _727 = float4(in.i_pos, 1.0);
-            _1015 += (float3(dot(_267.bones[_571].xyz, in.i_nrm), dot(_267.bones[_571 + 1u].xyz, in.i_nrm), dot(_267.bones[_571 + 2u].xyz, in.i_nrm)) * _975[_1000]);
-            _1002 += (float3(dot(_267.bones[_571], _727), dot(_267.bones[_571 + 1u], _727), dot(_267.bones[_571 + 2u], _727)) * _975[_1000]);
-            _1000++;
+            uint _599 = _1029[_1061] * 3u;
+            float4 _782 = float4(in.i_pos, 1.0);
+            _1078 += (float3(dot(_267.bones[_599].xyz, in.i_nrm), dot(_267.bones[_599 + 1u].xyz, in.i_nrm), dot(_267.bones[_599 + 2u].xyz, in.i_nrm)) * _1030[_1061]);
+            _1063 += (float3(dot(_267.bones[_599], _782), dot(_267.bones[_599 + 1u], _782), dot(_267.bones[_599 + 2u], _782)) * _1030[_1061]);
+            _1061++;
             continue;
         }
-        _1014 = _1015;
-        _1001 = _1002;
+        _1077 = _1078;
+        _1062 = _1063;
     }
     else
     {
-        float4 _760 = float4(in.i_pos, 1.0);
-        _1014 = float3(dot(_229.world[0].xyz, in.i_nrm), dot(_229.world[1].xyz, in.i_nrm), dot(_229.world[2].xyz, in.i_nrm));
-        _1001 = float3(dot(_229.world[0], _760), dot(_229.world[1], _760), dot(_229.world[2], _760));
+        float4 _815 = float4(in.i_pos, 1.0);
+        _1077 = float3(dot(_229.world[0].xyz, in.i_nrm), dot(_229.world[1].xyz, in.i_nrm), dot(_229.world[2].xyz, in.i_nrm));
+        _1062 = float3(dot(_229.world[0], _815), dot(_229.world[1], _815), dot(_229.world[2], _815));
     }
-    float3 _1007;
+    float3 _1068;
     if ((_229.flags & 256u) != 0u)
     {
-        float2 _642 = _1001.xy;
-        float _1004;
+        float2 _670 = _1062.xy;
+        float _1065;
         do
         {
             if (_46.groundGrid.y <= 0.0)
             {
-                _1004 = 0.0;
+                _1065 = 0.0;
                 break;
             }
-            float2 _1003;
+            float2 _1064;
             if (_46.groundGrid.w > 0.0)
             {
-                float2 _989 = _642;
-                _989.x = _1001.x - (floor(_1001.x / _46.groundGrid.w) * _46.groundGrid.w);
-                _1003 = _989;
+                float2 _1045 = _670;
+                _1045.x = _1062.x - (floor(_1062.x / _46.groundGrid.w) * _46.groundGrid.w);
+                _1064 = _1045;
             }
             else
             {
-                _1003 = _642;
+                _1064 = _670;
             }
-            _1004 = groundHeights.sample(groundSampler, (((_1003 * _46.groundGrid.x) + float2(0.5)) / _46.groundGrid.yz), level(0.0)).x;
+            _1065 = groundHeights.sample(groundSampler, (((_1064 * _46.groundGrid.x) + float2(0.5)) / _46.groundGrid.yz), level(0.0)).x;
             break;
         } while(false);
-        float3 _992 = _1001;
-        _992.z = _1001.z + _1004;
-        _1007 = _992;
+        float3 _1048 = _1062;
+        _1048.z = _1062.z + _1065;
+        _1068 = _1048;
     }
     else
     {
-        _1007 = _1001;
+        _1068 = _1062;
     }
-    float3 _1009;
+    float3 _1069;
+    if ((_229.flags & 131072u) != 0u)
+    {
+        float3 _1053 = _1068;
+        _1053.x = _1068.x + ((_46.treeSway * (_1068.z - _229.world[2].w)) * sin(_46.treeTime + rint(in.i_col.x * 255.0)));
+        _1069 = _1053;
+    }
+    else
+    {
+        _1069 = _1068;
+    }
+    float3 _1071;
     do
     {
         if (_46.globe.z <= 0.0)
         {
-            _1009 = _1007;
+            _1071 = _1069;
             break;
         }
-        float2 _852 = _1007.xy - _46.globe.xy;
-        float2 _1008;
+        float2 _907 = _1069.xy - _46.globe.xy;
+        float2 _1070;
         if (_46.globe.w > 0.0)
         {
-            float2 _996 = _852;
-            _996.x = _852.x - (_46.globe.w * rint(_852.x / _46.globe.w));
-            _1008 = _996;
+            float2 _1057 = _907;
+            _1057.x = _907.x - (_46.globe.w * rint(_907.x / _46.globe.w));
+            _1070 = _1057;
         }
         else
         {
-            _1008 = _852;
+            _1070 = _907;
         }
-        float _872 = length(_1008);
-        float _877 = fast::min(_872 / _46.globe.z, 3.141590118408203125);
-        float _890 = _46.globe.z + _1007.z;
-        _1009 = float3(_46.globe.xy + ((select(float2(0.0), _1008 / float2(_872), bool2(_872 > 9.9999997473787516355514526367188e-05)) * _890) * sin(_877)), (_890 * cos(_877)) - _46.globe.z);
+        float _927 = length(_1070);
+        float _932 = fast::min(_927 / _46.globe.z, 3.141590118408203125);
+        float _945 = _46.globe.z + _1069.z;
+        _1071 = float3(_46.globe.xy + ((select(float2(0.0), _1070 / float2(_927), bool2(_927 > 9.9999997473787516355514526367188e-05)) * _945) * sin(_932)), (_945 * cos(_932)) - _46.globe.z);
         break;
     } while(false);
-    float3 _657 = float3(_46.eyePos) - _1009;
-    float3 _1010;
-    if (((_229.flags & 256u) != 0u) && (dot(_657, _657) > 1.0))
+    float3 _712 = float3(_46.eyePos) - _1071;
+    float3 _1072;
+    if (((_229.flags & 256u) != 0u) && (dot(_712, _712) > 1.0))
     {
-        _1010 = _1009 + (fast::normalize(_657) * 6.0);
+        _1072 = _1071 + (fast::normalize(_712) * 6.0);
     }
     else
     {
-        _1010 = _1009;
+        _1072 = _1071;
     }
-    float4 _681 = float4(_1010, 1.0) * _46.viewProj;
-    float4 _1019;
+    float4 _736 = float4(_1072, 1.0) * _46.viewProj;
+    float4 _1082;
     if (_229.treesCut != 0u)
     {
-        uint _701 = uint(rint(in.i_col.x * 255.0));
-        _1019 = select(_681, float4(0.0, 0.0, -1.0, 1.0), bool4(((_701 >= 1u) && (_701 <= 32u)) && (((_229.treesCut >> (_701 - 1u)) & 1u) != 0u)));
+        uint _756 = uint(rint(in.i_col.x * 255.0));
+        _1082 = select(_736, float4(0.0, 0.0, -1.0, 1.0), bool4(((_756 >= 1u) && (_756 <= 32u)) && (((_229.treesCut >> (_756 - 1u)) & 1u) != 0u)));
     }
     else
     {
-        _1019 = _681;
+        _1082 = _736;
     }
-    out.gl_Position = _1019;
-    out._entryPointOutput_nrm = _1014;
+    out.gl_Position = _1082;
+    out._entryPointOutput_nrm = _1077;
     out._entryPointOutput_uv = in.i_uv;
     out._entryPointOutput_col = in.i_col;
-    out._entryPointOutput_world = _1010;
-    out._entryPointOutput_flat = _1007.xy;
+    out._entryPointOutput_world = _1072;
+    out._entryPointOutput_flat = _1069.xy;
     return out;
 }
 
@@ -243,9 +254,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -901,9 +912,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -1055,9 +1066,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -1904,9 +1915,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -2052,9 +2063,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -2239,9 +2250,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
@@ -2398,9 +2409,9 @@ struct Frame
 {
     float4x4 viewProj;
     packed_float3 lightDir;
-    float pad0;
+    float treeSway;
     packed_float3 lightColor;
-    float pad1;
+    float treeTime;
     packed_float3 ambientLight;
     float pad2;
     packed_float3 eyePos;
