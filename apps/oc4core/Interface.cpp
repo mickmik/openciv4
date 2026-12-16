@@ -478,6 +478,34 @@ namespace oc4::host
 		pEntity = nullptr;
 	}
 
+	namespace
+	{
+		// Whether a unit told its new plot was brought there by a ship: the DLL moves the ship, then
+		// its cargo, and tells the ship's new plot last, so a ship there whose new plot is not told
+		// yet is the one that brings it. (A ship never told its plot, in a game just loaded, brings
+		// its cargo too; g_movementMutex is held.)
+		bool broughtByShip(const CvUnit& unit)
+		{
+			const CvPlot* plot = unit.plot();
+			if (!plot || unit.getDomainType() == DOMAIN_SEA)
+				return false;
+			// (cargo: hidden from the others for that alone, CvUnit::isInvisible; a spy, hidden
+			// anyway, by being on the water)
+			const TeamTypes others = CvPlayerAI::getPlayerNonInl(PlayerTypes(GC.getBARBARIAN_PLAYER())).getTeam();
+			const bool cargo = unit.isInvisible(others, false, true) && (!unit.isInvisible(others, false, false) || plot->isWater());
+			const std::pair at{ unit.getX(), unit.getY() };
+			for (int i = 0; i < plot->getNumUnits(); ++i)
+				if (const CvUnit* ship = plot->getUnitByIndex(i); ship && ship->getDomainType() == DOMAIN_SEA && ship->getTeam() == unit.getTeam())
+				{
+					const auto it = g_movements.find(movementKey(ship->getIDInfo()));
+					const bool told = it != g_movements.end() && !it->second.plots.empty();
+					if (told ? it->second.plots.back() != at : cargo)
+						return true;
+				}
+			return false;
+		}
+	}
+
 	void Entities::updateEnemyGlow(CvUnitEntity* pEntity)
 	{
 		// (CvUnit::setXY's, once the unit is on its new plot; the game's and the player's own,
@@ -497,7 +525,11 @@ namespace oc4::host
 			m.plots.erase(m.plots.begin(), m.plots.end() - 1);
 		m.turn = turn;
 		if (m.plots.empty() || m.plots.back() != at)
+		{
+			if (broughtByShip(*unit))
+				m.plots.clear(), m.carried = true;
 			m.plots.push_back(at);
+		}
 		// (only the last few: a unit no snapshot shows, in a stack or out of sight, keeps no more)
 		if (m.plots.size() > 32)
 			m.plots.erase(m.plots.begin(), m.plots.end() - 32);
@@ -536,6 +568,7 @@ namespace oc4::host
 		out.plots.resize(size_t(std::distance(reached, it->second.plots.rend())));
 		it->second.plots.erase(it->second.plots.begin(), it->second.plots.begin() + std::ptrdiff_t(out.plots.size()) - 1);
 		it->second.seconds = 0;
+		it->second.carried = false;
 		// (the plot it is on stays: where the next walk starts)
 		return out;
 	}

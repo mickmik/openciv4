@@ -4180,6 +4180,12 @@ float4 PSWater(WaterOut i) : SV_Target
 						to.y -= 0.3f * S();
 					return to;
 				};
+				// (brought by its ship: there at once, whatever walk was on)
+				if (u.carried)
+				{
+					unitPositions.erase(key);
+					motions.erase(key);
+				}
 				// (one not shown before, in a stack under another, walks out of it from the plot the
 				// game says it left)
 				const auto it = unitPositions.find(key);
