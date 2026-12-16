@@ -502,6 +502,7 @@ namespace oc4::host
 			std::vector<std::pair<int, int>> plots; // those since it was last shown, in order
 			float seconds = 0; // how long the original takes to walk them (0: not told)
 			int turn = -1;     // the game turn of the last of them
+			bool carried = false; // aboard a ship that moved: it is there with it, it walked none of the way
 		};
 		void updateEnemyGlow(CvUnitEntity* pEntity) override;
 		void ExecuteMove(CvUnitEntity* pEntity, float fTimeToExecute, bool bCombat) override;

@@ -180,6 +180,7 @@ namespace oc4::render
 		int shownOwner = -1; // whose it looks to the active team (getVisualOwner: a hidden nationality's, the barbarians')
 		int direction = 4; // DirectionTypes the unit faces (south)
 		std::vector<MoveStep> moveSteps; // the plots it walked through since the last snapshot, in order
+		bool carried = false;  // a ship brought it where these begin (or where it is): no walk there
 		float moveSeconds = 0; // how long the walk through them takes (0: as long as their plots make it)
 		std::vector<int> models; // one per figure of the formation, into MapSnapshot::models
 		// More figures, into MapSnapshot::models (none: -1): the great general leading it (its era's

@@ -1507,6 +1507,9 @@ namespace oc4::host
 						if (CvUnit* unit = plot->getUnitByIndex(k); seen(unit) && unit != centre && unit->getOwner() >= 0 && unit->getID() >= 0)
 						{
 							auto movement = Entities::movement(unit->getIDInfo(), plot->getX(), plot->getY());
+							// (its ship sailed: its way aboard is over)
+							if (movement && movement->carried)
+								m_walking.erase(walkKey(unit->getIDInfo()));
 							const auto walking = m_walking.find(walkKey(unit->getIDInfo()));
 							// (a group walks as one: the figures of the one that stands for it)
 							const bool grouped = std::ranges::any_of(drawn, [&](const auto& d) { return d.first->getGroup() == unit->getGroup(); });
@@ -1525,6 +1528,7 @@ namespace oc4::host
 						for (const auto [x, y] : movement->plots)
 							u.moveSteps.push_back({ x, y });
 						u.moveSeconds = movement->seconds;
+						u.carried = movement->carried;
 					}
 					// (walking: drawn as long as its walk can last, its figures one after another)
 					if (u.moveSteps.size() > 1)
