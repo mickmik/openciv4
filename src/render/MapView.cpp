@@ -39,7 +39,7 @@ namespace oc4::render
 		constexpr int kShoreTexels = 24;
 		constexpr float kShoreBlue = -0.08f;
 		constexpr float kTreeSway = 0.03f;  // how far a forest's tree leans at most, for each unit of its height
-		constexpr float kDuelReach = 0.15f; // (plots: how near a fighting figure comes to its foe, hand to hand)
+		constexpr float kDuelSpread = 0.7f; // (radians: between figures that fight the same foe, hand to hand)
 		constexpr int kSub = 8;          // terrain quads per plot side
 		constexpr size_t kMaxPlayers = 256;
 		constexpr std::array<float, 4> kDefaultGridLine = { 0, 0.5f, 1.0f / 128, 0 }; // a terrain without grid art: as BtS's land
@@ -979,7 +979,11 @@ float4 PSWater(WaterOut i) : SV_Target
 			bool attacking = false;
 			int figureIndex = 0;
 			int role = 0; // 0 a figure of the formation, 1 its great general, 2 its siege tower
-			Vec3 step;
+			// Hand to hand: the figure it fights (its place in the other formation, -1 none), and
+			// what its step gains as the camera moves away, for each 1 of the figures' zoom: the
+			// formations spread (stepSpread) and the two, larger, stay as far apart (stepBack).
+			Vec3 step, stepSpread, stepBack;
+			int foe = -1;
 			float turn = 0; // a figure: which way it looks from its unit's way (its formation's, standing)
 			Vec3 soundAt; // where its sounds come from (plot units)
 			int work = -1;       // at work: UnitView::work
@@ -1504,15 +1508,18 @@ float4 PSWater(WaterOut i) : SV_Target
 
 		// A melee battle as the original fights it (Wine, close up): each attacking figure runs up
 		// to the defending figure across from it, by their places across the attack (the first
-		// on the left with the first on the left...), and stops short of it; the defender looks
-		// at the one coming at it. Per attacking figure: the defending one, and both places (the
-		// attacker's at the end of its run), from the attacker's centre.
+		// on the left with the first on the left...), and stops short of it, at its art's battle
+		// distance or its foe's, the longer (CvArtInfoUnit::getBattleDistance, in plots: an
+		// axeman's 0.35, as the original's axemen stop from warriors; an elephant's 0.45); the
+		// defender looks at the one coming at it. Per attacking figure: the defending one, and
+		// both places (the attacker's at the end of its run), from the attacker's centre.
 		struct Duels
 		{
 			std::vector<int> foe;
 			std::vector<Vec3> from, to, defender;
+			std::vector<Vec3> spread, back; // Instance::stepSpread, stepBack
 		};
-		std::optional<Duels> duels(const UnitView& attacker) const
+		std::optional<Duels> duels(const UnitView& attacker)
 		{
 			if (attacker.battle < 0 || size_t(attacker.battle) >= map.battles.size())
 				return std::nullopt;
@@ -1552,15 +1559,44 @@ float4 PSWater(WaterOut i) : SV_Target
 			const auto attackers = order(duel.from), defenders = order(duel.defender);
 			duel.foe.assign(duel.from.size(), 0);
 			duel.to = duel.from;
+			duel.spread.assign(duel.from.size(), {});
+			duel.back.assign(duel.from.size(), {});
+			// (more attackers than defenders: two to one, spread over them; fewer: those in the middle
+			// of their share)
+			const auto foeOf = [&](size_t k) { return defenders[(2 * k + 1) * defenders.size() / (2 * attackers.size())]; };
 			for (size_t k = 0; k < attackers.size(); ++k)
 			{
-				// (more attackers than defenders: two to one, spread over them)
-				const int foe = defenders[k * defenders.size() / attackers.size()];
+				const int foe = foeOf(k);
 				const size_t i = size_t(attackers[k]);
 				duel.foe[i] = foe;
-				const Vec3 run = duel.defender[size_t(foe)] - duel.from[i];
+				// (a ship, a chariot, longer than that: no nearer than its bow)
+				float distance = 0, bows = 0;
+				bool longer = false;
+				for (const int m : { attacker.models[i], d->models[size_t(foe)] })
+					if (m >= 0 && size_t(m) < map.models.size())
+					{
+						const ModelArt& art = map.models[size_t(m)];
+						distance = std::max(distance, art.battleDistance);
+						longer = longer || art.turnRate > 0;
+						if (const LoadedModel* lm = model(art.nif, art.kfm); lm && !lm->bounds.empty())
+							bows += std::max(-lm->bounds.min.y, 0.0f) * art.scale * map.singleFigureScale;
+					}
+				const float reach = std::max((distance > 0 ? distance : 0.35f) * S(), longer ? bows : 0.0f);
+				// (those on the same foe: around it, side by side)
+				size_t first = k, last = k;
+				while (first > 0 && foeOf(first - 1) == foe)
+					--first;
+				while (last + 1 < attackers.size() && foeOf(last + 1) == foe)
+					++last;
+				const float turn = -(float(k - first) - float(last - first) / 2) * kDuelSpread, c = std::cos(turn), s = std::sin(turn);
+				const Vec3 at = duel.defender[size_t(foe)], run = at - (first == last ? duel.from[i] : Vec3{});
 				const float far = length(run);
-				duel.to[i] = far > kDuelReach * S() ? duel.from[i] + run * (1 - kDuelReach * S() / far) : duel.from[i];
+				if (far <= reach)
+					continue;
+				const Vec3 back = run * (-reach / far);
+				duel.back[i] = { back.x * c - back.y * s, back.x * s + back.y * c, 0 };
+				duel.spread[i] = at - shift - duel.from[i];
+				duel.to[i] = at + duel.back[i];
 			}
 			return duel;
 		}
@@ -4322,8 +4358,9 @@ float4 PSWater(WaterOut i) : SV_Target
 							if (role == 0 && !shooting && !b.surrender && duel && i < duel->to.size())
 							{
 								const Vec3 run = duel->to[i] - duel->from[i];
-								inst.step = run;
-								const Vec3 look = duel->defender[size_t(duel->foe[i])] - duel->from[i];
+								inst.step = run, inst.stepSpread = duel->spread[i], inst.stepBack = duel->back[i];
+								inst.foe = duel->foe[i];
+								const Vec3 look = duel->defender[size_t(duel->foe[i])] - duel->to[i];
 								if (std::abs(look.x) + std::abs(look.y) > 0.01f)
 									inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
 							}
@@ -4333,6 +4370,7 @@ float4 PSWater(WaterOut i) : SV_Target
 					if (u.battle >= 0 && !u.attacking && role == 0 && duel)
 						if (const auto k = std::ranges::find(duel->foe, int(i)); k != duel->foe.end())
 						{
+							inst.foe = int(k - duel->foe.begin());
 							const Vec3 look = duel->to[size_t(k - duel->foe.begin())] - duel->defender[i];
 							if (std::abs(look.x) + std::abs(look.y) > 0.01f)
 								inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
@@ -4723,6 +4761,8 @@ float4 PSWater(WaterOut i) : SV_Target
 		static constexpr float kShoreWidth = 0.003f;
 
 		// Units grow as the camera moves away, as in the game (ALLOW_UNIT_SCALE_ADJUST_ON_ZOOM).
+		// (their formations spread with them, up to this much)
+		static constexpr float kSpreadZoom = 1.6f;
 		float figureZoom() const { return std::clamp(1 + (renderer.camera().distance / S() - 5) / 8, 1.0f, 2.2f); }
 
 		// Hidden by the fog of war: units the active team does not see; the rest where nothing
@@ -4914,7 +4954,7 @@ float4 PSWater(WaterOut i) : SV_Target
 			}
 			const int other = 1 - side;
 			const int aliveBefore = r == 0 ? began0[other] : b.rounds[size_t(r) - 1].alive[other];
-			const int facing = std::min(inst.figureIndex, std::max(began0[other], 1) - 1);
+			const int facing = inst.foe >= 0 ? inst.foe : std::min(inst.figureIndex, std::max(began0[other], 1) - 1);
 			if (!ranged && facing >= aliveBefore)
 			{
 				guard(false);
@@ -5608,7 +5648,11 @@ float4 PSWater(WaterOut i) : SV_Target
 				if (inst.foundAt >= 0 && (!inst.model->found || time - inst.foundAt > inst.model->found->duration()))
 					continue;
 				if (battle.fighting)
-					anchor = anchor + inst.step * battle.step;
+				{
+					const Vec3 step = inst.step + inst.stepSpread * (std::min(zoom, kSpreadZoom) - 1) + inst.stepBack * (zoom - 1);
+					if (dot(step, inst.step) > 0) // (as near as it may be where it stands: it stays there)
+						anchor = anchor + step * battle.step;
+				}
 				float lift = 0;
 				const bool flying = inst.figure && flight(inst, anchor, yaw, lift);
 				if (motion)
@@ -5636,7 +5680,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						yaw = turnTowards(inst, yaw + turn, roll) - turn;
 					const float c = std::cos(yaw - inst.yaw), s = std::sin(yaw - inst.yaw);
 					const Vec3 offset{ inst.offset.x * c - inst.offset.y * s, inst.offset.x * s + inst.offset.y * c, 0 };
-					Vec3 at = anchor + offset * std::min(zoom, 1.6f);
+					Vec3 at = anchor + offset * std::min(zoom, kSpreadZoom);
 					at.z = ground(at.x, at.y) + lift;
 					place = placement(at, yaw + turn, inst.scale * zoom);
 					// (models face -y: leaning about that axis)

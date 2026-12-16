@@ -614,6 +614,12 @@ namespace oc4::host
 		const PlayerTypes active = GC.getInitCore().getActivePlayer();
 		if (active == NO_PLAYER)
 			return;
+		// (not those the game core sends of itself as a game starts: the profile's, as they are)
+		if (playerOptionChosen && getPlayerOption(eOption) != bValue)
+		{
+			setProfileOption(eOption, bValue);
+			playerOptionChosen(eOption, bValue);
+		}
 		// (in a multiplayer game every game learns each player's options from that player,
 		// whenever the game core sends them: in a frame too, where it is this game's own)
 		if (Net::get().active())
@@ -650,6 +656,15 @@ namespace oc4::host
 		const CvPlayerAI& player = CvPlayerAI::getPlayerNonInl(ePlayer);
 		for (int i = 0; i < GC.getNumPlayerOptionInfos(); ++i) // (mods may have more than the SDK's enum)
 			m_profileOptions.push_back(player.isOption(static_cast<PlayerOptionTypes>(i)) ? 1 : 0);
+	}
+
+	void Utility::setProfileOption(int option, bool on)
+	{
+		if (option < 0 || option >= GC.getNumPlayerOptionInfos())
+			return;
+		for (int i = int(m_profileOptions.size()); i < GC.getNumPlayerOptionInfos(); ++i)
+			m_profileOptions.push_back(GC.getPlayerOptionInfo(static_cast<PlayerOptionTypes>(i)).getDefault() ? 1 : 0);
+		m_profileOptions[size_t(option)] = on ? 1 : 0;
 	}
 
 	CvWString Utility::getText(CvWString szIDTag, ...)

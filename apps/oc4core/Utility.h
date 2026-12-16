@@ -291,6 +291,10 @@ namespace oc4::host
 		// The user profile's player options (wait at end of turn, ...): XML defaults for a
 		// new game, the active player's own after loading a save.
 		void setProfileOptionsFromPlayer(PlayerTypes ePlayer);
+		// One of the player's own (oc4options' profile), over those: in a game played in the window.
+		void setProfileOption(int option, bool on);
+		// The player chose one in the game (the options screen): for the profile to keep.
+		std::function<void(int option, bool on)> playerOptionChosen;
 		void pumpMessages();
 		// Multiplayer (Net): a frame's command run, and a player who left made an AI player.
 		void runCommand(const std::vector<std::byte>& command);
