@@ -246,6 +246,19 @@ namespace oc4::host
 		bool networked() { return Net::get().active(); }
 	}
 
+	namespace
+	{
+		// An answer of "player" to the leader "who", as the DLL takes it: by the leader's side,
+		// CvPlayer::handleDiploEvent's "this", its argument the one who answered (a yes to
+		// DIPLOEVENT_JOIN_WAR is its argument's war, DIPLOEVENT_CONVERT its argument's new religion).
+		void answerLeader(PlayerTypes player, PlayerTypes who, int event, int data1, int data2)
+		{
+			const auto valid = [](PlayerTypes p) { return p >= 0 && p < GC.getMAX_PLAYERS(); };
+			if (valid(player) && valid(who))
+				CvPlayerAI::getPlayerNonInl(who).handleDiploEvent(DiploEventTypes(event), player, data1, data2);
+		}
+	}
+
 	void Utility::sendDiploEvent(PlayerTypes eWhoTradingWith, DiploEventTypes eDiploEvent, int iData1, int iData2)
 	{
 		const PlayerTypes active = GC.getGame().getActivePlayer();
@@ -259,7 +272,7 @@ namespace oc4::host
 			Net::get().submit(std::move(w.b));
 			return;
 		}
-		CvPlayerAI::getPlayerNonInl(active).handleDiploEvent(eDiploEvent, eWhoTradingWith, iData1, iData2);
+		answerLeader(active, eWhoTradingWith, eDiploEvent, iData1, iData2);
 	}
 
 	void Utility::sendImplementDealMessage(PlayerTypes eOtherWho, CLinkList<TradeData>* pOurList, CLinkList<TradeData>* pTheirList)
@@ -494,8 +507,7 @@ namespace oc4::host
 		case Command::DiploEvent:
 		{
 			const int who = r.i32(), event = r.i32(), d1 = r.i32(), d2 = r.i32();
-			if (player >= 0 && player < GC.getMAX_PLAYERS())
-				CvPlayerAI::getPlayerNonInl(player).handleDiploEvent(DiploEventTypes(event), PlayerTypes(who), d1, d2);
+			answerLeader(player, PlayerTypes(who), event, d1, d2);
 			break;
 		}
 		case Command::Deal:
