@@ -209,6 +209,18 @@ namespace oc4::host
 			sounds->play(iSoundType == AUDIOTAG_3DSCRIPT ? AudioScripts::Script3D : AudioScripts::Script2D, iSoundId, place);
 	}
 
+	namespace
+	{
+		// What a message points at, if it does: its icon over its plot, or, that out of the view, at
+		// the view's edge towards it (either of its arrows asked for).
+		Interface::Alert alertOf(const char* icon, ColorTypes color, int x, int y, bool offScreen, bool onScreen)
+		{
+			if (!icon || !*icon || (!offScreen && !onScreen) || !GC.getMap().plot(x, y))
+				return {};
+			return { x, y, icon, color };
+		}
+	}
+
 	// A message to a player, as the original engine takes it: into the player's messages (the
 	// turn log, saved with the game; not one only to be shown), and for the active player on
 	// the screen for its length in seconds (EVENT_MESSAGE_TIME if none), its sound played.
@@ -223,14 +235,15 @@ namespace oc4::host
 				pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows));
 		if (ePlayer != GC.getGame().getActivePlayer())
 			return;
+		const Alert alert = alertOf(pszIcon, eFlashColor, iFlashX, iFlashY, bShowOffScreenArrows, bShowOnScreenArrows);
 		// (of a stack attack's battle, played after the fact: told when it has played)
 		if (const uint64_t after = Entities::lastReplay())
 		{
 			std::lock_guard lock(m_shownMutex);
-			m_held.push_back({ after, szString.c_str(), iLength, pszSound ? pszSound : "" });
+			m_held.push_back({ after, szString.c_str(), iLength, pszSound ? pszSound : "", alert });
 			return;
 		}
-		show(szString.c_str(), iLength);
+		show(szString.c_str(), iLength, alert);
 		if (sounds && pszSound && *pszSound)
 			sounds->play(pszSound);
 	}
@@ -248,7 +261,7 @@ namespace oc4::host
 		}
 		for (const Held& h : due)
 		{
-			show(h.text, h.seconds);
+			show(h.text, h.seconds, h.alert);
 			if (sounds && !h.sound.empty())
 				sounds->play(h.sound.c_str());
 		}
@@ -282,16 +295,20 @@ namespace oc4::host
 	}
 
 	// (the messages of the last turn again, when a game is loaded: CvPlayer::showMissedMessages)
-	void Interface::showMessage(CvTalkingHeadMessage& msg) { show(msg.getDescription(), msg.getLength()); }
+	void Interface::showMessage(CvTalkingHeadMessage& msg)
+	{
+		show(msg.getDescription(), msg.getLength(), alertOf(msg.getIcon(), msg.getFlashColor(), msg.getX(), msg.getY(), msg.getOffScreenArrows(), msg.getOnScreenArrows()));
+	}
 
 	void Interface::clearEventMessages()
 	{
 		std::lock_guard lock(m_shownMutex);
 		m_shown.clear();
 		m_held.clear();
+		m_alerts.clear();
 	}
 
-	void Interface::show(const std::wstring& text, int seconds)
+	void Interface::show(const std::wstring& text, int seconds, const Alert& alert)
 	{
 		if (text.empty())
 			return;
@@ -299,6 +316,13 @@ namespace oc4::host
 			seconds = GC.getEVENT_MESSAGE_TIME();
 		std::lock_guard lock(m_shownMutex);
 		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(seconds, 1));
+		if (alert.x >= 0)
+		{
+			std::erase_if(m_alerts, [&](const Pointed& p) { return p.until <= std::chrono::steady_clock::now() || (p.alert.x == alert.x && p.alert.y == alert.y); });
+			m_alerts.push_back({ alert, until });
+			while (m_alerts.size() > 12) // (as the lines: the oldest go first)
+				m_alerts.pop_front();
+		}
 		// (the same one again while it is up, as a mod's weather has it plot after plot: one line,
 		// counted, moved to the newest)
 		int count = 1;
@@ -320,6 +344,17 @@ namespace oc4::host
 		for (const Shown& s : m_shown)
 			if (const float left = std::chrono::duration<float>(s.until - now).count(); left > 0)
 				out.push_back({ s.count > 1 ? s.text + L" (x" + std::to_wstring(s.count) + L")" : s.text, std::min(1.0f, left) }); // (the last second fades it)
+		return out;
+	}
+
+	std::vector<Interface::Alert> Interface::alerts() const
+	{
+		const auto now = std::chrono::steady_clock::now();
+		std::lock_guard lock(m_shownMutex);
+		std::vector<Alert> out;
+		for (const Pointed& p : m_alerts)
+			if (const float left = std::chrono::duration<float>(p.until - now).count(); left > 0)
+				out.emplace_back(p.alert).alpha = std::min(1.0f, left);
 		return out;
 	}
 
