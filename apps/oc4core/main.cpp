@@ -110,6 +110,7 @@ extern char** environ;
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <random>
 #include <set>
 #include <unordered_map>
 #include <string>
@@ -1827,6 +1828,15 @@ namespace
 				pathFrom = from;
 				ui.setGotoPlot(target ? GC.getMap().plot(target->first, target->second) : nullptr);
 				window.setPath(target ? findPath(ui, *target) : render::MapWindow::PathView{});
+			}
+			// (development: OC4_MP_MOUSE=<seed> rests the mouse on another plot each frame, as far as the
+			// game core can tell: the plot's help, and the selected units' way there)
+			if (const char* wander = std::getenv("OC4_MP_MOUSE"))
+			{
+				static std::minstd_rand plots(unsigned(std::atoi(wander)) + 1);
+				const int x = int(plots() % unsigned(GC.getMap().getGridWidth())), y = int(plots() % unsigned(GC.getMap().getGridHeight()));
+				capture.plotHelp(x, y);
+				findPath(ui, { x, y });
 			}
 			// The plots the game core colours for what is selected (the city's worked plots, the
 			// recommended city sites, a ranged unit's reach, ...), when it says they changed, as
