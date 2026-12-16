@@ -420,12 +420,23 @@ namespace oc4::host
 			float alpha = 1;
 		};
 		std::vector<ShownMessage> shownMessages() const;
+		// Where those messages happened, for those the game wants pointed at (an attack, a city
+		// bombarded, a unit lost to a plane, ...: CvTalkingHeadMessage's icon, plot and arrows),
+		// each for as long as its message. Any thread.
+		struct Alert
+		{
+			int x = -1, y = -1;
+			std::string icon; // a button's art
+			ColorTypes color = NO_COLOR;
+			float alpha = 1;
+		};
+		std::vector<Alert> alerts() const;
 		// (each frame: those a stack attack's battles held, shown once their battle has played)
 		void releaseHeldMessages();
 		std::vector<uint32_t> minimapTerrainColors;
 
 	private:
-		void show(const std::wstring& text, int seconds);
+		void show(const std::wstring& text, int seconds, const Alert& alert);
 		bool m_exiting = false;
 		struct Shown
 		{
@@ -435,6 +446,12 @@ namespace oc4::host
 		};
 		mutable std::mutex m_shownMutex;
 		std::deque<Shown> m_shown;
+		struct Pointed
+		{
+			Alert alert;
+			std::chrono::steady_clock::time_point until;
+		};
+		std::deque<Pointed> m_alerts; // (one a plot, the last)
 		// What the game tells of a stack attack's battle is told when the battle has played, after
 		// the fact (Entities::replaysOver): its text and its sound, kept until then.
 		struct Held
@@ -443,6 +460,7 @@ namespace oc4::host
 			std::wstring text;
 			int seconds = 0;
 			std::string sound;
+			Alert alert;
 		};
 		std::deque<Held> m_held;
 		mutable std::vector<unsigned char> m_minimapBase;

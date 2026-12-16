@@ -150,6 +150,17 @@ namespace oc4::render
 		// The game's messages to the player, at the top in the middle as the original shows them:
 		// lines with the screens' markup (UTF-8), oldest first, each with its opacity.
 		void setMessages(std::vector<std::pair<std::string, float>> messages);
+		// Where something the player is told of happened (its unit is attacked, ...): a bubble with
+		// an icon in the message's colour, over its plot, or at the view's edge pointing to it. A
+		// click on it goes there.
+		struct Alert
+		{
+			int x = 0, y = 0;
+			std::string icon; // (ButtonArt)
+			Color color;
+			float alpha = 1;
+		};
+		void setAlerts(std::vector<Alert> alerts);
 
 		// A popup to answer (the game's own: what to build, what to research, ...), over the
 		// map; while it is up, clicks and keys go to it.

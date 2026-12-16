@@ -634,6 +634,13 @@ namespace
 				for (const auto& m : ui.shownMessages())
 					lines.push_back({ host::gameMarkup(m.text.c_str()), m.alpha });
 			window.setMessages(std::move(lines));
+			std::vector<render::MapWindow::Alert> alerts;
+			for (const auto& a : ui.alerts())
+			{
+				const NiColorA c = a.color != NO_COLOR ? GC.getColorInfo(a.color).getColor() : NiColorA(1, 1, 1, 1);
+				alerts.push_back({ a.x, a.y, a.icon, { c.r, c.g, c.b }, a.alpha });
+			}
+			window.setAlerts(std::move(alerts));
 			// (and what the game's controls show of the map)
 			window.setLayers({ ui.showYields, utility.engine().resourceLayer, utility.engine().unitLayer, ui.bareMap, utility.engine().grid });
 			const auto option = [&](const char* type) {

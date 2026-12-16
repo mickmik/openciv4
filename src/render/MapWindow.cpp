@@ -241,6 +241,9 @@ namespace oc4::render
 		bool downOnActions = false;
 		std::wstring info;
 		std::vector<std::pair<std::wstring, float>> messages;
+		std::vector<MapWindow::Alert> alerts;
+		std::vector<std::array<float, 2>> alertAt; // where each one's disc is on the screen (off it: not shown)
+		bool downOnAlert = false;
 		MapWindow::ScreenMinimap screenMinimap;
 		MapWindow::Layers layers, layersApplied;
 		MapWindow::PlotMarks plotMarks;
@@ -1403,6 +1406,16 @@ namespace oc4::render
 						uiClicks.push_back(*click);
 				return;
 			}
+			// On an alert's bubble: the view goes there.
+			if (down && left && !popup.active())
+				if (const int a = alertUnder(x, y); a >= 0)
+				{
+					downOnAlert = true;
+					centerOn(alerts[size_t(a)].x, alerts[size_t(a)].y);
+					return;
+				}
+			if (!down && std::exchange(downOnAlert, false))
+				return;
 			// On the action bar: its buttons.
 			if (down && left && actionAt(x, y) >= 0)
 			{
@@ -1749,6 +1762,7 @@ namespace oc4::render
 			drawMarks();
 			drawLayers();
 			drawPath();
+			drawAlerts();
 			if (ui.active())
 			{
 				// The game's own interface: it has the status, the scores, the unit's buttons.
@@ -2064,16 +2078,101 @@ namespace oc4::render
 			// The pin: from the disc's lower edge down to the plot.
 			const float px[4] = { cx - side * 2.5f, cx - side * 24, tipX, tipX };
 			const float py[4] = { cy + 25, cy + 11, tipY, tipY };
-			overlay->quad(px, py, { 0.86f, 0.86f, 0.9f }, 0.9f);
-			overlay->line(px[1], py[1], tipX, tipY, { 0.2f, 0.2f, 0.22f }, 0.7f, 1);
-			overlay->line(px[0], py[0], tipX, tipY, { 0.2f, 0.2f, 0.22f }, 0.7f, 1);
-			overlay->circle(cx, cy, r, { 0, 0, 0 }, 1);
-			// (the button's middle fills the disc: its margin is cut away with the corners)
-			const ButtonArt::Icon& round = roundIcon(icon);
-			const float ir = (r - 2) / kRoundIconCut;
-			overlay->image(round.key, round.bgra, round.width, round.height, 1, cx - ir, cy - ir, cx + ir, cy + ir);
+			drawPin(px, py, { 0.86f, 0.86f, 0.9f }, 0.9f);
+			drawDisc(cx, cy, r, icon, { 0, 0, 0 }, 2, 1);
 			overlay->ellipse(cx, cy, r - 1.5f, r - 1.5f, { 0.78f, 0.78f, 0.8f }, 1, 3);
 			overlay->ellipse(cx, cy, r, r, { 0.1f, 0.1f, 0.1f }, 0.8f, 1);
+		}
+		// (its two corners on the disc, then its tip twice)
+		void drawPin(const float (&px)[4], const float (&py)[4], Color color, float alpha)
+		{
+			overlay->quad(px, py, color, alpha);
+			overlay->line(px[1], py[1], px[2], py[2], { 0.2f, 0.2f, 0.22f }, 0.78f * alpha, 1);
+			overlay->line(px[0], py[0], px[2], py[2], { 0.2f, 0.2f, 0.22f }, 0.78f * alpha, 1);
+		}
+		// (the button's middle fills the disc but for its rim: its margin is cut away with the corners)
+		void drawDisc(float cx, float cy, float r, const ButtonArt::Icon& icon, Color color, float rim, float alpha)
+		{
+			overlay->circle(cx, cy, r, color, alpha);
+			const ButtonArt::Icon& round = roundIcon(icon);
+			const float ir = (r - rim) / kRoundIconCut;
+			overlay->image(round.key, round.bgra, round.width, round.height, 1, cx - ir, cy - ir, cx + ir, cy + ir, alpha);
+		}
+
+		// The alerts (MapWindow::Alert), as the original's plot indicators: the resources' bubble,
+		// its disc and its pin in the message's colour (PlotIndicator.fx's borderColor), the icon
+		// within. One whose plot is out of the view, or under the interface, stands at the edge
+		// of what is seen, on the way there, its pin outwards.
+		void drawAlerts()
+		{
+			const auto& map = view->map();
+			if (alerts.empty() || map.width <= 0 || cityView)
+			{
+				std::ranges::fill(alertAt, std::array<float, 2>{ -1000, -1000 });
+				return;
+			}
+			if (bubbleSides.size() != map.plots.size())
+				bubbleSides.assign(map.plots.size(), 0);
+			constexpr float r = 25.5f, offX = 29, offY = 31, kRim = 5;
+			const float sw = overlay->screenWidth(), sh = overlay->screenHeight();
+			// (the interface's bars: the research and the messages above, the unit's panel below)
+			const float left = 48, right = sw - 48, top = ui.active() ? 110.0f : 48.0f, bottom = std::max(sh - (ui.active() ? 215.0f : 48.0f), top + 1);
+			const auto toScreen = [&](float wx, float wy, float& sx, float& sy) { return groundToScreen(wx, wy, 0, sx, sy); };
+			for (size_t i = 0; i < alerts.size(); ++i)
+			{
+				const MapWindow::Alert& a = alerts[i];
+				alertAt[i] = { -1000, -1000 };
+				const ButtonArt::Icon* icon = art.icon(a.icon);
+				if (!icon || a.x < 0 || a.y < 0 || a.x >= map.width || a.y >= map.height)
+					continue;
+				float wx = (float(a.x) + 0.5f) * plot(), wy = (float(a.y) + 0.5f) * plot();
+				if (const Vec3 size = view->worldSize(); map.wrapX && size.x > 0 && !wrapNear(wx, camera.target.x, size.x))
+					continue;
+				float tipX = 0, tipY = 0, cx = 0, cy = 0;
+				float px[4], py[4];
+				if (toScreen(wx, wy, tipX, tipY) && tipX > left - 40 && tipX < right + 40 && tipY > top - 40 && tipY < bottom + 20)
+				{
+					const float side = bubbleSide(size_t(a.x) + size_t(a.y) * size_t(map.width), tipX);
+					cx = tipX + side * offX, cy = tipY - offY;
+					const float x[4] = { cx - side * 2.5f, cx - side * 24, tipX, tipX }, y[4] = { cy + 25, cy + 11, tipY, tipY };
+					std::ranges::copy(x, px);
+					std::ranges::copy(y, py);
+				}
+				else
+				{
+					// (the way there as the ground near the middle of the view shows it: the plot itself
+					// may be behind the camera)
+					const float gx = wx - camera.target.x, gy = wy - camera.target.y, far = std::hypot(gx, gy);
+					const float step = far > 0 ? std::min(1.0f, plot() / far) : 0;
+					float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+					if (!toScreen(camera.target.x, camera.target.y, x0, y0) || !toScreen(camera.target.x + gx * step, camera.target.y + gy * step, x1, y1))
+						continue;
+					const float len = std::hypot(x1 - x0, y1 - y0);
+					if (len < 0.01f)
+						continue;
+					const float dx = (x1 - x0) / len, dy = (y1 - y0) / len;
+					const float mx = (left + right) / 2, my = (top + bottom) / 2;
+					const float t = std::min(std::abs(dx) > 1e-4f ? (right - left) / 2 / std::abs(dx) : 1e9f, std::abs(dy) > 1e-4f ? (bottom - top) / 2 / std::abs(dy) : 1e9f);
+					cx = mx + dx * t, cy = my + dy * t;
+					tipX = cx + dx * (r + 17), tipY = cy + dy * (r + 17);
+					const float x[4] = { cx + dx * 18 - dy * 17, cx + dx * 18 + dy * 17, tipX, tipX }, y[4] = { cy + dy * 18 + dx * 17, cy + dy * 18 - dx * 17, tipY, tipY };
+					std::ranges::copy(x, px);
+					std::ranges::copy(y, py);
+				}
+				drawPin(px, py, a.color, a.alpha);
+				drawDisc(cx, cy, r, *icon, a.color, kRim, a.alpha);
+				overlay->ellipse(cx, cy, r - kRim, r - kRim, { 0.1f, 0.1f, 0.1f }, 0.8f * a.alpha, 1.5f);
+				overlay->ellipse(cx, cy, r, r, { 0.1f, 0.1f, 0.1f }, 0.9f * a.alpha, 1.5f);
+				alertAt[i] = { cx, cy };
+			}
+		}
+		// (the last drawn is on top)
+		int alertUnder(int x, int y) const
+		{
+			for (size_t i = alertAt.size(); i-- > 0;)
+				if (std::hypot(float(x) - alertAt[i][0], float(y) - alertAt[i][1]) <= 26)
+					return int(i);
+			return -1;
 		}
 
 		// A button cut to a circle around its middle, made once per button.
@@ -3068,6 +3167,11 @@ namespace oc4::render
 		m->messages.clear();
 		for (auto& [text, alpha] : messages)
 			m->messages.push_back({ widen(text), alpha });
+	}
+	void MapWindow::setAlerts(std::vector<Alert> alerts)
+	{
+		m->alerts = std::move(alerts);
+		m->alertAt.resize(m->alerts.size(), { -1000, -1000 });
 	}
 	void MapWindow::setPopup(const PopupView* popup) { m->popup.set(popup); }
 	std::optional<MapWindow::PopupAnswer> MapWindow::takePopupAnswer() { return m->popup.takeAnswer(); }
