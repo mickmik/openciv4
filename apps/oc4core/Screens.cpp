@@ -803,6 +803,21 @@ if _walls:
 		{
 			py::module_ screens = py::module_::import("oc4screens");
 			screens.attr("setResolution")(width, height);
+			// The player's options as the profile has them, before the game core asks for them (its
+			// first update sends them: CvGame::sendPlayerOptions), and those chosen from now on into it.
+			for (const py::handle o : py::module_::import("oc4options").attr("playerOptions")())
+				m_utility.setProfileOption(o.cast<std::pair<int, bool>>().first, o.cast<std::pair<int, bool>>().second);
+			m_utility.playerOptionChosen = [](int option, bool on) {
+				try
+				{
+					py::gil_scoped_acquire gil;
+					py::module_::import("oc4options").attr("playerOptionChosen")(option, on);
+				}
+				catch (py::error_already_set& e)
+				{
+					printPythonError(e);
+				}
+			};
 			m_mainId = py::module_::import("CvScreenEnums").attr("MAIN_INTERFACE").cast<int>();
 			m_techChooserId = py::module_::import("CvScreenEnums").attr("TECH_CHOOSER").cast<int>();
 			py::module_::import("CvScreensInterface").attr("showMainInterface")();

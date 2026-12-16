@@ -188,6 +188,18 @@ def _applyGraphics():
 	oc4screens.setWideTech(_profile['wideTech'])
 
 
+def playerOptions():
+	"""The player's options the profile has, (option, on), for the game that starts: the original
+	keeps them from one game to the next."""
+	return sorted(_profile['player'].items())
+
+
+def playerOptionChosen(i, on):
+	"""The player chose one in the game: kept."""
+	_profile['player'][int(i)] = bool(on)
+	_save()
+
+
 # W A S D panning (openciv4's own option, no game's): its check box on the options' Game tab,
 # above the language; while it is on, Ctrl+Shift+W in the window turns it off (the host calls setWasdPan).
 WASD_PAN_CHECKBOX = 'Oc4WasdPanCheckBox'
@@ -477,7 +489,12 @@ class _UserProfile(object):
 				return player.isOption(int(i))
 		except Exception:
 			pass
-		return _profile['player'].get(int(i), False)
+		if int(i) in _profile['player']:
+			return _profile['player'][int(i)]
+		try:
+			return bool(_cpe.CyGlobalContext().getPlayerOptionsInfoByIndex(int(i)).getDefault())
+		except Exception:
+			return False
 	def setPlayerOption(self, i, b): _profile['player'][int(i)] = bool(b)
 
 	# sounds
