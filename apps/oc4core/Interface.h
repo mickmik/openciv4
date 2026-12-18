@@ -594,7 +594,7 @@ namespace oc4::host
 			int leaderEra = -1; // a great general leads it: its owner's era (the warlord's art)
 			std::string button;
 			float health = 1; // before the battle
-			bool air = false, siegeTower = false;
+			bool air = false, sea = false, siegeTower = false;
 		};
 		// A group of planes strikes the same way (CvUnit::updateAirStrike's bQuick: no mission comes):
 		// each strike is flown after the fact too, by the plane itself, one after another.

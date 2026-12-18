@@ -1116,6 +1116,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			float before = 0, orderLength = 0;
 		};
 		std::unordered_map<uint64_t, std::deque<Motion>> motions;
+		// A ship that came up beside its foe: where it lay, so that it sails on from there once
+		// the battle is over (into the plot it won, back to its own), not from its plot.
+		std::unordered_map<uint64_t, Vec3> foughtAt;
 		// The way each figure that turns at a rate faces (Instance::turnRate), how much it leans,
 		// when it was drawn last.
 		struct Heading
@@ -1518,6 +1521,9 @@ float4 PSWater(WaterOut i) : SV_Target
 			std::vector<int> foe;
 			std::vector<Vec3> from, to, defender;
 			std::vector<Vec3> spread, back; // Instance::stepSpread, stepBack
+			// Two ships: side by side, each on its way along the attack (heading: the attacker's)
+			bool alongside = false;
+			Vec3 heading;
 		};
 		std::optional<Duels> duels(const UnitView& attacker)
 		{
@@ -1548,6 +1554,8 @@ float4 PSWater(WaterOut i) : SV_Target
 				return out;
 			};
 			Duels duel;
+			duel.alongside = attacker.sea && d->sea;
+			duel.heading = across * (1 / len);
 			duel.from = placed(attacker, {});
 			duel.defender = placed(*d, shift);
 			const auto order = [&](const std::vector<Vec3>& at) {
@@ -1590,6 +1598,26 @@ float4 PSWater(WaterOut i) : SV_Target
 					++last;
 				const float turn = -(float(k - first) - float(last - first) / 2) * kDuelSpread, c = std::cos(turn), s = std::sin(turn);
 				const Vec3 at = duel.defender[size_t(foe)], run = at - (first == last ? duel.from[i] : Vec3{});
+				// Two ships, as the original's (Wine, close up: a destroyer on a battleship, a frigate
+				// on a frigate): the attacker does not run its bow into its foe, it comes up on its
+				// right beside it, abreast, at the battle distance; the two then lie broadside to
+				// broadside, the attacker on its way, the defender still facing where it came from.
+				if (duel.alongside)
+				{
+					// (hull by hull: a model's middle, along it, is not where it stands; models face -y)
+					float middles = 0;
+					for (const int m : { attacker.models[i], d->models[size_t(foe)] })
+						if (m >= 0 && size_t(m) < map.models.size())
+						{
+							const ModelArt& art = map.models[size_t(m)];
+							if (const LoadedModel* lm = model(art.nif, art.kfm); lm && !lm->bounds.empty())
+								middles += (lm->bounds.min.y + lm->bounds.max.y) / 2 * art.scale * map.singleFigureScale;
+						}
+					duel.back[i] = side * -((distance > 0 ? distance : 0.35f) * S()) + duel.heading * middles;
+					duel.spread[i] = at - shift - duel.from[i];
+					duel.to[i] = at + duel.back[i];
+					continue;
+				}
 				const float far = length(run);
 				if (far <= reach)
 					continue;
@@ -4192,7 +4220,9 @@ float4 PSWater(WaterOut i) : SV_Target
 				if ((it != unitPositions.end() || u.moveSteps.size() > 1) && u.id >= 0)
 				{
 					auto& route = motions[key];
-					const Vec3 last = it != unitPositions.end() ? it->second : stepAt(u.moveSteps.front());
+					Vec3 last = it != unitPositions.end() ? it->second : stepAt(u.moveSteps.front());
+					if (const auto f = foughtAt.find(key); f != foughtAt.end() && u.battle < 0 && route.empty())
+						last = f->second;
 					Vec3 from = route.empty() ? last : route.back().to;
 					float start = route.empty() ? time : route.back().start + route.back().duration;
 					std::vector<Vec3> legs;
@@ -4241,6 +4271,8 @@ float4 PSWater(WaterOut i) : SV_Target
 				else if (!restingSince.contains(key))
 					restingSince[key] = unitPositions.contains(key) ? time : time - 1000;
 				unitPositions[key] = center;
+				if (u.battle < 0)
+					foughtAt.erase(key);
 				const size_t n = u.models.size();
 				const int columns = int(std::ceil(std::sqrt(double(n))));
 				const int rows = int((n + size_t(columns) - 1) / size_t(std::max(columns, 1)));
@@ -4365,8 +4397,10 @@ float4 PSWater(WaterOut i) : SV_Target
 							{
 								const Vec3 run = duel->to[i] - duel->from[i];
 								inst.step = run, inst.stepSpread = duel->spread[i], inst.stepBack = duel->back[i];
+								if (duel->alongside && i == 0)
+									foughtAt[key] = center + duel->to[i];
 								inst.foe = duel->foe[i];
-								const Vec3 look = duel->defender[size_t(duel->foe[i])] - duel->to[i];
+								const Vec3 look = duel->alongside ? duel->heading : duel->defender[size_t(duel->foe[i])] - duel->to[i];
 								if (std::abs(look.x) + std::abs(look.y) > 0.01f)
 									inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
 							}
@@ -4377,7 +4411,7 @@ float4 PSWater(WaterOut i) : SV_Target
 						if (const auto k = std::ranges::find(duel->foe, int(i)); k != duel->foe.end())
 						{
 							inst.foe = int(k - duel->foe.begin());
-							const Vec3 look = duel->to[size_t(k - duel->foe.begin())] - duel->defender[i];
+							const Vec3 look = duel->alongside ? duel->heading * -1 : duel->to[size_t(k - duel->foe.begin())] - duel->defender[i];
 							if (std::abs(look.x) + std::abs(look.y) > 0.01f)
 								inst.turn = std::atan2(look.y, look.x) + std::numbers::pi_v<float> / 2 - yaw;
 						}
