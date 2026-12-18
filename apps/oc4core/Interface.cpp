@@ -1294,6 +1294,7 @@ namespace oc4::host
 				g.button = button;
 			g.health = health;
 			g.air = unit.getDomainType() == DOMAIN_AIR;
+			g.sea = unit.getDomainType() == DOMAIN_SEA;
 			g.siegeTower = Entities::siegeTower(unit);
 			return g;
 		}

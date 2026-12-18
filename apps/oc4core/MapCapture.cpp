@@ -1549,6 +1549,7 @@ namespace oc4::host
 					u.owner = shown->getOwner();
 					u.shownOwner = shown->getVisualOwner(GC.getGame().getActiveTeam());
 					u.air = shown->getDomainType() == DOMAIN_AIR;
+					u.sea = shown->getDomainType() == DOMAIN_SEA;
 					u.direction = int(shown->getFacingDirection(false));
 					u.resting = Entities::resting(*shown);
 					u.work = workAnimation(*shown);
@@ -1732,7 +1733,7 @@ namespace oc4::host
 			// (ids of their own: the game's units may be shown elsewhere meanwhile)
 			u.id = -2 - int(replay->battle.serial % 1000000) * 2 - side;
 			u.x = g.x, u.y = g.y, u.owner = g.owner, u.shownOwner = g.shownOwner, u.direction = g.direction;
-			u.air = g.air;
+			u.air = g.air, u.sea = g.sea;
 			u.health = g.health;
 			u.button = g.button;
 			u.battle = replayBattle, u.attacking = side == 0;
